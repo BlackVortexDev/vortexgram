@@ -223,18 +223,14 @@ html[data-theme][data-theme] .vx-info-panel [hidden] {
   display: none !important;
 }
 
-/* Mobile settings header (comment 2): the title capsule runs all the way to
-   the physical left edge with square left corners while the back button keeps
-   its 10px inset on the right. Desktop keeps the centred 420px capsule. */
+/* Mobile settings header: keep the title capsule inside the same 10px inset
+   as every other screen (back button on the inline-start side, rounded pill
+   on both sides). Earlier the capsule ran past the physical left edge with
+   square corners, which clipped it at the viewport edge. Desktop keeps the
+   centred 420px capsule. */
 @media (max-width: 1099px) {
   html[data-theme][data-theme] #view-host[data-view="settings"] > .view-head {
-    inset-inline-end: 0 !important;
-  }
-  html[data-theme][data-theme] #view-host[data-view="settings"] > .view-head > h2,
-  html[data-theme][data-theme] #view-host[data-view="settings"] > .view-head > .tg-head-title {
-    border-start-end-radius: 0 !important;
-    border-end-end-radius: 0 !important;
-    padding-inline-start: 16px !important;
+    inset-inline: var(--vxs-inset) !important;
   }
 }
 
