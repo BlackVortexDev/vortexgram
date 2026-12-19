@@ -3,9 +3,9 @@
   "appName": "VORTEXGRAM",
   "webDir": "public",
   "server": {
-    "url": "https://66ae722b68435c.lhr.life",
+    "url": "https://vortexgram.onrender.com",
     "androidScheme": "https",
-    "allowNavigation": ["66ae722b68435c.lhr.life", "vortexgram.ir", "*.vortexgram.ir"]
+    "allowNavigation": ["vortexgram.onrender.com", "vortexgram.ir", "*.vortexgram.ir"]
   },
   "android": {
     "allowMixedContent": false,

@@ -892,6 +892,7 @@ test('ui regressions: public pages load theme tokens; dead session logs out with
   const app = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   assert.ok(!/مطمئن شو سرور روشن/.test(app), 'no technical server-offline copy in auth errors');
   assert.ok(/function authPost\(/.test(app), 'auth requests retry transient network errors');
+  assert.ok(/function wakeServer\(/.test(app) && /authTemporaryStatus/.test(app), 'auth wakes and retries a sleeping Render instance');
   assert.ok(/else if \(r\.status === 401\) \{\s*\/\/ Session really expired[\s\S]{0,400}showAuth\(true\)/.test(app), '401 session clears token and shows auth screen');
   assert.ok(/function clearLocalSession\(\)/.test(app) && /localStorage\.removeItem\('ft_token'\)/.test(app), 'dead session clears cached token');
   const sw = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8');

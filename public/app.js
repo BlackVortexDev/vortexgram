@@ -846,7 +846,7 @@ const authError = $('auth-error');
 const AUTH_PHONE_OFF = false;
 let authPhoneVal = '', authBusy = false;
 function showAuthStep(s) { stepPhone.classList.toggle('hidden', s !== 'phone'); stepCode.classList.toggle('hidden', s !== 'code'); stepName.classList.toggle('hidden', s !== 'name'); if (stepPass) stepPass.classList.toggle('hidden', s !== 'pass'); authError.textContent = ''; }
-function authErr(m, ok) { authError.textContent = m; authError.style.color = ok ? 'var(--success)' : 'var(--danger)'; }
+function authErr(m, ok) { authError.textContent = m; authError.style.color = ok === 'info' ? 'var(--text-2)' : (ok ? 'var(--success)' : 'var(--danger)'); }
 function authBusyState(busy) {
   authBusy = !!busy;
   const btns = [$('auth-send'), $('auth-verify'), $('auth-finish'), $('auth-pass-login')].filter(Boolean);
@@ -858,11 +858,14 @@ function authBusyState(busy) {
     if (label) label.textContent = text; else send.textContent = text;
   }
 }
-/* Auth requests: short timeout + one retry for dropped connections; HTTP
-   errors (invalid code, rate limit…) go straight back to the caller. */
+/* Auth requests: Render's free tier sleeps after idle, so the first call can
+   hang ~30–60s or get a 502/503 from the proxy while the instance boots.
+   Treat those as "server is waking": show a calm status, keep retrying (up to
+   ~3 x 32s) and only report a network error after that or after repeated fast
+   failures (really offline). */
 function fetchWithTimeout(url, opts, ms) {
   const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, ms || 10000) : null;
+  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, ms || 32000) : null;
   const o = Object.assign({}, opts || {});
   if (ctrl) o.signal = ctrl.signal;
   return new Promise((resolve, reject) => {
@@ -870,22 +873,90 @@ function fetchWithTimeout(url, opts, ms) {
       (e) => { if (timer) clearTimeout(timer); reject(e); });
   });
 }
+var __vxServerWake = { done: false, timer: null, running: false, until: 0 };
+function vxServerAwake() {
+  __vxServerWake.done = true;
+  __vxServerWake.running = false;
+  try { if (__vxServerWake.timer) clearTimeout(__vxServerWake.timer); } catch (e) {}
+  __vxServerWake.timer = null;
+}
+function wakeServer() {
+  if (__vxServerWake.done) return;
+  if (!__vxServerWake.until || Date.now() > __vxServerWake.until) __vxServerWake.until = Date.now() + 65000;
+  if (__vxServerWake.running) return;
+  __vxServerWake.running = true;
+  var ping = function () {
+    __vxServerWake.timer = null;
+    if (__vxServerWake.done || Date.now() > __vxServerWake.until) { __vxServerWake.running = false; return; }
+    fetchWithTimeout('/api/health', { cache: 'no-store' }, 15000).then((r) => {
+      try { if (r && r.text) r.text().catch(() => {}); } catch (e) {}
+      if (r && r.ok) { vxServerAwake(); return; }
+      if (!__vxServerWake.done) __vxServerWake.timer = setTimeout(ping, 1800);
+      else __vxServerWake.running = false;
+    }).catch(() => {
+      if (!__vxServerWake.done) __vxServerWake.timer = setTimeout(ping, 1800);
+      else __vxServerWake.running = false;
+    });
+  };
+  ping();
+}
+var __vxAuthSlowTimer = null;
+function authClearSlow() {
+  try { if (__vxAuthSlowTimer) clearTimeout(__vxAuthSlowTimer); } catch (e) {}
+  __vxAuthSlowTimer = null;
+}
+function authStartSlow() {
+  authClearSlow();
+  __vxAuthSlowTimer = setTimeout(() => {
+    if (!authBusy) return;
+    authErr('سرور در حال روشن شدن است… لطفاً چند لحظه صبر کن', 'info');
+  }, 2200);
+}
+function authTemporaryStatus(s) {
+  return s === 408 || s === 425 || s === 500 || s === 502 || s === 503 || s === 504 || s === 520 || s === 521 || s === 522 || s === 523 || s === 524;
+}
 async function authPost(path, body, attempts) {
-  const total = attempts || 2;
-  let lastErr = null;
-  for (let i = 0; i < total; i++) {
-    try {
-      return await fetchWithTimeout(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body || {}),
-      }, 10000);
-    } catch (e) {
-      lastErr = e;
-      if (i < total - 1) await new Promise((res) => setTimeout(res, 450));
+  const fastLimit = attempts || 2;
+  const deadline = Date.now() + 62000;
+  let fastFails = 0, lastErr = null, lastResp = null;
+  authStartSlow();
+  try {
+    while (Date.now() < deadline) {
+      const started = Date.now();
+      let r = null;
+      try {
+        r = await fetchWithTimeout(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {}),
+        }, 32000);
+      } catch (e) {
+        lastErr = e;
+        if (Date.now() - started < 3500) {
+          // Fast failure usually means the device is offline: one quick retry,
+          // then surface the short friendly message instead of spinning.
+          fastFails++;
+          if (fastFails >= fastLimit) break;
+          await new Promise((res) => setTimeout(res, 800));
+        } else {
+          // A hung/timed-out request on a sleeping Render instance: keep trying.
+          await new Promise((res) => setTimeout(res, 1200));
+        }
+        continue;
+      }
+      if (authTemporaryStatus(r.status)) {
+        lastResp = r;
+        try { if (r.body && r.body.cancel) r.body.cancel(); } catch (e) {}
+        if (Date.now() >= deadline) return r;
+        await new Promise((res) => setTimeout(res, Math.min(5000, 1200 + fastFails * 800)));
+        continue;
+      }
+      if (r.status < 500) vxServerAwake();
+      return r;
     }
-  }
-  throw lastErr || new Error('network');
+  } finally { authClearSlow(); }
+  if (lastErr) throw lastErr;
+  return lastResp;
 }
 function authNetErrText() { return 'اتصال به سرور برقرار نشد؛ لطفاً دوباره تلاش کن'; }
 function normalizePhoneDisplay(p) { return p.replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\s\-()]/g, ''); }
@@ -8782,6 +8853,8 @@ function showAuth(force) {
   const lb = $('auth-logout');
   if (lb) { var _t1,_t2; try{_t1=localStorage.getItem('ft_token');}catch(e){_t1=null;} try{_t2=localStorage.getItem('ft_admin_token');}catch(e){_t2=null;} lb.style.display = (_t1 || _t2) ? '' : 'none'; }
   try { if (typeof showAuthStep === 'function') showAuthStep('phone'); } catch(e){}
+  /* Wake a sleeping Render instance while the visitor types their number. */
+  try { wakeServer(); } catch(e){}
 }
 
 /* PROFILE */
