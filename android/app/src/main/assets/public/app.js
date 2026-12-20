@@ -2148,7 +2148,18 @@ function handleWS(d) {
     }
     case 'typing': showTyping(d); break;
     case 'error': toast(d.text); break;
-    case 'auth-failed': logout(true); break;
+    case 'auth-failed': {
+      if (d.reason === 'busy') {
+        setTimeout(() => { if (state.token && state.me) { try { connectWS(true); } catch (e) {} } }, 1800);
+        break;
+      }
+      /* Never log out on one WS failure: confirm with /api/me first, then
+         reconnect if the session is still valid. */
+      refreshMeSession().then((ok) => {
+        if (ok && state.token && state.me) setTimeout(() => { try { connectWS(true); } catch (e) {} }, 900);
+      });
+      break;
+    }
     case 'kicked': toast('حساب شما مسدود شد'); logout(true); break;
     case 'premium-changed': if (state.me) { state.me.isPremium = d.isPremium; if (d.entitlements) state.me.entitlements = d.entitlements; renderNav(); } break;
     case 'settings-updated': {
@@ -13572,23 +13583,42 @@ window.addEventListener('popstate', (e) => {
 }, true);
 }
 
-// راستی‌آزمایی نشست در پس‌زمینه: اگر نشست واقعاً مرده (۴۰۱) خروج؛ اگر شبکه در دسترس نبود
-// با کش ادامه می‌دهیم تا اپ حتی آفلاین هم باز شود.
-async function refreshMeSession() {
-  if (!state.token) return;
+// Background session check: a 401 is confirmed once before clearing; offline / 5xx / 429 keep the cache so the app still opens.
+async function _fetchMeStatus() {
+  if (!state.token) return { kind: 'invalid' };
   try {
     const r = await fetch('/api/me', { headers: { Authorization: 'Bearer ' + state.token } });
     if (r.ok) {
-      const d = await r.json().catch(() => ({}));
-      if (!d.me) { showAuth(true); return; }
-      if (JSON.stringify(d.me) !== JSON.stringify(state.me)) { state.me = d.me; cacheMeNow(); renderNav(); buildChatList(); }
-      else cacheMeNow();
-    } else if (r.status === 401) {
-      // Session really expired / was wiped (e.g. redeploy): clear it and show
-      // the login screen once — never re-enter the app with the dead token.
-      showAuth(true);
+      const d = await r.json().catch(() => null);
+      /* A 200 without a user payload is a broken/proxy reply, not a logout. */
+      if (!d || !d.me) return { kind: 'transient' };
+      return { kind: 'ok', me: d.me };
     }
-  } catch (e) { console.warn('آفلاین: /api/me در دسترس نیست — ادامه با کش محلی', e); }
+    if (r.status === 401) return { kind: 'unauthorized' };
+    return { kind: 'transient' };
+  } catch (e) {
+    return { kind: 'transient', error: e };
+  }
+}
+function _applyMeSession(me) {
+  if (JSON.stringify(me) !== JSON.stringify(state.me)) {
+    state.me = me; cacheMeNow(); renderNav(); buildChatList();
+  } else cacheMeNow();
+}
+async function refreshMeSession() {
+  if (!state.token) return false;
+  const first = await _fetchMeStatus();
+  if (first.kind === 'ok') { _applyMeSession(first.me); return true; }
+  /* Transient failure (offline/5xx/429/malformed proxy body): keep the session. */
+  if (first.kind === 'transient') return true;
+  if (first.kind === 'invalid') return false;
+  /* 401: confirm once before clearing — a request racing a server restart or
+     a single proxy glitch must never wipe the stored login. */
+  const second = await _fetchMeStatus();
+  if (second.kind === 'ok') { _applyMeSession(second.me); return true; }
+  if (second.kind !== 'unauthorized') return true;
+  showAuth(true);
+  return false;
 }
 
 /* ═══════════════════════════════════════════════════════════════

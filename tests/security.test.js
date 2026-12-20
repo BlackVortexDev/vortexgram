@@ -193,6 +193,55 @@ test('security: swtest removed, JSON 404, logout invalidation, sessions out of d
   });
 });
 
+test('security: hashed sessions survive a server restart and legacy plaintext rows still work once', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-restart-'));
+  const dbFile = seedDb(tmp, {});
+  const sessFile = path.join(tmp, 'sessions.json');
+  const env = { DB_FILE: dbFile, SESSIONS_FILE: sessFile, PORT: String(PORT) };
+  let child = null;
+  const stop = async () => {
+    if (!child) return;
+    const exited = new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      child.once('exit', resolve);
+      setTimeout(resolve, 3000);
+    });
+    child.kill();
+    await exited;
+    child = null;
+    await waitForPortFree(PORT);
+  };
+  try {
+    await waitForPortFree(PORT);
+    child = startServer(env);
+    await waitForBanner(child, PORT);
+    let base = 'http://127.0.0.1:' + PORT;
+    let r = await api(base, 'POST', '/api/register', null, { username: 'persist' + Date.now().toString().slice(-6), password: 'sekret123' });
+    assert.strictEqual(r.status, 200, 'register ok');
+    const token = r.d.token;
+    const hashed = require('crypto').createHash('sha256').update(token).digest('hex');
+    await waitUntil(() => fs.existsSync(sessFile) && JSON.parse(fs.readFileSync(sessFile, 'utf8'))[hashed]);
+    await stop();
+
+    child = startServer(env);
+    await waitForBanner(child, PORT);
+    base = 'http://127.0.0.1:' + PORT;
+    r = await api(base, 'GET', '/api/me', token);
+    assert.strictEqual(r.status, 200, 'hashed session still valid after restart');
+    assert.ok(r.d.me && r.d.me.username, 'me returned after restart');
+    r = await api(base, 'GET', '/api/me', 'tokenAlice');
+    assert.strictEqual(r.status, 200, 'legacy plaintext-keyed session valid once');
+    await waitUntil(() => {
+      const s = JSON.parse(fs.readFileSync(sessFile, 'utf8'));
+      const aliceHash = require('crypto').createHash('sha256').update('tokenAlice').digest('hex');
+      return s[aliceHash] && !s.tokenAlice;
+    });
+  } finally {
+    await stop();
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  }
+});
+
 test('OTP test mode: shown on the page by default and no SMS sent; VX_SHOW_OTP_ON_PAGE=0 restores fail-closed', async (t) => {
   // تصمیم کاربر: در دیپلوی تست، کد OTP همیشه روی صفحه نمایش داده می‌شود و
   // هیچ پیامک واقعی ارسال نمی‌شود (حتی در production یا با KAVENEGAR_KEY ست‌شده).
@@ -893,7 +942,9 @@ test('ui regressions: public pages load theme tokens; dead session logs out with
   assert.ok(!/مطمئن شو سرور روشن/.test(app), 'no technical server-offline copy in auth errors');
   assert.ok(/function authPost\(/.test(app), 'auth requests retry transient network errors');
   assert.ok(/function wakeServer\(/.test(app) && /authTemporaryStatus/.test(app), 'auth wakes and retries a sleeping Render instance');
-  assert.ok(/else if \(r\.status === 401\) \{\s*\/\/ Session really expired[\s\S]{0,400}showAuth\(true\)/.test(app), '401 session clears token and shows auth screen');
+  assert.ok(/function _fetchMeStatus\(/.test(app) && /if \(first\.kind === 'transient'\) return true;/.test(app), 'transient /api/me failures keep the session');
+  assert.ok(/const second = await _fetchMeStatus\(\);[\s\S]{0,260}showAuth\(true\)/.test(app), '401 session is confirmed once before clearing');
+  assert.ok(/case 'auth-failed':[\s\S]{0,520}refreshMeSession\(\)/.test(app) && !/case 'auth-failed': logout\(true\)/.test(app), 'WS auth failure verifies session instead of logging out directly');
   assert.ok(/function clearLocalSession\(\)/.test(app) && /localStorage\.removeItem\('ft_token'\)/.test(app), 'dead session clears cached token');
   const sw = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8');
   const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
