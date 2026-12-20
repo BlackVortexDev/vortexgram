@@ -900,7 +900,8 @@ test('ui regressions: public pages load theme tokens; dead session logs out with
   const appV = (index.match(/app\.js\?v=(\d+)/) || [])[1];
   assert.ok(appV && sw.includes('/app.js?v=' + appV), 'service worker shell references the current app.js version');
   const liquid = fs.readFileSync(path.join(ROOT, 'public', 'tg', 'liquid.css'), 'utf8');
-  assert.ok(/#view-host\[data-view="settings"\]\s*>\s*\.view-head\s*\{\s*inset-inline:\s*var\(--vxs-inset\)/.test(liquid), 'settings header keeps the shared viewport inset');
+  assert.ok(/#view-host\[data-view="settings"\]\s*>\s*\.view-head\s*\{\s*inset-inline:\s*12px/.test(liquid), 'settings header aligns with the 12px search capsule inset');
+  assert.ok(/\.settings-main \.set-search[\s\S]{0,250}?margin:\s*0 12px 16px/.test(liquid), 'search capsule keeps its 12px inset');
   assert.ok(!/#view-host\[data-view="settings"\][\s\S]{0,160}?inset-inline-end:\s*0/.test(liquid), 'settings header is not pushed past the physical left edge');
   assert.ok(!/border-start-end-radius:\s*0\s*!important/.test(liquid), 'mobile settings title pill keeps its rounded edge');
   const liquidV = (index.match(/tg\/liquid\.css\?v=(\d+)/) || [])[1];

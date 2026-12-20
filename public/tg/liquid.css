@@ -223,14 +223,13 @@ html[data-theme][data-theme] .vx-info-panel [hidden] {
   display: none !important;
 }
 
-/* Mobile settings header: keep the title capsule inside the same 10px inset
-   as every other screen (back button on the inline-start side, rounded pill
-   on both sides). Earlier the capsule ran past the physical left edge with
-   square corners, which clipped it at the viewport edge. Desktop keeps the
-   centred 420px capsule. */
+/* Mobile settings header: keep the title capsule inside the same 12px inset
+   as the search capsule directly below it (`.settings-main .set-search` has
+   `margin: 0 12px 16px`), with the back button on the inline-start side and a
+   rounded pill on both sides. Desktop keeps the centred 420px capsule. */
 @media (max-width: 1099px) {
   html[data-theme][data-theme] #view-host[data-view="settings"] > .view-head {
-    inset-inline: var(--vxs-inset) !important;
+    inset-inline: 12px !important;
   }
 }
 
