@@ -300,7 +300,6 @@ try { window.vxSeenText = vxSeenText; } catch (e) {}
       h += '<div class="vx-info-topbar">';
       h += '  <button type="button" class="vx-topbar-btn vxs-hbtn" data-act="close" aria-label="بازگشت">' + I('arrow-right') + '</button>';
       h += '  <div class="vx-topbar-center">';
-      h += '    <div class="vx-topbar-mini-av" style="background:' + (u.avatar ? 'transparent' : avGrad) + '">' + (u.avatar ? '<img src="' + escA(u.avatar) + '" alt="">' : escT(init)) + '</div>';
       h += '    <div class="vx-topbar-txt"><span class="vx-topbar-title">' + escT(display) + '</span><div class="vx-topbar-sub">' + escT(topStatus) + '</div></div>';
       h += '  </div>';
       h += '  <div class="vxs-actions">';
@@ -579,10 +578,10 @@ try { window.vxSeenText = vxSeenText; } catch (e) {}
       var st = scrollEl.scrollTop || 0;
       panel.classList.toggle('is-scrolled', st > 24);
       var maxScroll = Math.max(1, (scrollEl.scrollHeight || 0) - (scrollEl.clientHeight || 0));
-      var ct = Math.max(0, Math.min(1, st / maxScroll));
+      var ct = Math.max(0, Math.min(1, st / 140));
       panel.style.setProperty('--vx-c', ct.toFixed(3));
       // avatar scale 112 -> 40
-      var t = ct;
+      var t = Math.max(0, Math.min(1, st / maxScroll));
       var scale = 1 - (t * 0.583); // 96px avatar collapses to ~40px
       var ty = t * -10;
       if (heroAv) heroAv.style.transform = 'translateY(' + ty + 'px) scale(' + scale + ')';

@@ -193,7 +193,7 @@
       var h = '';
       h += '<div class="vx-info-topbar">';
       h += '  <button type="button" class="vx-topbar-btn vxs-hbtn" data-act="close" aria-label="بازگشت">' + I('arrow-right') + '</button>';
-      h += '  <div class="vx-topbar-center"><div class="vx-topbar-mini-av" style="background:' + (info.avatar?'transparent':avGrad) + '">' + (info.avatar ? '<img src="' + escA(info.avatar) + '" alt="">' : escT(init)) + '</div>';
+      h += '  <div class="vx-topbar-center">';
       h += '    <div class="vx-topbar-txt"><span class="vx-topbar-title">' + escT(display) + '</span><div class="vx-topbar-sub">' + escT(subtitle) + '</div></div>';
       h += '  </div>';
       h += '  <div class="vxs-actions">';
