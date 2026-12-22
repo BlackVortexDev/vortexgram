@@ -191,12 +191,12 @@
     } catch(e){}
   }
       var h = '';
-      h += '<div class="vx-info-topbar">';
-      h += '  <button type="button" class="vx-topbar-btn vxs-hbtn" data-act="close" aria-label="بازگشت">' + I('arrow-right') + '</button>';
-      h += '  <div class="vx-topbar-center">';
-      h += '    <div class="vx-topbar-txt"><span class="vx-topbar-title">' + escT(display) + '</span><div class="vx-topbar-sub">' + escT(subtitle) + '</div></div>';
+      h += '<div class="vx-info-topbar glass-header">';
+      h += '  <button type="button" class="vx-topbar-btn vxs-hbtn glass-pill glass-circle glass-back" data-act="close" aria-label="بازگشت">' + I('arrow-right') + '</button>';
+      h += '  <div class="vx-topbar-center glass-pill">';
+      h += '    <div class="vx-topbar-txt"><div class="vx-topbar-row"><span class="vx-topbar-title">' + escT(display) + '</span>' + (info.verified ? '<span class="glass-verified">' + I('badge-check') + '</span>' : '') + '</div><div class="vx-topbar-sub">' + escT(subtitle) + '</div></div>';
       h += '  </div>';
-      h += '  <div class="vxs-actions">';
+      h += '  <div class="vxs-actions glass-pill">';
       if (S() && S().isStaff) h += '  <button type="button" class="vx-topbar-btn" data-act="edit" aria-label="ویرایش">' + I('pencil') + '</button>';
       /* The contextual menu is part of the design, not of the phone: every density. */
       h += '  <button type="button" class="vx-topbar-btn" data-act="more" aria-label="بیشتر">' + I('more-horizontal') + '</button>';

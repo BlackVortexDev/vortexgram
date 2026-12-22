@@ -1843,7 +1843,15 @@ function totalUnread() {
     return n;
   } catch(e) { return 0; }
 }
+function syncGlassUnread(total) {
+  const n = Math.max(0, Number(total) || 0);
+  document.querySelectorAll('[data-glass-unread]').forEach((badge) => {
+    badge.hidden = n <= 0;
+    badge.textContent = n > 99 ? '۹۹+' : String(n);
+  });
+}
 function syncPillBadge(total) {
+  try { syncGlassUnread(total); } catch (e) {}
   const b = pillBtns.chats;
   if (!b) return;
   const badge = b.querySelector('.vx-pill-badge');
@@ -3231,18 +3239,40 @@ function roomUid(rid) {
   if (!uid) fetchUid(other);
   return uid;
 }
+function roomVerified(rid) {
+  try {
+    if (!rid) return false;
+    if (rid.startsWith('group:')) {
+      const g = state.groups.find((x) => 'group:' + x.id === rid);
+      return !!(g && (g.verified || g.isVerified));
+    }
+    const other = rid.slice(3).split('|').find((p) => p !== state.me.username);
+    if (!other) return false;
+    const u = (state.users || []).find((x) => x.username === other);
+    if (u && (u.verified || u.isVerified)) return true;
+    const c = (typeof getContacts === 'function' ? getContacts() : {})[other];
+    return !!(c && typeof c === 'object' && (c.verified || c.isVerified));
+  } catch (e) { return false; }
+}
 function renderRoomHeader() {
   roomUid(state.room); /* فقط برای کامل شدن نشانی صفحه (uid در URL می‌ماند) */
   const on = roomOnline(state.room);
   $('conv-name').textContent = roomTitle(state.room);
   /* شناسهٔ عددی عمداً روی صفحه نمایش داده نمی‌شود؛ فقط در نشانی مرورگر است */
   $('conv-sub').textContent = on || '';
+  const verifiedEl = $('conv-verified');
+  if (verifiedEl) {
+    const ok = roomVerified(state.room);
+    verifiedEl.hidden = !ok;
+    if (ok) { verifiedEl.innerHTML = ic('badge-check'); applyIcons(verifiedEl); }
+  }
   let avSrc = null;
   if (state.room && state.room.startsWith('group:')) { const g = state.groups.find((x) => 'group:' + x.id === state.room); if (g && g.avatar) avSrc = g.avatar; }
   const av = avatarEl(avSrc ? { avatar: avSrc, displayName: roomTitle(state.room) } : { displayName: roomTitle(state.room) }, 'sm');
   av.id = 'conv-av'; const old = $('conv-av'); if (old) old.replaceWith(av);
   $('conv-name').onclick = $('conv-av').onclick = () => { if (!state.room) return; openRoomInfo(state.room); };
   $('conv-name').style.cursor = 'pointer';
+  try { syncGlassUnread(totalUnread()); } catch (e) {}
   /* دکمه تماس فقط در چت‌های دو نفره (DM) */
   const cb = $('conv-call');
   if (cb) {
@@ -10121,10 +10151,10 @@ function renderOwnProfile() {
   const bio = u.bio || '';
   const bday = u.birthday ? formatBirthday(u.birthday) : '';
   viewHost.innerHTML = '<div class="prof-page" role="region" aria-labelledby="prof-name">'
-    + '<div class="prof-bar">'
-    + '<button type="button" class="icon-btn prof-bar-btn" data-act="back" aria-label="بازگشت">' + ic('chevron-right') + '</button>'
-    + '<div class="prof-bar-center" aria-hidden="true"><b>' + esc(name) + '</b><small><span class="prof-bar-dot"></span>آنلاین</small></div>'
-    + '<button type="button" class="icon-btn prof-bar-btn" data-act="more" aria-label="گزینه‌های بیشتر">' + ic('more-vertical') + '</button>'
+    + '<div class="prof-bar glass-header">'
+    + '<button type="button" class="icon-btn prof-bar-btn glass-pill glass-circle glass-back" data-act="back" aria-label="بازگشت">' + ic('chevron-right') + '<span class="glass-unread-badge" data-glass-unread hidden></span></button>'
+    + '<div class="prof-bar-center glass-pill" aria-hidden="true"><b>' + esc(name) + '</b><small><span class="prof-bar-dot"></span>آنلاین</small></div>'
+    + '<button type="button" class="icon-btn prof-bar-btn glass-pill glass-circle" data-act="more" aria-label="گزینه‌های بیشتر">' + ic('more-vertical') + '</button>'
     + '</div>'
     + '<div class="prof-scroll" id="prof-scroll" tabindex="0" aria-label="محتوای پروفایل">'
     + '<div class="prof-hero" id="prof-hero">'
@@ -10199,6 +10229,7 @@ function renderOwnProfile() {
   };
   drawPane('posts');
   luc();
+  try { syncGlassUnread(totalUnread()); } catch (e) {}
   if (pillEl) requestAnimationFrame(() => syncPillIndicator(true));
 }
 function openOwnProfileMenu(anchor) {
@@ -10647,11 +10678,14 @@ function renderView(id, opts) {
     }
   }
 
-  const h = document.createElement('div'); h.className = 'view-head vxs-head';
+  const h = document.createElement('div'); h.className = 'view-head vxs-head glass-header';
   if (peHeader) headerLabel = 'ویرایش پروفایل';
   const backLabel = (isSettings && showBackToSettings) ? 'بازگشت' : 'بازگشت';
   const spacer = '<span class="vxs-spacer" aria-hidden="true"></span>';
-  const backHtml = '<button class="icon-btn view-back" id="view-back" aria-label="' + escAttr(backLabel) + '"><i data-lucide="chevron-right" class="icon"></i></button>';
+  const backHtml = '<button class="icon-btn view-back glass-pill glass-circle glass-back" id="view-back" aria-label="' + escAttr(backLabel) + '"><i data-lucide="chevron-right" class="icon"></i><span class="glass-unread-badge" data-glass-unread hidden></span></button>';
+  const headAvatar = state.me
+    ? '<button type="button" class="view-head-av glass-pill" id="view-head-av" aria-label="پروفایل من" title="پروفایل من">' + avatarEl(state.me, 'sm').outerHTML + '</button>'
+    : spacer;
   if (id === 'contacts') {
     /* Contacts: back circle in the leading slot (to chats), title capsule,
        search + sort in the trailing action capsule. */
@@ -10667,16 +10701,17 @@ function renderView(id, opts) {
     viewHost.classList.remove('vx-view-contacts');
     /* Every view uses the chat header's three slots: the back circle (root
        settings returns to chats, sub-pages pop the settings stack), the title
-       capsule, and a trailing slot. */
+       capsule, and the trailing own-profile circle. */
     h.classList.add('tg-head-center', 'has-back');
     /* Phase 6: no page-level "Save" pill on profile edit. Each section owns
        its endpoint and its own save control — the same set the phone shows. */
-    const trailing = spacer;
     h.innerHTML = backHtml
       + '<h2 class="tg-head-title">' + esc(headerLabel) + '</h2>'
-      + trailing;
+      + headAvatar;
   }
   viewHost.appendChild(h);
+  const headAvBtn = h.querySelector('#view-head-av');
+  if (headAvBtn) headAvBtn.onclick = () => { try { openOwnProfile(); } catch (e) {} };
   const peHeadSave = h.querySelector('#pe-head-save');
   if (peHeadSave) peHeadSave.onclick = () => { if (typeof window.__peSave === 'function') window.__peSave(); };
   const back = h.querySelector('#view-back');
@@ -10764,6 +10799,7 @@ function renderView(id, opts) {
   else if (id === 'audit') { if (state.me && state.me.isAdmin) renderAudit(wrap); else vxEmptyPane(wrap, { title: 'دسترسی محدود', sub: 'این بخش فقط برای مدیر کل است.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
   else { vxEmptyPane(wrap, { title: 'این بخش در نسخهٔ فعلی نیست', sub: 'به‌زودی برمی‌گردد.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
   luc();
+  try { syncGlassUnread(totalUnread()); } catch (e) {}
 }
 function gridCard(id, name, em) { return '<div class="grid-card" data-gc="' + id + '"><div class="gc-ic">' + em + '</div><div class="gc-name">' + name + '</div></div>'; }
 async function renderDiscover(wrap) {

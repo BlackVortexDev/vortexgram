@@ -8,6 +8,7 @@
     'ban': '<circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>',
     'at-sign': '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/>',
     'check': '<polyline points="20 6 9 17 4 12"/>',
+    'badge-check': '<path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z"/><path d="m9 12 2 2 4-4"/>',
     'check-check': '<polyline points="18 6 7 17 2 12"/><polyline points="22 10 15 17 12 14"/>',
     'chevron-right': '<polyline points="9 18 15 12 9 6"/>',
     'chevron-down': '<polyline points="6 9 12 15 18 9"/>',
