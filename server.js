@@ -4404,6 +4404,56 @@ app.get('/api/reactions/:msgId', auth, (req, res) => {
   }
   res.json({ reactions: out });
 });
+/* ---------- رشتهٔ پاسخ‌ها (Stage 7) ----------
+   پاسخ‌ها همان پیام‌های اتاق‌اند (سازگاری کامل با تاریخچه و حذف)؛ ریشهٔ رشته از
+   replyTo مشتق می‌شود تا کلاینت نتواند root جعلی از اتاق دیگری تزریق کند. */
+function threadRootOf(arr, m) {
+  if (!m) return null;
+  if (typeof m.threadRootId === 'string' && m.threadRootId) {
+    const r = arr.find((x) => x.id === m.threadRootId);
+    if (r) return r;
+  }
+  if (m.replyTo && typeof m.replyTo.id === 'string') {
+    const parent = arr.find((x) => x.id === m.replyTo.id);
+    if (parent && parent.id !== m.id) return threadRootOf(arr, parent);
+  }
+  return m;
+}
+function threadRepliesIn(roomId, rootId) {
+  const arr = db.messages[roomId] || [];
+  return arr.filter((x) => x && x.id !== rootId && (
+    x.threadRootId === rootId || (x.replyTo && x.replyTo.id === rootId)
+  ));
+}
+function threadSummaryFor(roomId, rootId) {
+  const list = threadRepliesIn(roomId, rootId);
+  const last = list[list.length - 1];
+  const uniq = new Set(list.map((x) => x.from));
+  return {
+    type: 'thread-updated', roomId, rootId,
+    count: list.length, participants: uniq.size,
+    lastReplyAt: last ? last.time : 0,
+    lastReplyFrom: last ? last.from : undefined,
+    lastReplyName: last ? last.fromName : undefined,
+    lastReplySnippet: last ? String(last.content || '').slice(0, 80) : undefined,
+  };
+}
+app.get('/api/thread/:msgId', auth, (req, res) => {
+  const rid = String((req.query || {}).roomId || '');
+  if (!canAccess(rid, req.user.username)) return res.status(403).json({ error: 'دسترسی' });
+  const arr = db.messages[rid] || [];
+  const asked = arr.find((x) => x.id === String(req.params.msgId || ''));
+  if (!asked) return res.status(404).json({ error: 'پیام یافت نشد' });
+  const root = threadRootOf(arr, asked) || asked;
+  const replies = threadRepliesIn(rid, root.id)
+    .filter((x) => !(Array.isArray(x.hiddenFor) && x.hiddenFor.includes(req.user.username)));
+  res.json({
+    rootId: root.id,
+    root: enrichMsg(root, req.user.username),
+    replies: replies.map((x) => enrichMsg(x, req.user.username)),
+    count: replies.length,
+  });
+});
 // شمارش واکنش بدون افشای هویت — برای پست‌های کانالی که می‌خواهند فقط «محبوبیت»
 // نشان دهند، نه اینکه چه کسی واکنش داده است.
 app.get('/api/reactions/:msgId/counts', auth, (req, res) => {
@@ -6999,17 +7049,19 @@ wss.on('connection', (ws, req) => {
       }
 
       // نقل قول (ریپلای) — ارجاع فقط به پیامی از همین گفتگو پذیرفته می‌شود (جلوگیری از reply فراتشکلی)
-      let replyTo;
+      let replyTo, threadRootId;
       if (data.replyTo && typeof data.replyTo === 'object' && typeof data.replyTo.id === 'string') {
         const targetId = data.replyTo.id.slice(0, 40);
         const targetArr = db.messages[roomId] || [];
-        const targetExists = targetArr.some((x) => x.id === targetId);
-        if (targetExists) {
+        const targetMsg = targetArr.find((x) => x.id === targetId);
+        if (targetMsg) {
           replyTo = {
             id: targetId,
             name: String(data.replyTo.name || '').slice(0, 40),
             snippet: String(data.replyTo.snippet || '').slice(0, 120),
           };
+          const rootMsg = threadRootOf(targetArr, targetMsg);
+          threadRootId = (rootMsg && rootMsg.id) || targetId;
         }
       }
 
@@ -7020,7 +7072,7 @@ wss.on('connection', (ws, req) => {
         name: typeof data.name === 'string' ? data.name.slice(0, 80) : undefined, size: typeof data.size === 'number' && data.size > 0 ? data.size : undefined, duration: typeof data.duration === 'number' && data.duration > 0 ? Math.min(3600, data.duration) : undefined, time: now,
         wave: Array.isArray(data.wave) ? data.wave.map((v) => Number(v)).filter((v) => Number.isFinite(v)).map((v) => Math.max(0, Math.min(1, v))).slice(0, 100) : undefined,
         fromAvatar: user.avatar || undefined, fromPremium: !!user.isPremium,
-        replyTo, album, poll, checklist, geo, contact, doc,
+        replyTo, threadRootId, album, poll, checklist, geo, contact, doc,
         reactions: {}, silent: !!data.silent,
         spoiler: !!data.spoiler,
         captionAbove: !!data.captionAbove,
@@ -7032,6 +7084,7 @@ wss.on('connection', (ws, req) => {
       if (db.messages[roomId].length > HISTORY_LIMIT) db.messages[roomId] = db.messages[roomId].slice(-HISTORY_LIMIT);
       saveDB();
       broadcast({ type: 'message', message: msg });
+      if (threadRootId) broadcast(threadSummaryFor(roomId, threadRootId));
       if (clientId) { rememberClientId(username + ':' + clientId, msg.id); wsSend(ws, { type: 'message-ack', clientId, id: msg.id }); }
       if (kind === 'text') maybeReminder(roomId, user, content);
       const aiText = kind === 'text' ? content : kind === 'doc' ? `[سند: ${doc.title}]` : kind === 'sticker' ? `[استیکر فرستاد: ${content}]` : kind === 'poll' ? `[نظرسنجی: ${poll.question}]` : kind === 'checklist' ? `[چک‌لیست: ${checklist.title}]` : '[فایل فرستاد]';
@@ -7082,6 +7135,7 @@ wss.on('connection', (ws, req) => {
       // آرشیو دائمی پیام حذف‌شده (هر چیزی که پاک می‌شود برای آینده ضبط می‌گردد)
       db.messageDeletions = db.messageDeletions || [];
       db.messageDeletions.push({ id: 'del-' + crypto.randomUUID(), roomId, msg: arr[idx], deletedBy: username, at: Date.now() });
+      const removed = arr[idx];
       arr.splice(idx, 1);
       if (Array.isArray(db.pinned[roomId]) && db.pinned[roomId].includes(id)) {
         db.pinned[roomId] = db.pinned[roomId].filter((x) => x !== id);
@@ -7089,6 +7143,8 @@ wss.on('connection', (ws, req) => {
       }
       saveDB();
       broadcast({ type: 'message-deleted', roomId, id });
+      const delRoot = removed.threadRootId || (removed.replyTo && removed.replyTo.id) || (arr.some((x) => x.threadRootId === id || (x.replyTo && x.replyTo.id === id)) ? id : '');
+      if (delRoot) broadcast(threadSummaryFor(roomId, delRoot));
       return;
     }
 
@@ -7289,7 +7345,10 @@ wss.on('connection', (ws, req) => {
       if (!canAccess(typRoom, username)) return;
       const user = db.users.find((u) => u.username === username);
       if (!canSeeField(username, user, 'typing')) return; /* typing indicator disabled server-side */
-      const typObj = { type: 'typing', roomId: typRoom, username, name: user ? user.displayName : username, on: data.on !== false };
+      const typThread = typeof data.threadRootId === 'string' && data.threadRootId
+        ? ((db.messages[typRoom] || []).some((m) => m.id === data.threadRootId) ? data.threadRootId.slice(0, 40) : undefined)
+        : undefined;
+      const typObj = { type: 'typing', roomId: typRoom, threadRootId: typThread, username, name: user ? user.displayName : username, on: data.on !== false };
       for (const [viewer, info] of online) {
         if (info.ws === ws) continue;
         if (!canAccess(typRoom, viewer)) continue;

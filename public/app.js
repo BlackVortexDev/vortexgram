@@ -2078,6 +2078,7 @@ function handleWS(d) {
       if (state._deepProfile) { const prof = state._deepProfile; state._deepProfile = null; try { openProfile(prof); } catch (e) {} }
       try { if (window.VXStories && window.VXStories.init) window.VXStories.init(); } catch (e) {}
       try { if (window.VXSmart && window.VXSmart.init) window.VXSmart.init(); } catch (e) {}
+      try { if (window.VXThreads && window.VXThreads.init) window.VXThreads.init(); } catch (e) {}
       break;
     case 'users': state.users = d.users || []; scheduleChatListRefresh(); break;
     case 'pong': wsPongAt = Date.now(); break;
@@ -2099,7 +2100,12 @@ function handleWS(d) {
       scheduleRoomsPersist();
       break;
     }
-    case 'message': onNewMessage(d.message); scheduleRoomsPersist(); break;
+    case 'message': onNewMessage(d.message); try { if (window.VXThreads && window.VXThreads.onMessage) window.VXThreads.onMessage(d.message); } catch (e) {} scheduleRoomsPersist(); break;
+    case 'thread-updated': {
+      if (d.roomId === state.room) renderReplyCounts(d.roomId);
+      try { if (window.VXThreads && window.VXThreads.onThreadUpdated) window.VXThreads.onThreadUpdated(d); } catch (e) {}
+      break;
+    }
     case 'message-ack': {
       removeOutbox(d.clientId);
       // Update pending message status
@@ -2115,7 +2121,7 @@ function handleWS(d) {
       }
       break;
     }
-    case 'message-updated': updateMessage(d); scheduleRoomsPersist(); break;
+    case 'message-updated': updateMessage(d); try { if (window.VXThreads && window.VXThreads.onMessageUpdated) window.VXThreads.onMessageUpdated(d); } catch (e) {} scheduleRoomsPersist(); break;
     case 'message-edited': {
       const rr = state.rooms[d.roomId]; if (rr) { const mm = rr.messages.find((x) => x.id === d.id); if (mm) { mm.content = d.content; mm.edited = true; if (Array.isArray(d.edits)) mm.edits = d.edits; } scheduleChatListRefresh(120); }
       const el = document.querySelector('[data-id="' + d.id + '"] .msg-body');
@@ -2125,6 +2131,7 @@ function handleWS(d) {
       }
       const em = document.querySelector('[data-id="' + d.id + '"] .msg-meta'); if (em && !em.querySelector('.msg-ed')) { const ed = document.createElement('span'); ed.className = 'msg-ed'; ed.textContent = 'ویرایش‌شده'; em.insertBefore(ed, em.firstChild); }
       scheduleRoomsPersist();
+      try { if (window.VXThreads && window.VXThreads.onMessageEdited) window.VXThreads.onMessageEdited(d); } catch (e) {}
       break;
     }
     case 'message-deleted': {
@@ -2139,6 +2146,7 @@ function handleWS(d) {
       const rr = state.rooms[d.roomId]; if (rr) { rr.messages = rr.messages.filter((m) => m.id !== d.id); rr.last = rr.messages[rr.messages.length - 1] || null; scheduleChatListRefresh(120); scheduleRoomsPersist(); }
       refreshDeletedRefs(d.id);
       if (d.roomId === state.room) renderReplyCounts(d.roomId);
+      try { if (window.VXThreads && window.VXThreads.onMessageDeleted) window.VXThreads.onMessageDeleted(d); } catch (e) {}
       break;
     }
     case 'added-to': toast('به «' + (d.name || 'گروه') + '» اضافه شدی'); buildChatList(); break;
@@ -2162,7 +2170,7 @@ function handleWS(d) {
       buildChatList();
       break;
     }
-    case 'typing': showTyping(d); break;
+    case 'typing': showTyping(d); try { if (window.VXThreads && window.VXThreads.onTyping) window.VXThreads.onTyping(d); } catch (e) {} break;
     case 'error': toast(d.text); break;
     case 'auth-failed': {
       if (d.reason === 'busy') {
@@ -3081,6 +3089,7 @@ function openRoom(rid, opts) {
   attachSelection = [];
   /* تب پنل ایموجی عمداً ریست نمی‌شود؛ آخرین تب انتخابی کاربر حفظ می‌شود. */
   state.room = rid; state.replyTo = null;
+  try { if (window.VXThreads && window.VXThreads.onRoomChange) window.VXThreads.onRoomChange(rid); } catch (e) {}
   setReply(null);
   document.querySelectorAll('.chat-item').forEach((e) => e.classList.toggle('active', e.dataset.roomId === rid));
   renderRoomHeader();
@@ -3899,12 +3908,13 @@ function renderMessagesBatch(messages) {
     const hasReactions = (m.reactions && typeof m.reactions === 'object' && !Array.isArray(m.reactions) && Object.keys(m.reactions).some((k) => (Array.isArray(m.reactions[k]) ? m.reactions[k].length > 0 : !!m.reactions[k])));
     if (hasReactions) wrap.appendChild(reactionsEl(m));
     const actions = document.createElement('div'); actions.className = 'msg-actions';
-    let actionsHTML = '<button class="icon-btn" data-a="smile" aria-label="واکنش">' + ic('smile') + '</button><button class="icon-btn" data-a="reply" aria-label="پاسخ">' + ic('reply') + '</button><button class="icon-btn" data-a="forward" aria-label="فوروارد">' + ic('forward') + '</button>';
+    let actionsHTML = '<button class="icon-btn" data-a="smile" aria-label="واکنش">' + ic('smile') + '</button><button class="icon-btn" data-a="reply" aria-label="پاسخ">' + ic('reply') + '</button><button class="icon-btn" data-a="thread" aria-label="رشتهٔ پاسخ‌ها">' + ic('message-square') + '</button><button class="icon-btn" data-a="forward" aria-label="فوروارد">' + ic('forward') + '</button>';
     if (m.from === state.me.username) actionsHTML += '<button class="icon-btn danger" data-a="delete" aria-label="حذف پیام">' + ic('trash-2') + '</button>';
     actionsHTML += '<button class="icon-btn" data-a="more" aria-label="گزینه‌های بیشتر">' + ic('more-vertical') + '</button>';
     actions.innerHTML = actionsHTML;
     actions.querySelector('[data-a="smile"]').onclick = (e) => { e.stopPropagation(); openReactionPicker(m, bubble); };
     actions.querySelector('[data-a="reply"]').onclick = (e) => { e.stopPropagation(); setReply(m); };
+    actions.querySelector('[data-a="thread"]').onclick = (e) => { e.stopPropagation(); try { if (window.VXThreads && window.VXThreads.open) window.VXThreads.open(state.room, m.id, e.currentTarget || null); } catch (err) {} };
     actions.querySelector('[data-a="forward"]').onclick = (e) => { e.stopPropagation(); openForward(m.id); };
     if (m.from === state.me.username) actions.querySelector('[data-a="delete"]').onclick = async (e) => { e.stopPropagation(); const d = await askDeleteScope(); if (d) sendDeleteMsg(m.id, d.forEveryone); };
     actions.querySelector('[data-a="more"]').onclick = (e) => { e.stopPropagation(); const w = e.target.closest('.msg'); const anchor = w ? (w.querySelector('.bubble') || w) : null; openMsgCtx(m, anchor, { x: e.clientX, y: e.clientY }); };
@@ -3982,7 +3992,9 @@ function addMessage(m) {
 function replyCountMap(arr) {
   const map = {};
   for (const x of arr) {
-    const t = (x && x.replyTo && x.replyTo.id) || (x && x.replyToId);
+    if (!x) continue;
+    const direct = (x.replyTo && x.replyTo.id) || x.replyToId;
+    const t = x.threadRootId || direct;
     if (t) map[t] = (map[t] || 0) + 1;
   }
   return map;
@@ -3996,12 +4008,15 @@ function applyReplyBadge(wrap, m, map) {
   const n = (map || replyCountMap(arr))[id] || 0;
   let rc = meta.querySelector('.msg-rc');
   if (!n) { if (rc) rc.remove(); return; }
-  if (!rc) { rc = document.createElement('span'); rc.className = 'msg-rc'; rc.title = 'پاسخ‌ها'; rc.setAttribute('role', 'button'); meta.appendChild(rc); }
-  rc.innerHTML = ic('corner-up-right') + '<b>' + n.toLocaleString('fa-IR') + '</b>';
+  if (!rc) { rc = document.createElement('span'); rc.className = 'msg-rc'; rc.title = 'مشاهدهٔ رشتهٔ پاسخ‌ها'; rc.setAttribute('role', 'button'); rc.setAttribute('tabindex', '0'); meta.appendChild(rc); }
+  rc.innerHTML = ic('message-square') + '<b>' + n.toLocaleString('fa-IR') + '</b>';
+  rc.setAttribute('aria-label', n.toLocaleString('fa-IR') + ' پاسخ — مشاهدهٔ رشته');
   rc.onclick = (ev) => { ev.stopPropagation();
-    const first = arr.find((x) => ((x.replyTo && x.replyTo.id) || x.replyToId) === id);
+    if (window.VXThreads && window.VXThreads.open) { try { window.VXThreads.open(state.room, id, ev.currentTarget || null); return; } catch (e) {} }
+    const first = arr.find((x) => (x.threadRootId || (x.replyTo && x.replyTo.id) || x.replyToId) === id);
     if (first) jumpToMsg(first.id);
   };
+  rc.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); rc.onclick(ev); } };
   applyIcons(rc);
 }
 function renderReplyCounts(rid) {
@@ -8137,9 +8152,16 @@ async function votePoll(id, opt, rid) { await api('/api/poll/vote', { method: 'P
 async function toggleCheck(id, idx, done, rid) { await api('/api/checklist/toggle', { method: 'POST', body: JSON.stringify({ msgId: id, index: idx, roomId: rid }) }); }
 function updateMessage(d) {
   const prevFocusEl = document.activeElement;
+  let _prevReacts = null;
   if (d.message && d.message.reactions && d.roomId) {
     const arr = state.rooms[d.roomId];
-    if (arr) { const m2 = arr.messages.find((x) => x.id === d.id); if (m2) m2.reactions = d.message.reactions; }
+    if (arr) {
+      const m2 = arr.messages.find((x) => x.id === d.id);
+      if (m2) {
+        _prevReacts = (m2.reactions && typeof m2.reactions === 'object') ? JSON.parse(JSON.stringify(m2.reactions)) : {};
+        m2.reactions = d.message.reactions;
+      }
+    }
   }
   const el = document.querySelector('[data-id="' + d.id + '"]');
   if (el && d.message && d.message.reactions && typeof d.message.reactions === 'object') {
@@ -8169,6 +8191,9 @@ function updateMessage(d) {
       const bubble = el.querySelector('.bubble');
       if (bubble) bubble.after(r);
     }
+  }
+  if (_prevReacts !== null && d.message && d.message.reactions && window.VXThreads && window.VXThreads.onReactionsChanged) {
+    try { window.VXThreads.onReactionsChanged(d.id, d.roomId, _prevReacts, d.message.reactions); } catch (e) {}
   }
   if ((d.message && d.message.poll) || d.poll) {
     const p = (d.message && d.message.poll) || d.poll;
@@ -8638,6 +8663,7 @@ function openMsgCtx(m, anchor, pos) {
   var sep = function () { if (items.length) sepPending = true; };
 
   mk('پاسخ', 'reply', function () { setReply(m); });
+  mk('پاسخ در رشته', 'message-square', function () { try { if (window.VXThreads && window.VXThreads.open) window.VXThreads.open(m.roomId || state.room, m.id, document.querySelector('#messages .msg[data-id="' + m.id + '"]') || null); } catch (e) {} });
   mk('رونوشت', 'clipboard', function () { copyText(m.content || ''); });
   sep();
   mk('فوروارد', 'forward', function () { openForward(m.id); }, m.kind !== 'doc');

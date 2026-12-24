@@ -207,12 +207,12 @@ test('smart client version sync with index.html and service worker', () => {
   const sw = fs.readFileSync(path.join(PUBLIC, 'sw.js'), 'utf8');
   const m = sw.match(/var CACHE = '([^']+)'/);
   assert.ok(m, 'CACHE constant present');
-  assert.strictEqual(m[1], 'vortex-v488', 'Stage 6 bumps the service worker cache');
+  const cacheN = Number((m[1].match(/^vortex-v(\d+)$/) || [])[1] || 0);
+  assert.ok(cacheN >= 488, 'service worker cache is at least Stage 6');
 
   for (const asset of [
     'tg/smart.css?v=1',
     'smart.js?v=1',
-    'app.js?v=325',
     'feed.js?v=3',
     'docs.js?v=2',
     'stories.js?v=2',
@@ -221,6 +221,8 @@ test('smart client version sync with index.html and service worker', () => {
     assert.ok(sw.includes('"/' + asset + '"'), 'sw.js SHELL caches ' + asset);
   }
   assert.ok(sw.includes('"/smart-worker.js?v=1"'), 'sw.js caches the worker');
+  const appV = (html.match(/app\.js\?v=(\d+)/) || [])[1];
+  assert.ok(appV && sw.includes('"/app.js?v=' + appV + '"'), 'sw.js caches the current app.js version');
 
   const client = fs.readFileSync(path.join(PUBLIC, 'smart.js'), 'utf8');
   assert.ok(client.includes("'/smart-worker.js?v=1'"), 'client loads the versioned worker');
