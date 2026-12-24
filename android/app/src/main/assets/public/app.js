@@ -101,13 +101,16 @@ function loadAiConfig() {
     .catch(() => { AI_CAP.loaded = true; applyAiAvailability(); return null; });
 }
 function applyAiAvailability() {
+  /* Stage 6: the local on-device assistant works without any server AI.
+     The cloud digest stays available inside the sheet only when the server
+     capability is enabled, so the entry points are never disabled here. */
   const navAi = document.querySelector('.nav-item[data-nav="ai"]');
-  if (navAi) navAi.classList.toggle('ai-disabled', !AI_CAP.enabled);
+  if (navAi) navAi.classList.remove('ai-disabled');
   const convAi = $('conv-ai');
   if (convAi) {
-    convAi.disabled = !AI_CAP.enabled;
-    convAi.title = AI_CAP.enabled ? 'خلاصهٔ امروز' : 'هوش مصنوعی تنظیم نشده است';
-    convAi.setAttribute('aria-label', AI_CAP.enabled ? 'خلاصهٔ امروز' : 'هوش مصنوعی تنظیم نشده است');
+    convAi.disabled = false;
+    convAi.title = AI_CAP.enabled ? 'دستیار (روی دستگاه + خلاصهٔ ابری)' : 'دستیار روی دستگاه';
+    convAi.setAttribute('aria-label', AI_CAP.enabled ? 'دستیار (روی دستگاه + خلاصهٔ ابری)' : 'دستیار روی دستگاه');
   }
 }
 
@@ -2074,6 +2077,7 @@ function handleWS(d) {
       /* لینک نمایه (/@username یا /user/username): پس از آماده‌شدن اپ پروفایل را باز کن */
       if (state._deepProfile) { const prof = state._deepProfile; state._deepProfile = null; try { openProfile(prof); } catch (e) {} }
       try { if (window.VXStories && window.VXStories.init) window.VXStories.init(); } catch (e) {}
+      try { if (window.VXSmart && window.VXSmart.init) window.VXSmart.init(); } catch (e) {}
       break;
     case 'users': state.users = d.users || []; scheduleChatListRefresh(); break;
     case 'pong': wsPongAt = Date.now(); break;
@@ -3115,6 +3119,7 @@ function openRoom(rid, opts) {
   insertUnreadDivider(rid);
   renderPinBar();
   updateChannelBar();
+  try { if (window.VXSmart && window.VXSmart.onRoomActivity) window.VXSmart.onRoomActivity(rid); } catch (e) {}
 }
 /* ---------- Per-chat auto-translate (2.2) ---------- */
 function autoTrKey() { return 'vx_autotr_' + (state.me ? state.me.username : 'anon'); }
@@ -3299,10 +3304,15 @@ function renderRoomHeader() {
 }
 // conv-info button removed per user request; room info still accessible via other entry points.
 $('conv-more').onclick = (e) => { e.stopPropagation(); if (!state.room) return; openRoomInfo(state.room); };
-/* فاز ۳: خلاصهٔ امروز — اگر ارائه‌دهنده‌ای نباشد، دکمه غیرفعال می‌ماند. */
+/* Stage 6: دستیار هوشمند — پیش‌فرض «روی دستگاه» (بدون ارسال به سرور).
+   خلاصهٔ ابریِ قبلی فقط داخل همان شیت و در صورت فعال‌بودن AI_CAP در دسترس است. */
 if ($('conv-ai')) $('conv-ai').onclick = () => {
-  if (!AI_CAP.enabled) { toast('هوش مصنوعی تنظیم نشده است.'); return; }
   if (!state.room) { toast('اول یک گفتگو را باز کنید'); return; }
+  if (window.VXSmart && typeof window.VXSmart.openRoomSheet === 'function') {
+    window.VXSmart.openRoomSheet();
+    return;
+  }
+  if (!AI_CAP.enabled) { toast('دستیار محلی آماده نشده است.'); return; }
   aiDigestSheet();
 };
 /* دکمهٔ برگشت داخل چت (گوشهٔ بالای صفحهٔ چت): همیشه برمی‌گردد به صفحهٔ اصلی
@@ -3476,6 +3486,7 @@ function onNewMessage(m) {
   }
   else { dispatchChatNotification(m); }
   scheduleChatListRefresh(rid === state.room ? 120 : 250);
+  if (rid === state.room) { try { if (window.VXSmart && window.VXSmart.onRoomActivity) window.VXSmart.onRoomActivity(rid); } catch (e) {} }
 }
 function pushNotification(m) {
   // Unified dispatch path (Phase 1-c). Kept for compatibility.
@@ -3933,6 +3944,7 @@ function renderMessagesBatch(messages) {
   applyMsgGrouping(msgs);
   applyIcons(msgs);
   scrollBottom();
+  try { if (window.VXSmart && window.VXSmart.onRoomActivity) window.VXSmart.onRoomActivity(state.room); } catch (e) {}
 }
 /* فاز ۵C — گروه‌بندی پیام‌های پشت‌سرهم یک فرستنده.
    فقط کلاس روی گره‌های موجود می‌گذارد، پس هم برای رندر کامل و هم برای
@@ -5064,6 +5076,7 @@ function sendMessage(opts) {
   if (rt) m.replyTo = { id: rt.id, name: rt.from || '', snippet: previewText(rt) };
   doSend(m);
   flySentBubble(txt);
+  try { if (window.VXSmart && window.VXSmart.onRoomActivity) window.VXSmart.onRoomActivity(state.room); } catch (e) {}
   const ta = $('composer-input');
   if (ta) {
     ta.classList.add('sent-out');
@@ -11082,9 +11095,15 @@ function renderView(id, opts) {
   const wrap = document.createElement('div'); wrap.className = 'view-body'; viewHost.appendChild(wrap);
 
   if (id === 'ai') {
-    wrap.innerHTML = '<div class="ai-card"><div class="ai-conv" id="ai-conv"></div><div class="ai-input-row"><input id="ai-input" placeholder="به دستیار پیام دهید…" /><button id="ai-send">' + ic('send') + '</button></div><div class="ai-actions"><button data-a="summarize">' + ic('file-text') + ' خلاصه کن</button><button data-a="reply">' + ic('corner-down-left') + ' پیشنهاد پاسخ</button><button data-a="translate">' + ic('languages') + ' ترجمه</button><button data-a="rewrite">' + ic('edit-3') + ' بازنویسی</button></div></div>';
-    $('ai-send').onclick = () => aiOnMessage(state.room); $('ai-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') aiOnMessage(state.room); });
-    wrap.querySelectorAll('.ai-actions button').forEach((b) => b.onclick = async () => { const a = b.dataset.a; if (a === 'summarize' && !state.room) return toast('ابتدا یک چت باز کن'); if (a === 'reply' && !state.room) return toast('ابتدا یک چت باز کن'); const act = a === 'summarize' ? 'summarize' : a === 'reply' ? 'reply' : a === 'translate' ? 'translate' : 'rewrite'; const d = await (await api('/api/ai', { method: 'POST', body: JSON.stringify({ action: act, roomId: state.room, text: $('ai-input').value }) })).json(); appendAIMsg('bot', d.result || d.error || ''); });
+    if (window.VXSmart && typeof window.VXSmart.renderView === 'function') {
+      try { window.VXSmart.renderView(wrap); luc(); } catch (e) { wrap.innerHTML = ''; }
+    }
+    if (!wrap.firstChild) {
+      wrap.innerHTML = '<div class="ai-card"><div class="ai-conv" id="ai-conv"></div><div class="ai-input-row"><input id="ai-input" placeholder="به دستیار پیام دهید…" /><button id="ai-send">' + ic('send') + '</button></div><div class="ai-actions"><button data-a="summarize">' + ic('file-text') + ' خلاصه کن</button><button data-a="reply">' + ic('corner-down-left') + ' پیشنهاد پاسخ</button><button data-a="translate">' + ic('languages') + ' ترجمه</button><button data-a="rewrite">' + ic('edit-3') + ' بازنویسی</button></div></div>';
+      $('ai-send').onclick = () => aiOnMessage(state.room); $('ai-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') aiOnMessage(state.room); });
+      wrap.querySelectorAll('.ai-actions button').forEach((b) => b.onclick = async () => { const a = b.dataset.a; if (a === 'summarize' && !state.room) return toast('ابتدا یک چت باز کن'); if (a === 'reply' && !state.room) return toast('ابتدا یک چت باز کن'); const act = a === 'summarize' ? 'summarize' : a === 'reply' ? 'reply' : a === 'translate' ? 'translate' : 'rewrite'; const d = await (await api('/api/ai', { method: 'POST', body: JSON.stringify({ action: act, roomId: state.room, text: $('ai-input').value }) })).json(); appendAIMsg('bot', d.result || d.error || ''); });
+  
+    }
   } else if (id === 'contacts') { renderContacts(wrap); }
   else if (id === 'settings') {
     if (twoCol) {

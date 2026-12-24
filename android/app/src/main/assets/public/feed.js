@@ -1014,7 +1014,31 @@
     var docTool = el('button', 'feed-tool-btn');
     docTool.type = 'button'; docTool.innerHTML = icon('file-text');
     docTool.appendChild(el('span', '', 'نوشته'));
-    tools.append(imgTool, docTool, fileIn);
+    var polishTool = el('button', 'feed-tool-btn');
+    polishTool.type = 'button'; polishTool.id = 'feed-smart-polish'; polishTool.innerHTML = icon('sparkles');
+    polishTool.appendChild(el('span', '', 'ویرایش متن'));
+    polishTool.title = 'ویرایش نگارشی روی دستگاه';
+    polishTool.setAttribute('aria-label', 'ویرایش نگارشی متن روی دستگاه');
+    polishTool.onclick = function () {
+      if (uploading || sending) return;
+      var src = ta.value.trim();
+      if (!src) { say('اول متنی برای ویرایش بنویس', 'info'); ta.focus(); return; }
+      if (!window.VXSmart || typeof window.VXSmart.polish !== 'function') { say('ویرایشگر محلی آماده نیست', 'error'); return; }
+      polishTool.disabled = true; polishTool.classList.add('is-busy');
+      window.VXSmart.polish(src).then(function (res) {
+        polishTool.disabled = false; polishTool.classList.remove('is-busy');
+        if (!res || typeof res.text !== 'string' || !res.text) { say('متنی برای ویرایش نبود', 'info'); return; }
+        ta.value = res.text.slice(0, MAX_LEN);
+        try { ta.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+        updateCounter();
+        say(res.changed ? 'متن روی دستگاه ویرایش شد' : 'متن از قبل مرتب بود', 'success');
+        try { ta.focus(); } catch (e) {}
+      }).catch(function () {
+        polishTool.disabled = false; polishTool.classList.remove('is-busy');
+        say('ویرایش محلی انجام نشد', 'error');
+      });
+    };
+    tools.append(imgTool, docTool, polishTool, fileIn);
     body.appendChild(tools);
 
     var docPick = el('div', 'feed-docpick');

@@ -660,6 +660,9 @@
       + '<button type="button" class="dt-btn" data-cmd="link" aria-label="لینک (Ctrl+K)" title="لینک (Ctrl+K)">' + icn('link') + '</button>'
       + '<button type="button" class="dt-btn" data-cmd="table" aria-label="جدول" title="جدول">' + icn('table') + '</button>'
       + '<button type="button" class="dt-btn" data-cmd="image" aria-label="تصویر" title="تصویر">' + icn('image') + '</button>'
+      + '<span class="dt-sep" aria-hidden="true"></span>'
+      + '<button type="button" class="dt-btn dt-smart" data-cmd="smart-polish" aria-label="ویرایش نگارشی روی دستگاه" title="ویرایش نگارشی (روی دستگاه)">' + icn('sparkles') + '</button>'
+      + '<button type="button" class="dt-btn dt-smart" data-cmd="smart-summary" aria-label="خلاصه روی دستگاه" title="خلاصه (روی دستگاه)">' + icn('file-text') + '</button>'
       + '</div>'
       + '<div class="vx-docs-body mode-write">'
       + '<div class="vx-docs-pane vx-docs-write-pane">'
@@ -1121,12 +1124,58 @@
       if (e.key === 'Enter') { e.preventDefault(); ta.focus(); }
     });
 
+    /* Stage 6: on-device polish / summary (local Web Worker, no network) */
+    let smartBusy = false;
+    const runSmart = (cmd) => {
+      if (smartBusy) return;
+      const smart = window.VXSmart;
+      if (!smart || typeof smart.polish !== 'function' || typeof smart.summarizeText !== 'function') {
+        setStatus('دستیار محلی آماده نیست', '');
+        return;
+      }
+      const r = selRange();
+      const v = ta.value || '';
+      const picked = r.end > r.start ? v.slice(r.start, r.end) : '';
+      const src = (picked || v).trim();
+      if (!src) { setStatus(cmd === 'smart-polish' ? 'متنی برای ویرایش نیست' : 'متنی برای خلاصه نیست', ''); return; }
+      smartBusy = true;
+      toolbarEl.querySelectorAll('.dt-smart').forEach((b) => { b.disabled = true; b.classList.add('is-busy'); });
+      const done = () => {
+        smartBusy = false;
+        toolbarEl.querySelectorAll('.dt-smart').forEach((b) => { b.disabled = false; b.classList.remove('is-busy'); });
+      };
+      if (cmd === 'smart-polish') {
+        smart.polish(src).then((res) => {
+          done();
+          const out = res && typeof res.text === 'string' ? res.text : '';
+          if (!out) { setStatus('متنی برای ویرایش نبود', ''); return; }
+          if (picked && r.end <= (ta.value || '').length) replaceRange(r.start, r.end, out, r.start, r.start + out.length);
+          else replaceRange(0, (ta.value || '').length, out, out.length, out.length);
+          setStatus(res && res.changed ? 'ویرایش شد (روی دستگاه)' : 'متن از قبل مرتب بود', 'saved');
+        }).catch(() => { done(); setStatus('ویرایش محلی انجام نشد', ''); });
+      } else {
+        smart.summarizeText(src).then((res) => {
+          done();
+          if (!res || res.empty || !Array.isArray(res.bullets) || !res.bullets.length) { setStatus('برای این متن خلاصه‌ای پیدا نشد', ''); return; }
+          const lines = ['', '> خلاصهٔ روی دستگاه:', ...res.bullets.map((b) => '- ' + b.text), ''].join('\n');
+          const cur = ta.value || '';
+          const r2 = selRange();
+          const at = picked ? Math.min(cur.length, r2.end) : cur.length;
+          const lead = at > 0 && cur[at - 1] !== '\n' ? '\n' : '';
+          const ins = lead + lines;
+          replaceRange(at, at, ins, at + ins.length, at + ins.length);
+          setStatus('خلاصه اضافه شد (روی دستگاه)', 'saved');
+        }).catch(() => { done(); setStatus('خلاصه‌سازی محلی انجام نشد', ''); });
+      }
+    };
+
     /* toolbar */
     toolbarEl.addEventListener('mousedown', (e) => { if (e.target.closest('.dt-btn')) e.preventDefault(); });
     el.querySelectorAll('.dt-btn').forEach((b) => {
       b.addEventListener('click', () => {
         if (!ta.isConnected || ta.readOnly) return;
         const cmd = b.dataset.cmd;
+        if (cmd === 'smart-polish' || cmd === 'smart-summary') { runSmart(cmd); return; }
         try {
           if (cmd === 'h2') headingCmd();
           else if (cmd === 'bold') wrapSel('**', '**', 'متن پررنگ');
