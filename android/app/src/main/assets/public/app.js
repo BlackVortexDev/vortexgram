@@ -2191,6 +2191,8 @@ function handleWS(d) {
     case 'call:decline': handleWSCall(d); break;
     case 'call:end': handleWSCall(d); break;
     case 'call:busy': handleWSCall(d); break;
+    case 'call:media': handleWSCall(d); break;
+    case 'call:media-error': handleWSCall(d); break;
   }
 }
 
@@ -15807,7 +15809,17 @@ const CALL = {
 let LIVEKIT_ENABLED = false; // مقداردهی اولیه از سرور در initCalls()
 
 /* ---------- call state helpers ---------- */
-function callSetActive(v) { CALL.active = !!v; $('call-active').classList.toggle('hidden', !v); $('call-incoming').classList.add('hidden'); }
+function callSetActive(v) {
+  CALL.active = !!v;
+  $('call-active').classList.toggle('hidden', !v);
+  $('call-incoming').classList.add('hidden');
+  try {
+    if (window.VXCallMedia) {
+      if (v) window.VXCallMedia.open({ room: CALL.room, peer: CALL.peer });
+      else window.VXCallMedia.close();
+    }
+  } catch (e) { /* player mount must never break the call UI */ }
+}
 function callSetIncoming(v) { $('call-incoming').classList.toggle('hidden', !v); $('call-active').classList.add('hidden'); }
 function callTimer() {
   if (!CALL.startTime) return;
@@ -16113,6 +16125,7 @@ function endCall() {
   } catch (e) { console.error('endCall error:', e); }
   finally {
     // Always reset state + close UI even if teardown threw mid-way.
+    try { if (window.VXCallMedia) window.VXCallMedia.close(); } catch (e) {}
     CALL.active = false; CALL.room = null; CALL.peer = null; CALL.isCaller = false; CALL.token = null;
     callPhase('ended'); setTimeout(() => { if (!CALL.active) callPhase('idle'); }, 50);
     CALL.speakerOn = false;
@@ -16383,6 +16396,10 @@ function handleWSCall(d) {
         break;
       case 'call:busy':
         if (CALL.active && CALL.room === d.room) { toast('کاربر eclut است'); endCall(); }
+        break;
+      case 'call:media':
+      case 'call:media-error':
+        if (window.VXCallMedia && typeof window.VXCallMedia.onSignal === 'function') window.VXCallMedia.onSignal(d);
         break;
     }
   } catch (e) { console.error('handleWSCall error:', e); }

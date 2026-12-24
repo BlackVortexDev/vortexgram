@@ -266,7 +266,7 @@ if (!APP_BUILD) {
 const BUILD_AT = String(process.env.BUILD_TIMESTAMP || new Date().toISOString());
 let SW_VERSION = 'unknown';
 try { const sws = fs.readFileSync(require('path').join(__dirname, 'public', 'sw.js'), 'utf8'); const mm = sws.match(/vortex-v(\d+)/); if (mm) SW_VERSION = 'v' + mm[1]; } catch (e) {}
-const DEFAULT_DB = { users: [], renameRequests: [], messages: {}, groups: [], pinned: {}, scheduled: [], reports: [], messageDeletions: [], adminAudit: [], rateLimits: { authAttempts: {} }, call_logs: [], docs: {}, feedPosts: [], feedLikes: [], feedBookmarks: [], feedReposts: [], feedFollows: [], feedBlocks: [], feedMutes: [] };
+const DEFAULT_DB = { users: [], renameRequests: [], messages: {}, groups: [], pinned: {}, scheduled: [], reports: [], messageDeletions: [], adminAudit: [], rateLimits: { authAttempts: {} }, call_logs: [], docs: {}, feedPosts: [], feedLikes: [], feedBookmarks: [], feedReposts: [], feedFollows: [], feedBlocks: [], feedMutes: [], callMedia: [] };
 let db = { ...DEFAULT_DB };
 function purgeExpiredMessageDeletions(now = Date.now()) {
   if (!Array.isArray(db.messageDeletions)) db.messageDeletions = [];
@@ -285,6 +285,7 @@ function normalizeGroups() {
   if (!db.pinned || typeof db.pinned !== 'object') db.pinned = {};
   if (!Array.isArray(db.scheduled)) db.scheduled = [];
   if (!Array.isArray(db.reports)) db.reports = [];
+  if (!Array.isArray(db.callMedia)) db.callMedia = [];
   if (!Array.isArray(db.adminAudit)) db.adminAudit = [];
   if (!db.rateLimits || typeof db.rateLimits !== 'object') db.rateLimits = { authAttempts: {} };
   if (!db.rateLimits.authAttempts || typeof db.rateLimits.authAttempts !== 'object') db.rateLimits.authAttempts = {};
@@ -3684,6 +3685,112 @@ app.get('/api/feed/users/:username', auth, (req, res) => {
   res.json(Object.assign({}, profile, { posts }));
 });
 
+// ---------- Call media (stage 4): VIP music / synced video inside voice calls ----------
+const CALL_MEDIA_TITLE_MAX = 80;
+const CALL_MEDIA_PER_USER_MAX = 60;
+const CALL_MEDIA_STATE_TTL = 6 * 60 * 60 * 1000;
+const callMediaStates = new Map(); // room -> live playback state (memory only)
+const CALL_MEDIA_KINDS = new Set(['audio', 'video']);
+const CALL_MEDIA_LICENSES = new Set(['own', 'licensed']);
+
+function callMediaArr() {
+  if (!Array.isArray(db.callMedia)) db.callMedia = [];
+  return db.callMedia;
+}
+function callMediaIsVip(username) {
+  const u = db.users.find((x) => x && x.username === username);
+  return !!(u && !u.banned && entitlements.isPremiumTier(u));
+}
+function callMediaPublicItem(it) {
+  return {
+    id: it.id, owner: it.owner, title: it.title || 'رسانه', kind: it.kind, mime: it.mime || '',
+    url: it.url, size: it.size || 0, license: it.license || 'own', createdAt: it.createdAt || 0,
+  };
+}
+function callMediaListFor(username) {
+  return callMediaArr()
+    .filter((x) => x && x.owner === username && CALL_MEDIA_KINDS.has(x.kind) && CALL_MEDIA_LICENSES.has(x.license))
+    .sort((a, b) => (b.createdAt - a.createdAt) || String(b.id).localeCompare(String(a.id)))
+    .map(callMediaPublicItem);
+}
+function callMediaCleanTitle(raw, fallback) {
+  const clean = (v) => String(v == null ? '' : v)
+    .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CALL_MEDIA_TITLE_MAX);
+  return clean(raw) || clean(fallback) || 'رسانه';
+}
+function callMediaRoomUsers(room) {
+  const rid = String(room || '');
+  if (rid.startsWith('dm:')) {
+    return [...new Set(rid.slice(3).split('|').map((s) => s.trim()).filter(Boolean))];
+  }
+  const g = (db.groups || []).find((x) => x && x.id === rid);
+  if (!g) return [];
+  return [...new Set((g.members || []).map((m) => m && (m.username || m.user || m.id)).filter((v) => typeof v === 'string' && v))];
+}
+function callMediaParticipants(room, me) {
+  return callMediaRoomUsers(room)
+    .filter((u) => u && u !== me)
+    .slice(0, 60)
+    .map((u) => {
+      const usr = db.users.find((x) => x && x.username === u);
+      return { username: u, displayName: (usr && usr.displayName) || u };
+    });
+}
+function callMediaPruneStates() {
+  const now = Date.now();
+  for (const [room, st] of callMediaStates) {
+    if (!st || now - (st.updatedAt || 0) > CALL_MEDIA_STATE_TTL) callMediaStates.delete(room);
+  }
+}
+function callMediaPublicState(st) {
+  if (!st) return null;
+  return {
+    by: st.by, itemId: st.itemId, item: st.item ? Object.assign({}, st.item) : null,
+    playing: !!st.playing, position: Number(st.position) || 0, at: st.at || 0,
+    audience: st.audience || 'all',
+    audienceUsers: Array.isArray(st.audienceUsers) ? st.audienceUsers.slice() : [],
+    updatedAt: st.updatedAt || 0,
+  };
+}
+function callMediaVisibleTo(st, viewer) {
+  if (!st) return false;
+  if (st.by === viewer) return true;
+  if (st.audience === 'self') return false;
+  if (st.audience === 'selected') return Array.isArray(st.audienceUsers) && st.audienceUsers.includes(viewer);
+  return true;
+}
+function callMediaNormalizeAudience(room, by, rawAudience, rawUsers) {
+  const allowed = new Set(callMediaRoomUsers(room).filter((u) => u && u !== by));
+  const audience = (rawAudience === 'selected' || rawAudience === 'self') ? rawAudience : 'all';
+  const users = Array.isArray(rawUsers)
+    ? [...new Set(rawUsers.map((u) => String(u || '').trim()).filter((u) => allowed.has(u)))]
+    : [];
+  if (audience === 'selected' && !users.length) return { error: 'حداقل یک مخاطب را انتخاب کنید' };
+  return { audience, users: audience === 'selected' ? users : [] };
+}
+function callMediaAudienceTargets(room, st) {
+  if (!st || st.audience === 'self') return [];
+  const members = callMediaRoomUsers(room).filter((u) => u && u !== st.by);
+  if (st.audience === 'selected') {
+    const sel = new Set(st.audienceUsers || []);
+    return members.filter((u) => sel.has(u));
+  }
+  return members;
+}
+function callMediaDeliver(room, by, action, st, targets) {
+  const frame = { type: 'call:media', room, from: by, action, state: st ? callMediaPublicState(st) : null, serverAt: Date.now() };
+  for (const uname of targets || []) {
+    const info = online.get(uname);
+    if (info && info.ws) { try { wsSend(info.ws, frame); } catch (e) {} }
+  }
+}
+function callMediaSendStop(room, by, targets) {
+  callMediaDeliver(room, by, 'stop', null, targets);
+}
+
 // ---------- Saved messages / reminders (2.5) ----------
 app.get('/api/saved', auth, (req, res) => {
   const saved = (req.user.saved || []).map((s, i) => ({ id: s.id || i, text: s.text || '', tags: s.tags || [], created: s.created || Date.now() }));
@@ -4909,6 +5016,101 @@ app.post('/api/upload', auth, (req, res, next) => {
   }
   
   res.json({ url: finalUrl, mime: m, kind, name: Buffer.from(req.file.originalname, 'latin1').toString('utf8').slice(0, 80), size: req.file.size });
+});
+
+app.get('/api/call-media', auth, (req, res) => {
+  const vip = callMediaIsVip(req.user.username);
+  res.json({
+    vip, isPremium: vip,
+    items: vip ? callMediaListFor(req.user.username) : [],
+    maxItems: CALL_MEDIA_PER_USER_MAX,
+    maxMB: entitlements.getEntitlements(req.user).uploadMB,
+    licenses: [
+      { id: 'own', label: 'مالکیت خودم' },
+      { id: 'licensed', label: 'دارای مجوز پخش' },
+    ],
+  });
+});
+
+app.post('/api/call-media', auth, (req, res, next) => {
+  if (!callMediaIsVip(req.user.username)) return res.status(403).json({ error: 'پخش رسانه در تماس ویژهٔ VIP است' });
+  if (!authRateOk('call-media-upload:' + req.user.username, 20, 60 * 1000)) return res.status(429).json({ error: 'آپلود زیاد — کمی صبر کن' });
+  next();
+}, upload.single('file'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'فقط فایل صوتی یا ویدیویی مجاز است' });
+  const cleanup = () => { try { fs.unlink(req.file.path, () => {}); } catch (e) {} };
+  const confirm = String((req.body && req.body.licenseConfirm) || '').toLowerCase();
+  if (!(confirm === '1' || confirm === 'true' || confirm === 'on' || confirm === 'yes')) {
+    cleanup();
+    return res.status(400).json({ error: 'تأیید مالکیت یا مجوز پخش فایل الزامی است' });
+  }
+  const license = String((req.body && req.body.license) || 'own').toLowerCase();
+  if (!CALL_MEDIA_LICENSES.has(license)) { cleanup(); return res.status(400).json({ error: 'نوع مجوز نامعتبر است' }); }
+  if (callMediaListFor(req.user.username).length >= CALL_MEDIA_PER_USER_MAX) {
+    cleanup();
+    return res.status(400).json({ error: `حداکثر ${CALL_MEDIA_PER_USER_MAX} فایل در کتابخانهٔ تماس` });
+  }
+  const maxMB = entitlements.getEntitlements(req.user).uploadMB;
+  if (req.file.size > maxMB * 1024 * 1024) { cleanup(); return res.status(400).json({ error: `حداکثر ${maxMB} مگابایت` }); }
+  const m = cleanMime(req.file.mimetype);
+  const kind = m.startsWith('audio/') ? 'audio' : m.startsWith('video/') ? 'video' : '';
+  if (!kind) { cleanup(); return res.status(400).json({ error: 'فقط فایل صوتی یا ویدیویی مجاز است' }); }
+  if (!verifyMagicBytes(req.file.path, m)) { cleanup(); return res.status(400).json({ error: 'محتوای فایل با نوع اعلام‌شده مطابقت ندارد' }); }
+  if (!uploadQuotaOk(req.user.username, req.file.size)) { cleanup(); return res.status(429).json({ error: 'سهمیهٔ آپلود تمام شده — کمی بعد دوباره تلاش کن' }); }
+  incUploadDaily(req.user.username);
+  let finalUrl = '/uploads/' + req.file.filename;
+  if (R2_ENABLED) {
+    try {
+      const r2Url = await r2Upload(req.file.path, r2Key(req.file.filename), m);
+      if (r2Url) finalUrl = r2Url;
+    } catch (e) { console.error('R2 call-media upload failed, using local file:', e && e.message); }
+    if (finalUrl !== '/uploads/' + req.file.filename) fs.unlink(req.file.path, () => {});
+  }
+  const original = Buffer.from(String(req.file.originalname || ''), 'latin1').toString('utf8');
+  const rec = {
+    id: 'cm-' + crypto.randomUUID(),
+    owner: req.user.username,
+    title: callMediaCleanTitle(req.body && req.body.title, original.replace(/\.[A-Za-z0-9]{1,8}$/, '')),
+    kind, mime: m, url: finalUrl, file: req.file.filename, size: req.file.size,
+    license, licenseConfirmedAt: Date.now(), createdAt: Date.now(),
+  };
+  callMediaArr().push(rec);
+  saveDB();
+  res.json({ ok: true, item: callMediaPublicItem(rec) });
+});
+
+app.delete('/api/call-media/:id', auth, (req, res) => {
+  const arr = callMediaArr();
+  const idx = arr.findIndex((x) => x && x.id === String(req.params.id || ''));
+  if (idx === -1) return res.status(404).json({ error: 'فایل پیدا نشد' });
+  if (arr[idx].owner !== req.user.username) return res.status(403).json({ error: 'فقط صاحب فایل می‌تواند حذف کند' });
+  const removed = arr.splice(idx, 1)[0];
+  try {
+    if (removed.file) fs.unlink(path.join(UPLOAD_DIR, path.basename(removed.file)), () => {});
+  } catch (e) {}
+  // If this item was being shared in a room, stop listeners immediately.
+  for (const [room, st] of [...callMediaStates.entries()]) {
+    if (st && st.itemId === removed.id) {
+      const targets = callMediaAudienceTargets(room, st);
+      callMediaStates.delete(room);
+      callMediaSendStop(room, removed.owner, targets);
+    }
+  }
+  saveDB();
+  res.json({ ok: true, id: removed.id });
+});
+
+app.get('/api/call-media/state', auth, (req, res) => {
+  const room = String(req.query.room || '');
+  if (!room || !canAccess(room, req.user.username)) return res.status(403).json({ error: 'دسترسی به این تماس نیست' });
+  callMediaPruneStates();
+  const st = callMediaStates.get(room) || null;
+  const visible = callMediaVisibleTo(st, req.user.username) ? st : null;
+  res.json({
+    room, vip: callMediaIsVip(req.user.username),
+    state: callMediaPublicState(visible),
+    participants: callMediaParticipants(room, req.user.username),
+  });
 });
 
 // ---------- GIF picker: fetch a remote GIF into /uploads ----------
@@ -6653,6 +6855,91 @@ wss.on('connection', (ws, req) => {
       }
       saveDB();
       broadcast({ type: 'message-deleted', roomId, id });
+      return;
+    }
+
+    // ---- call media signaling (stage 4: VIP music / synced video in calls) ----
+    if (data.type === 'call:media') {
+      if (!wsRateOk(username, 'call-media', 120, 60 * 1000)) {
+        return wsSend(ws, { type: 'call:media-error', room: String(data.room || ''), error: 'درخواست زیاد — کمی صبر کن' });
+      }
+      const room = String(data.room || '');
+      if (!room || !canAccess(room, username)) {
+        return wsSend(ws, { type: 'call:media-error', room, error: 'دسترسی به این تماس نیست' });
+      }
+      if (!callMediaIsVip(username)) {
+        return wsSend(ws, { type: 'call:media-error', room, error: 'پخش رسانه در تماس ویژهٔ VIP است' });
+      }
+      callMediaPruneStates();
+      const action = String(data.action || 'sync');
+      let st = callMediaStates.get(room) || null;
+      if (action === 'sync') {
+        const visible = callMediaVisibleTo(st, username) ? st : null;
+        return wsSend(ws, { type: 'call:media', room, from: visible ? visible.by : '', action: 'sync', state: callMediaPublicState(visible), serverAt: Date.now() });
+      }
+      if (action === 'load') {
+        const rec = callMediaArr().find((x) => x && x.id === String(data.itemId || ''));
+        if (!rec) return wsSend(ws, { type: 'call:media-error', room, error: 'فایل پیدا نشد' });
+        if (rec.owner !== username) return wsSend(ws, { type: 'call:media-error', room, error: 'فقط فایل‌های آپلودی خودت قابل پخش است' });
+        if (!CALL_MEDIA_LICENSES.has(rec.license)) return wsSend(ws, { type: 'call:media-error', room, error: 'مجوز پخش این فایل تأیید نشده است' });
+        if (!CALL_MEDIA_KINDS.has(rec.kind)) return wsSend(ws, { type: 'call:media-error', room, error: 'نوع فایل مجاز نیست' });
+        const aud = callMediaNormalizeAudience(room, username, data.audience, data.audienceUsers);
+        if (aud.error) return wsSend(ws, { type: 'call:media-error', room, error: aud.error });
+        const now = Date.now();
+        const prev = st;
+        st = {
+          room, by: username, itemId: rec.id,
+          item: { id: rec.id, owner: rec.owner, title: rec.title || 'رسانه', kind: rec.kind, mime: rec.mime || '', url: rec.url, license: rec.license },
+          playing: !!data.playing, position: Math.max(0, Number(data.position) || 0), at: now,
+          audience: aud.audience, audienceUsers: aud.users, updatedAt: now,
+        };
+        callMediaStates.set(room, st);
+        const targets = callMediaAudienceTargets(room, st);
+        callMediaDeliver(room, username, 'load', st, targets);
+        if (prev && prev.by === username) {
+          const prevTargets = callMediaAudienceTargets(room, prev);
+          callMediaSendStop(room, username, prevTargets.filter((u) => !targets.includes(u)));
+        }
+        return;
+      }
+      if (!st) return wsSend(ws, { type: 'call:media-error', room, error: 'رسانه‌ای در حال پخش نیست' });
+      if (st.by !== username) return wsSend(ws, { type: 'call:media-error', room, error: 'کنترل پخش فقط دست صاحب فایل است' });
+      const now = Date.now();
+      const currentPos = () => Math.max(0, (Number(st.position) || 0) + (st.playing ? Math.max(0, (now - (st.at || now)) / 1000) : 0));
+      if (action === 'play') {
+        st.position = (data.position !== undefined && data.position !== null && Number.isFinite(Number(data.position)))
+          ? Math.max(0, Number(data.position)) : currentPos();
+        st.playing = true;
+      } else if (action === 'pause') {
+        st.position = (data.position !== undefined && data.position !== null && Number.isFinite(Number(data.position)))
+          ? Math.max(0, Number(data.position)) : currentPos();
+        st.playing = false;
+      } else if (action === 'seek') {
+        st.position = Math.max(0, Number(data.position) || 0);
+      } else if (action === 'audience') {
+        const aud = callMediaNormalizeAudience(room, username, data.audience, data.audienceUsers);
+        if (aud.error) return wsSend(ws, { type: 'call:media-error', room, error: aud.error });
+        const prevTargets = callMediaAudienceTargets(room, st);
+        st.position = currentPos();
+        st.audience = aud.audience;
+        st.audienceUsers = aud.users;
+        st.at = now;
+        st.updatedAt = now;
+        const newTargets = callMediaAudienceTargets(room, st);
+        callMediaDeliver(room, username, 'audience', st, newTargets);
+        callMediaSendStop(room, username, prevTargets.filter((u) => !newTargets.includes(u)));
+        return;
+      } else if (action === 'stop') {
+        const targets = callMediaAudienceTargets(room, st);
+        callMediaStates.delete(room);
+        callMediaSendStop(room, username, targets);
+        return;
+      } else {
+        return wsSend(ws, { type: 'call:media-error', room, error: 'عملیات نامعتبر' });
+      }
+      st.at = now;
+      st.updatedAt = now;
+      callMediaDeliver(room, username, action, st, callMediaAudienceTargets(room, st));
       return;
     }
 
