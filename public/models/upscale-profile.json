@@ -1,0 +1,7 @@
+{
+  "name": "vortex-lanczos3",
+  "version": 1,
+  "radius": 3,
+  "tileGpu": 512,
+  "tileCpu": 256
+}

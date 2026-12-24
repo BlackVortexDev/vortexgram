@@ -1,0 +1,403 @@
+/* ──────────────────────────────────────────────────────────────────────────
+   VortexGram — on-device image upscaler panel (Stage 2)
+   Lives inside the gallery preview modal (.attach-preview-modal). Colours,
+   blur and shadows come only from tokens.css (--tg-*, --tg-lg-*); no literals,
+   no gradients. Target size >= 44px, RTL-safe, respects reduced motion.
+   ────────────────────────────────────────────────────────────────────────── */
+
+/* While the panel is open the single-preview cell shrinks and stops being a
+   flex-shrinker, so it can never overflow upward under the modal header (the
+   stage clips overflow, which used to hide the edit/sparkles buttons). */
+.attach-pv-body.up-open .attach-pv-stage { flex: 0 0 auto; }
+.attach-pv-body.up-open .attach-pv-stage.single .attach-pv-cell.big { height: min(21vh, 300px); }
+
+.vx-up {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  padding: 12px;
+  border-radius: var(--tg-r-18);
+  background: var(--tg-lg-bg);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(180%);
+  box-shadow: var(--tg-glass-shadow), inset 0 0 0 1px var(--tg-lg-edge);
+  color: var(--tg-lg-text);
+  font-size: var(--tg-fs-13);
+  overflow: hidden;
+}
+.vx-up *,
+.vx-up *::before,
+.vx-up *::after { box-sizing: border-box; }
+.vx-up[hidden],
+.vx-up [hidden] { display: none !important; }
+
+.vx-up button:focus-visible,
+.vx-up input:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+}
+
+.vx-up-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vx-up-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  font-size: var(--tg-fs-14);
+  font-weight: var(--tg-fw-semibold);
+  line-height: 1.5;
+}
+.vx-up-title .icon,
+.vx-up-title svg {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--tg-accent);
+}
+.vx-up-close {
+  flex: none;
+  inline-size: 44px;
+  block-size: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-control);
+  color: var(--tg-lg-text);
+  cursor: pointer;
+  transition: transform .18s cubic-bezier(.2, .9, .3, 1), background-color .18s ease;
+}
+.vx-up-close:hover { background: var(--tg-lg-press); }
+.vx-up-close:active { transform: scale(.96); }
+.vx-up-close .icon,
+.vx-up-close svg { inline-size: 18px; block-size: 18px; }
+
+.vx-up-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vx-up-chip {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 26px;
+  padding: 2px 10px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-control);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+  color: var(--tg-lg-text);
+  font-size: var(--tg-fs-11);
+  line-height: 1.6;
+}
+.vx-up-chip-priv { color: var(--tg-lg-text2); }
+
+.vx-up-device {
+  padding: 8px 10px;
+  border-radius: var(--tg-r-12);
+  background: var(--tg-accent-soft);
+  font-size: var(--tg-fs-12);
+  line-height: 1.8;
+}
+
+.vx-up-scales {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.vx-up-scale {
+  min-block-size: 56px;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--tg-r-14);
+  background: var(--tg-lg-control);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+  color: var(--tg-lg-text);
+  font: inherit;
+  cursor: pointer;
+  transition: transform .18s cubic-bezier(.2, .9, .3, 1), background-color .18s ease;
+}
+.vx-up-scale b {
+  font-size: var(--tg-fs-16);
+  font-weight: var(--tg-fw-bold);
+  line-height: 1.3;
+}
+.vx-up-scale-sub {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tg-lg-text2);
+  font-size: var(--tg-fs-11);
+  line-height: 1.5;
+}
+.vx-up-scale[aria-pressed="true"] {
+  background: var(--tg-accent);
+  color: var(--tg-accent-text);
+  box-shadow: var(--tg-glass-shadow);
+}
+.vx-up-scale[aria-pressed="true"] .vx-up-scale-sub {
+  color: var(--tg-accent-text);
+  opacity: .85;
+}
+.vx-up-scale:active:not(:disabled) { transform: scale(.96); }
+.vx-up-scale:disabled { opacity: .45; cursor: not-allowed; }
+
+.vx-up-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 44px;
+  inline-size: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--tg-r-14);
+  background: transparent;
+  color: var(--tg-lg-text);
+  font: inherit;
+  font-size: var(--tg-fs-12);
+  line-height: 1.7;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color .18s ease;
+}
+.vx-up-switch:hover { background: var(--tg-lg-control); }
+.vx-up-switch-track {
+  position: relative;
+  flex: none;
+  inline-size: 44px;
+  block-size: 26px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-control);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+  transition: background-color .18s ease;
+}
+.vx-up-switch-knob {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-start: 3px;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-text);
+  box-shadow: var(--tg-glass-shadow);
+  transition: inset-inline-start .2s cubic-bezier(.2, .9, .3, 1);
+}
+.vx-up-switch[aria-checked="true"] .vx-up-switch-track { background: var(--tg-success); }
+.vx-up-switch[aria-checked="true"] .vx-up-switch-knob { inset-inline-start: 21px; }
+
+.vx-up-error {
+  padding: 8px 10px;
+  border-radius: var(--tg-r-12);
+  background: var(--tg-lg-control);
+  color: var(--tg-tone-red);
+  font-size: var(--tg-fs-12);
+  line-height: 1.8;
+}
+
+.vx-up-run {
+  min-block-size: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-accent);
+  color: var(--tg-accent-text);
+  font: inherit;
+  font-size: var(--tg-fs-14);
+  font-weight: var(--tg-fw-semibold);
+  cursor: pointer;
+  box-shadow: var(--tg-glass-shadow);
+  transition: transform .18s cubic-bezier(.2, .9, .3, 1), filter .18s ease;
+}
+.vx-up-run:hover { filter: brightness(1.06); }
+.vx-up-run:active { transform: scale(.96); }
+.vx-up-run:disabled { opacity: .5; cursor: not-allowed; }
+.vx-up-run .icon,
+.vx-up-run svg { inline-size: 17px; block-size: 17px; }
+
+.vx-up-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vx-up-bar {
+  block-size: 8px;
+  inline-size: 100%;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-control);
+  overflow: hidden;
+}
+.vx-up-fill {
+  block-size: 100%;
+  inline-size: 0%;
+  border-radius: inherit;
+  background: var(--tg-accent);
+  transition: width .18s ease;
+}
+.vx-up-status {
+  color: var(--tg-lg-text2);
+  font-size: var(--tg-fs-12);
+  line-height: 1.8;
+}
+.vx-up-cancel {
+  align-self: flex-start;
+  min-block-size: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-control);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+  color: var(--tg-lg-text);
+  font: inherit;
+  font-size: var(--tg-fs-13);
+  cursor: pointer;
+  transition: transform .18s cubic-bezier(.2, .9, .3, 1), background-color .18s ease;
+}
+.vx-up-cancel:hover { background: var(--tg-lg-press); }
+.vx-up-cancel:active { transform: scale(.96); }
+.vx-up-cancel:disabled { opacity: .5; cursor: default; }
+.vx-up-cancel .icon,
+.vx-up-cancel svg { inline-size: 16px; block-size: 16px; }
+
+.vx-up-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vx-up-cmp-box {
+  position: relative;
+  inline-size: 100%;
+  aspect-ratio: var(--ar, 4 / 3);
+  max-block-size: 46vh;
+  margin-inline: auto;
+  overflow: hidden;
+  border-radius: var(--tg-r-14);
+  background: var(--tg-surface-2);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.vx-up-img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+}
+.vx-up-before-wrap {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 calc(100% - var(--p, 50%)) 0 0);
+}
+.vx-up-tag {
+  position: absolute;
+  inset-block-start: 8px;
+  padding: 2px 9px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-bg);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+  color: var(--tg-lg-text);
+  font-size: var(--tg-fs-11);
+  line-height: 1.6;
+  pointer-events: none;
+}
+.vx-up-tag-b { left: 8px; }
+.vx-up-tag-a { right: 8px; }
+.vx-up-divider {
+  position: absolute;
+  inset-block: 0;
+  left: var(--p, 50%);
+  inline-size: 2px;
+  background: var(--tg-lg-badge-bg);
+  box-shadow: var(--tg-glass-shadow);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.vx-up-range {
+  inline-size: 100%;
+  min-block-size: 44px;
+  margin: 0;
+  /* Physical left→right: matches the "قبل | بعد" divider (min = 0% at the left),
+     so pointer, thumb and arrow keys all agree inside the RTL document. */
+  direction: ltr;
+  accent-color: var(--tg-accent);
+  cursor: pointer;
+}
+.vx-up-meta {
+  color: var(--tg-lg-text2);
+  font-size: var(--tg-fs-12);
+  line-height: 1.8;
+}
+.vx-up-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vx-up-actions .btn {
+  min-block-size: 44px;
+  flex: 1 1 130px;
+  justify-content: center;
+}
+
+.vx-up-cur {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 4px 10px;
+  border-radius: var(--tg-r-12);
+  background: var(--tg-lg-control);
+  font-size: var(--tg-fs-12);
+  line-height: 1.8;
+}
+.vx-up-link {
+  min-block-size: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--tg-accent);
+  font: inherit;
+  font-size: var(--tg-fs-12);
+  font-weight: var(--tg-fw-semibold);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* Applied upscale badge on the modal action buttons */
+.attach-pv-act.up.on { color: var(--tg-accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .vx-up,
+  .vx-up *,
+  .vx-up *::before,
+  .vx-up *::after {
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+  }
+}

@@ -6712,7 +6712,7 @@ function openAttachPreviewModal(files, mode) {
   if (!files.length) return;
   const ATTACH_PREF_KEY = 'vx_attach_prefs';
   const prefs = (() => {
-    const def = { compress: true, album: true, captionAbove: false, silent: false, spoiler: false };
+    const def = { compress: true, original: false, album: true, captionAbove: false, silent: false, spoiler: false };
     try { const raw = localStorage.getItem(ATTACH_PREF_KEY); if (raw) return Object.assign(def, JSON.parse(raw) || {}); } catch (e) {}
     return def;
   })();
@@ -6729,6 +6729,7 @@ function openAttachPreviewModal(files, mode) {
     + '</div>'
     + '<div class="attach-pv-menu hidden" id="attach-pv-menu" role="menu" aria-label="Send options">'
     +   '<button type="button" role="menuitemcheckbox" data-opt="compress" data-icon="minimize-2" aria-checked="true"><i data-lucide="minimize-2" class="icon"></i><span>فشرده‌سازی تصویر</span><span class="pv-switch" aria-hidden="true"></span></button>'
+    +   '<button type="button" role="menuitemcheckbox" data-opt="original" data-icon="file" aria-checked="false"><i data-lucide="file" class="icon"></i><span>ارسال به‌صورت فایل با کیفیت اصلی (بدون فشرده‌سازی)</span><span class="pv-switch" aria-hidden="true"></span></button>'
     +   '<button type="button" role="menuitemcheckbox" data-opt="album" data-icon="table" aria-checked="true"><i data-lucide="table" class="icon"></i><span>گروه‌بندی به‌صورت آلبوم</span><span class="pv-switch" aria-hidden="true"></span></button>'
     +   '<button type="button" role="menuitemcheckbox" data-opt="captionAbove" data-icon="chevrons-up" aria-checked="false"><i data-lucide="chevrons-up" class="icon"></i><span>کپشن بالای رسانه</span><span class="pv-switch" aria-hidden="true"></span></button>'
     +   '<button type="button" role="menuitemcheckbox" data-opt="silent" data-icon="volume-x" aria-checked="false"><i data-lucide="volume-x" class="icon"></i><span>ارسال بی‌صدا</span><span class="pv-switch" aria-hidden="true"></span></button>'
@@ -6785,13 +6786,21 @@ function openAttachPreviewModal(files, mode) {
   }
   function renderMenu() {
     menu.querySelectorAll('[data-opt]').forEach((b) => {
-      b.onclick = () => {
-        const k = b.dataset.opt; prefs[k] = !prefs[k]; savePrefs(); syncMenu();
-        if (k === 'spoiler') { items.forEach((it) => { it.spoiler = prefs.spoiler; }); renderStage(); renderThumbs(); }
-        if (k === 'album' || k === 'compress') renderStage();
-        if (k === 'silent' || k === 'captionAbove') {}
-      };
+      b.onclick = () => { togglePref(b.dataset.opt); };
     });
+  }
+  /* Original-quality file vs compression are mutually exclusive, and the
+     upscale panel's switch shares the same state as the menu item. */
+  function togglePref(k) {
+    if (!k) return;
+    prefs[k] = !prefs[k];
+    if (k === 'original' && prefs.original) prefs.compress = false;
+    if (k === 'compress' && prefs.compress) prefs.original = false;
+    savePrefs();
+    syncMenu();
+    syncOrigSwitch();
+    if (k === 'spoiler') { items.forEach((it) => { it.spoiler = prefs.spoiler; }); renderStage(); renderThumbs(); }
+    if (k === 'album' || k === 'compress') renderStage();
   }
   function previewFor(it) {
     const mime = String(it.file.type || '').toLowerCase();
@@ -6818,10 +6827,17 @@ function openAttachPreviewModal(files, mode) {
     const wrap = document.createElement('div'); wrap.className = 'attach-pv-acts';
     const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'attach-pv-act'; edit.title = 'ویرایش (برش/چرخش)'; edit.setAttribute('aria-label', 'ویرایش'); edit.dataset.editId = it.id; edit.innerHTML = ic('crop');
     edit.onclick = (e) => { e.stopPropagation(); editItem(it, it.id); };
+    const upAct = /^image\/(jpeg|png|webp)$/.test(String((it.file && it.file.type) || '').toLowerCase());
+    if (upAct) {
+      const up = document.createElement('button'); up.type = 'button'; up.className = 'attach-pv-act up' + (it.upscaled ? ' on' : ''); up.title = 'افزایش کیفیت روی دستگاه'; up.setAttribute('aria-label', 'افزایش کیفیت تصویر'); up.dataset.upscaleId = it.id; up.innerHTML = ic('sparkles');
+      if (it.upscaled) up.setAttribute('aria-label', 'افزایش کیفیت تصویر (' + it.upscaled.scale + '× اعمال‌شده)');
+      up.onclick = (e) => { e.stopPropagation(); openUpscalePanel(it); };
+      wrap.appendChild(up);
+    }
     const spoil = document.createElement('button'); spoil.type = 'button'; spoil.className = 'attach-pv-act' + (it.spoiler ? ' on' : ''); spoil.title = 'اسپویلر'; spoil.setAttribute('aria-label', 'اسپویلر'); spoil.innerHTML = ic('eye-off');
     spoil.onclick = (e) => { e.stopPropagation(); it.spoiler = !it.spoiler; renderStage(); renderThumbs(); };
     const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'attach-pv-act danger'; rm.title = 'حذف'; rm.setAttribute('aria-label', 'حذف'); rm.innerHTML = ic('trash-2');
-    rm.onclick = (e) => { e.stopPropagation(); if (uploading) return; const j = items.findIndex((x) => x.id === it.id); if (j >= 0) { try { URL.revokeObjectURL(items[j].url); } catch (e2) {} items.splice(j, 1); } if (!items.length) { cleanup(); return; } renderStage(); renderThumbs(); updateTitle(); };
+    rm.onclick = (e) => { e.stopPropagation(); if (uploading) return; const j = items.findIndex((x) => x.id === it.id); if (j >= 0) { if (upState.item && upState.item.id === it.id) closeUpscalePanel(); try { URL.revokeObjectURL(items[j].url); } catch (e2) {} if (items[j]._orig) { try { URL.revokeObjectURL(items[j]._orig.url); } catch (e3) {} } items.splice(j, 1); } if (!items.length) { cleanup(); return; } renderStage(); renderThumbs(); updateTitle(); };
     wrap.appendChild(edit); wrap.appendChild(spoil); wrap.appendChild(rm);
     return wrap;
   }
@@ -6889,7 +6905,10 @@ function openAttachPreviewModal(files, mode) {
     if (!mime.startsWith('image/')) { toast('ویرایش تصویری فقط برای عکس‌ها'); return; }
     const refocus = () => { const b = document.querySelector('[data-edit-id="' + editId + '"]'); if (b) b.focus(); };
     openPhotoEditor(it.file, (blob, nm) => {
+      if (upState.item && upState.item.id === it.id) closeUpscalePanel();
       try { URL.revokeObjectURL(it.url); } catch (e) {}
+      if (it._orig) { try { URL.revokeObjectURL(it._orig.url); } catch (e) {} delete it._orig; }
+      delete it.upscaled;
       it.file = new File([blob], nm || it.file.name || 'image.jpg', { type: blob.type || 'image/jpeg' });
       it.url = URL.createObjectURL(it.file); it.edited = true;
       renderStage(); renderThumbs(); toast('عکس ویرایش شد'); refocus();
@@ -6897,7 +6916,14 @@ function openAttachPreviewModal(files, mode) {
   }
   function cleanup() {
     if (closed) return; closed = true;
-    items.forEach((it) => { try { URL.revokeObjectURL(it.url); } catch (e) {} });
+    const upJob = upState.job;
+    upState.job = null;
+    if (upJob) { try { upJob.cancel(); } catch (e) {} }
+    if (upState.previewUrl) { try { URL.revokeObjectURL(upState.previewUrl); } catch (e) {} upState.previewUrl = null; }
+    items.forEach((it) => {
+      try { URL.revokeObjectURL(it.url); } catch (e) {}
+      if (it._orig) { try { URL.revokeObjectURL(it._orig.url); } catch (e) {} }
+    });
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('paste', onPaste);
     try { document.removeEventListener('click', closeMenuOutside); } catch (e) {}
@@ -6926,6 +6952,7 @@ function openAttachPreviewModal(files, mode) {
   const onKey = (e) => {
     if (closed) return;
     if (document.querySelector('.pe-ov')) return; // nested editor owns Escape
+    if (e.key === 'Escape' && !upPanel.hidden) { e.preventDefault(); closeUpscalePanel(); return; }
     if (e.key === 'Escape') { e.preventDefault(); if (!menu.classList.contains('hidden')) { menu.classList.add('hidden'); return; } cleanup(); }
     else if (e.key === 'Enter' && !e.shiftKey && (e.target === captionEl)) { e.preventDefault(); sendBtn.click(); }
   };
@@ -6949,6 +6976,316 @@ function openAttachPreviewModal(files, mode) {
   window.addEventListener('resize', positionMenu);
   const closeMenuOutside = (e) => { if (!closed && !menu.contains(e.target) && !(e.target.closest && e.target.closest('[data-act="menu"]'))) { menu.classList.add('hidden'); moreBtn.setAttribute('aria-expanded', 'false'); } };
   document.addEventListener('click', closeMenuOutside);
+
+  /* ── on-device image upscale panel (stage 2) ───────────────────────── */
+  const upPanel = document.createElement('div');
+  upPanel.className = 'vx-up';
+  upPanel.id = 'attach-up-panel';
+  upPanel.hidden = true;
+  upPanel.setAttribute('role', 'region');
+  upPanel.setAttribute('aria-label', 'افزایش کیفیت تصویر روی دستگاه');
+  upPanel.innerHTML = '<div class="vx-up-head">'
+    +   '<div class="vx-up-title">' + ic('sparkles') + '<span>افزایش کیفیت روی دستگاه</span></div>'
+    +   '<button type="button" class="vx-up-close" data-up="close" aria-label="بستن افزایش کیفیت">' + ic('x') + '</button>'
+    + '</div>'
+    + '<div class="vx-up-chips"><span class="vx-up-chip" id="vx-up-dev-chip"></span><span class="vx-up-chip vx-up-chip-priv">تصویر از دستگاه خارج نمی‌شود</span></div>'
+    + '<div class="vx-up-device" id="vx-up-device" hidden></div>'
+    + '<div class="vx-up-scales" role="group" aria-label="میزان افزایش کیفیت">'
+    +   '<button type="button" class="vx-up-scale" data-scale="2" aria-pressed="true"><b>۲×</b><span class="vx-up-scale-sub"></span></button>'
+    +   '<button type="button" class="vx-up-scale" data-scale="4" aria-pressed="false"><b>۴×</b><span class="vx-up-scale-sub"></span></button>'
+    + '</div>'
+    + '<div class="vx-up-cur" id="vx-up-cur" hidden><span id="vx-up-cur-text"></span><button type="button" class="vx-up-link" data-up="revert">بازگشت به تصویر اصلی</button></div>'
+    + '<button type="button" class="vx-up-switch" id="vx-up-orig" role="switch" aria-checked="false"><span class="vx-up-switch-track" aria-hidden="true"><span class="vx-up-switch-knob"></span></span><span>ارسال به‌صورت فایل با کیفیت اصلی (بدون فشرده‌سازی)</span></button>'
+    + '<div class="vx-up-error" id="vx-up-err" role="alert" hidden></div>'
+    + '<button type="button" class="vx-up-run" data-up="run">' + ic('sparkles') + '<span>شروع افزایش کیفیت</span></button>'
+    + '<div class="vx-up-progress" id="vx-up-prog" hidden>'
+    +   '<div class="vx-up-bar" id="vx-up-bar" role="progressbar" aria-label="پیشرفت افزایش کیفیت" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="vx-up-fill" id="vx-up-fill"></div></div>'
+    +   '<div class="vx-up-status" id="vx-up-status" role="status" aria-live="polite"></div>'
+    +   '<button type="button" class="vx-up-cancel" id="vx-up-cancel" data-up="cancel">' + ic('x') + '<span>لغو</span></button>'
+    + '</div>'
+    + '<div class="vx-up-compare" id="vx-up-cmp" hidden>'
+    +   '<div class="vx-up-cmp-box" id="vx-up-box"><img class="vx-up-img vx-up-after" id="vx-up-after" alt="بعد از افزایش کیفیت" decoding="async"><div class="vx-up-before-wrap"><img class="vx-up-img vx-up-before" id="vx-up-before" alt="قبل از افزایش کیفیت" decoding="async"></div><span class="vx-up-tag vx-up-tag-b">قبل</span><span class="vx-up-tag vx-up-tag-a">بعد</span><span class="vx-up-divider" aria-hidden="true"></span></div>'
+    +   '<input type="range" class="vx-up-range" id="vx-up-range" min="0" max="100" step="1" value="50" aria-label="اسلایدر مقایسه قبل و بعد">'
+    +   '<div class="vx-up-meta" id="vx-up-meta"></div>'
+    +   '<div class="vx-up-actions">'
+    +     '<button type="button" class="btn primary vx-up-apply" data-up="apply">اعمال روی تصویر</button>'
+    +     '<button type="button" class="btn ghost vx-up-again" data-up="again">تلاش دوباره</button>'
+    +   '</div>'
+    + '</div>';
+  stage.insertAdjacentElement('afterend', upPanel);
+  applyIcons(upPanel);
+
+  const upState = { item: null, dims: null, scale: 2, job: null, result: null, previewUrl: null, running: false, backend: '' };
+  const up$ = (sel) => upPanel.querySelector(sel);
+  const upOrigSwitch = up$('#vx-up-orig');
+  const upRangeEl = up$('#vx-up-range');
+  const upBoxEl = up$('#vx-up-box');
+  const UP_BACKEND_LABEL = { webgpu: 'WebGPU', webgl: 'WebGL2', cpu: 'CPU' };
+
+  function syncOrigSwitch() {
+    const on = !!prefs.original;
+    upOrigSwitch.setAttribute('aria-checked', on ? 'true' : 'false');
+    upOrigSwitch.classList.toggle('on', on);
+  }
+  function showUpError(text) {
+    const el = up$('#vx-up-err');
+    el.textContent = text || '';
+    el.hidden = !text;
+  }
+  function hideUpError() { const el = up$('#vx-up-err'); el.hidden = true; el.textContent = ''; }
+  function setUpComparePct(v) {
+    v = Math.max(0, Math.min(100, Number(v) || 0));
+    upBoxEl.style.setProperty('--p', v + '%');
+    if (upRangeEl.value !== String(Math.round(v))) upRangeEl.value = String(Math.round(v));
+  }
+  function setUpProgress(pct, text) {
+    pct = Math.max(0, Math.min(100, Number(pct) || 0));
+    up$('#vx-up-fill').style.width = pct + '%';
+    up$('#vx-up-bar').setAttribute('aria-valuenow', String(Math.round(pct)));
+    if (text != null) up$('#vx-up-status').textContent = text;
+  }
+  function cleanupUpscaleResult(revokePreview) {
+    if (revokePreview && upState.previewUrl) { try { URL.revokeObjectURL(upState.previewUrl); } catch (e) {} }
+    upState.previewUrl = null;
+    upState.result = null;
+  }
+  function updateScaleButtons(dev) {
+    dev = dev || VXUpscaler.detectDevice();
+    const dims = upState.dims;
+    let anyAllowed = false;
+    upPanel.querySelectorAll('.vx-up-scale').forEach((btn) => {
+      const s = btn.dataset.scale === '4' ? 4 : 2;
+      const plan = dims ? VXUpscaler.planUpscale(dims.w, dims.h, s, dev) : { ok: false, reason: 'در حال خواندن ابعاد تصویر…', outW: 0, outH: 0 };
+      btn.disabled = !plan.ok;
+      btn.setAttribute('aria-pressed', (plan.ok && upState.scale === s) ? 'true' : 'false');
+      const sub = btn.querySelector('.vx-up-scale-sub');
+      sub.textContent = plan.ok
+        ? faNum(plan.outW) + '×' + faNum(plan.outH)
+        : (dims ? (s === 4 ? 'برای این تصویر ممکن نیست' : 'خارج از سقف ایمن') : '…');
+      btn.title = plan.reason || (plan.ok ? ('خروجی ' + faNum(plan.outW) + '×' + faNum(plan.outH)) : '');
+      if (plan.ok) anyAllowed = true;
+    });
+    const runBtn = up$('.vx-up-run');
+    if (!upState.running) runBtn.disabled = !(dims && anyAllowed);
+  }
+  function upDeviceBanner() {
+    const dev = VXUpscaler.detectDevice();
+    up$('#vx-up-dev-chip').textContent = dev.webgpu ? 'شتاب GPU (WebGPU) در دسترس است' : 'پردازش GPU/CPU روی دستگاه';
+    const box = up$('#vx-up-device');
+    if (dev.low) {
+      box.hidden = false;
+      box.textContent = 'دستگاه شما ضعیف تشخیص داده شد' + (dev.reasons.length ? ' (' + dev.reasons.join('، ') + ')' : '') + '؛ برای جلوگیری از بسته‌شدن مرورگر، بزرگ‌نمایی ۴× و تصاویر بزرگ غیرفعال شد.';
+    } else {
+      box.hidden = true;
+      box.textContent = '';
+    }
+    return dev;
+  }
+  function upLoadDims(it) {
+    return new Promise((resolve) => {
+      try {
+        const im = new Image();
+        im.onload = () => resolve({ w: im.naturalWidth || 0, h: im.naturalHeight || 0 });
+        im.onerror = () => resolve(null);
+        im.src = it.url;
+      } catch (e) { resolve(null); }
+    });
+  }
+  function closeUpscalePanel() {
+    const job = upState.job;
+    upState.job = null;
+    if (job) { try { job.cancel(); } catch (e) {} }
+    cleanupUpscaleResult(true);
+    upState.item = null; upState.dims = null; upState.running = false; upState.backend = '';
+    upPanel.hidden = true;
+    if (upPanel.parentElement) upPanel.parentElement.classList.remove('up-open');
+    up$('#vx-up-cmp').hidden = true;
+    up$('#vx-up-prog').hidden = true;
+    up$('#vx-up-before').removeAttribute('src');
+    up$('#vx-up-after').removeAttribute('src');
+    hideUpError();
+  }
+  async function openUpscalePanel(it) {
+    if (!it || uploading) return;
+    if (!window.VXUpscaler || typeof window.VXUpscaler.run !== 'function') { toast('افزایش کیفیت در این مرورگر پشتیبانی نمی‌شود', 'error'); return; }
+    if (upState.running) { toast('پردازش دیگری در حال اجراست'); return; }
+    cleanupUpscaleResult(true);
+    upState.item = it; upState.dims = null; upState.scale = 2; upState.result = null; upState.backend = '';
+    upPanel.hidden = false;
+    if (upPanel.parentElement) upPanel.parentElement.classList.add('up-open');
+    hideUpError();
+    up$('#vx-up-prog').hidden = true;
+    up$('#vx-up-cmp').hidden = true;
+    up$('.vx-up-run').hidden = false;
+    up$('.vx-up-scales').hidden = false;
+    upOrigSwitch.hidden = false;
+    syncOrigSwitch();
+    up$('#vx-up-cur').hidden = !it.upscaled;
+    if (it.upscaled) {
+      up$('#vx-up-cur-text').textContent = 'افزایش کیفیت ' + faNum(it.upscaled.scale) + '× اعمال شده (' + faNum(it.upscaled.w) + '×' + faNum(it.upscaled.h) + ')';
+    }
+    const dev = upDeviceBanner();
+    updateScaleButtons(dev);
+    const itemId = it.id;
+    const dims = await upLoadDims(it);
+    if (!upState.item || upState.item.id !== itemId || upPanel.hidden) return;
+    if (!dims || !dims.w || !dims.h) {
+      showUpError('ابعاد تصویر خوانده نشد؛ ممکن است فایل خراب باشد.');
+      up$('.vx-up-run').disabled = true;
+      return;
+    }
+    upState.dims = dims;
+    const dev2 = VXUpscaler.detectDevice();
+    const p2 = VXUpscaler.planUpscale(dims.w, dims.h, 2, dev2);
+    const p4 = VXUpscaler.planUpscale(dims.w, dims.h, 4, dev2);
+    upState.scale = p2.ok ? 2 : (p4.ok ? 4 : 2);
+    updateScaleButtons(dev2);
+    upPanel.scrollIntoView({ block: 'nearest' });
+  }
+  function revertUpscale() {
+    const it = upState.item;
+    if (!it || !it._orig) return;
+    try { URL.revokeObjectURL(it.url); } catch (e) {}
+    it.file = it._orig.file;
+    it.url = it._orig.url;
+    delete it._orig;
+    delete it.upscaled;
+    cleanupUpscaleResult(true);
+    up$('#vx-up-cmp').hidden = true;
+    up$('#vx-up-cur').hidden = true;
+    renderStage(); renderThumbs(); updateTitle();
+    openUpscalePanel(it);
+    toast('به تصویر اصلی برگشت');
+  }
+  function applyUpscale() {
+    const it = upState.item, res = upState.result;
+    if (!it || !res) return;
+    if (!it._orig) it._orig = { file: it.file, url: it.url };
+    try { if (it._orig.url !== it.url) URL.revokeObjectURL(it.url); } catch (e) {}
+    it.file = res.file;
+    it.url = upState.previewUrl;
+    upState.previewUrl = null;
+    it.upscaled = { scale: res.scale, w: res.width, h: res.height, backend: res.backend, ms: res.ms };
+    it.edited = true;
+    upState.result = null;
+    closeUpscalePanel();
+    renderStage(); renderThumbs(); updateTitle();
+    toast('افزایش کیفیت اعمال شد (' + faNum(res.scale) + '×)');
+  }
+  function showUpscaleCompare(it, res) {
+    up$('#vx-up-cmp').hidden = false;
+    up$('#vx-up-before').src = it.url;
+    up$('#vx-up-after').src = upState.previewUrl;
+    upBoxEl.style.setProperty('--ar', res.srcW + ' / ' + res.srcH);
+    setUpComparePct(50);
+    const bLabel = UP_BACKEND_LABEL[res.backend] || res.backend || '';
+    const secs = faNum((res.ms / 1000).toFixed(1));
+    up$('#vx-up-meta').textContent = faNum(res.width) + '×' + faNum(res.height) + ' • ' + bLabel + ' • ' + secs + ' ثانیه • ' + fmtBytes(res.blob.size) + (res.hasAlpha ? ' • PNG با شفافیت' : ' • JPEG');
+  }
+  async function startUpscale() {
+    const it = upState.item;
+    if (!it || !upState.dims || upState.running) return;
+    if (!window.VXUpscaler) return;
+    const dev = VXUpscaler.detectDevice();
+    const plan = VXUpscaler.planUpscale(upState.dims.w, upState.dims.h, upState.scale, dev);
+    if (!plan.ok) { showUpError(plan.reason); return; }
+    hideUpError();
+    cleanupUpscaleResult(true);
+    upState.running = true;
+    upState.backend = '';
+    up$('#vx-up-prog').hidden = false;
+    up$('#vx-up-cmp').hidden = true;
+    up$('.vx-up-run').hidden = true;
+    up$('.vx-up-scales').hidden = true;
+    upOrigSwitch.hidden = true;
+    up$('#vx-up-cur').hidden = true;
+    up$('#vx-up-cancel').hidden = false;
+    up$('#vx-up-cancel').disabled = false;
+    upPanel.querySelectorAll('.vx-up-scale').forEach((b) => { b.disabled = true; });
+    setUpProgress(0, 'در حال آماده‌سازی پردازشگر روی دستگاه…');
+    const job = VXUpscaler.run(it.file, upState.scale, {
+      onBackend: (b) => { upState.backend = b; },
+      onProgress: (p) => {
+        if (upState.job !== job) return;
+        if (p.backend) upState.backend = p.backend;
+        const bLabel = UP_BACKEND_LABEL[p.backend || upState.backend] || '';
+        const tileTxt = (p.tiles && p.tile) ? ' • قطعهٔ ' + faNum(Math.min(p.tile, p.tiles)) + ' از ' + faNum(p.tiles) : '';
+        setUpProgress(p.pct, 'در حال پردازش روی دستگاه… ' + faNum(Math.round(p.pct)) + '٪' + tileTxt + (bLabel ? ' • ' + bLabel : ''));
+      },
+    });
+    upState.job = job;
+    try {
+      const res = await job.promise;
+      if (upState.job !== job) return;
+      upState.job = null;
+      upState.running = false;
+      upState.result = res;
+      upState.previewUrl = URL.createObjectURL(res.blob);
+      up$('#vx-up-prog').hidden = true;
+      showUpscaleCompare(it, res);
+    } catch (e) {
+      if (upState.job !== job) return;
+      upState.job = null;
+      upState.running = false;
+      up$('#vx-up-prog').hidden = true;
+      up$('.vx-up-run').hidden = false;
+      up$('.vx-up-scales').hidden = false;
+      upOrigSwitch.hidden = false;
+      up$('#vx-up-cur').hidden = !(it && it.upscaled);
+      updateScaleButtons();
+      if (e && e.code === 'cancelled') { toast('افزایش کیفیت لغو شد'); }
+      else showUpError((e && e.message) || 'پردازش ناموفق بود.');
+    }
+  }
+  upPanel.addEventListener('click', (e) => {
+    const act = e.target.closest && e.target.closest('[data-up]');
+    if (act) {
+      const a = act.dataset.up;
+      if (a === 'close') closeUpscalePanel();
+      else if (a === 'run') startUpscale();
+      else if (a === 'cancel') {
+        if (upState.job) { try { upState.job.cancel(); } catch (er) {} }
+        up$('#vx-up-cancel').disabled = true;
+        up$('#vx-up-status').textContent = 'در حال لغو…';
+      }
+      else if (a === 'apply') applyUpscale();
+      else if (a === 'again') {
+        cleanupUpscaleResult(true);
+        up$('#vx-up-cmp').hidden = true;
+        up$('.vx-up-run').hidden = false;
+        up$('.vx-up-scales').hidden = false;
+        upOrigSwitch.hidden = false;
+        up$('#vx-up-cur').hidden = !(upState.item && upState.item.upscaled);
+        updateScaleButtons();
+      }
+      else if (a === 'revert') revertUpscale();
+      return;
+    }
+    const sc = e.target.closest && e.target.closest('.vx-up-scale');
+    if (sc && !sc.disabled) {
+      upState.scale = sc.dataset.scale === '4' ? 4 : 2;
+      updateScaleButtons();
+    }
+  });
+  upOrigSwitch.addEventListener('click', () => { togglePref('original'); });
+  upRangeEl.addEventListener('input', () => setUpComparePct(upRangeEl.value));
+  let upDragging = false;
+  const upSetFromPointer = (e) => {
+    const r = upBoxEl.getBoundingClientRect();
+    if (!r.width) return;
+    setUpComparePct(((e.clientX - r.left) / r.width) * 100);
+  };
+  upBoxEl.addEventListener('pointerdown', (e) => {
+    if (up$('#vx-up-cmp').hidden) return;
+    upDragging = true;
+    try { upBoxEl.setPointerCapture(e.pointerId); } catch (er) {}
+    upSetFromPointer(e);
+  });
+  upBoxEl.addEventListener('pointermove', (e) => { if (upDragging) upSetFromPointer(e); });
+  const upEndDrag = (e) => { upDragging = false; try { if (e && e.pointerId != null) upBoxEl.releasePointerCapture(e.pointerId); } catch (er) {} };
+  upBoxEl.addEventListener('pointerup', upEndDrag);
+  upBoxEl.addEventListener('pointercancel', upEndDrag);
+
   captionEl.addEventListener('input', () => { const len = (captionEl.value || '').length; countEl.textContent = faNum(len); countEl.classList.toggle('show', len > 820); });
   ov.querySelector('#attach-pv-emoji').onclick = () => { captionEl.value += '😊'; captionEl.dispatchEvent(new Event('input')); captionEl.focus(); };
 
@@ -6987,9 +7324,11 @@ function openAttachPreviewModal(files, mode) {
         progStatus.textContent = 'در حال آپلود ' + faCount(i + 1) + ' از ' + faCount(total) + '…';
         let file = it.file;
         const mime = String(file.type || '').toLowerCase();
-        // "as file" (compress off) keeps original bytes; otherwise compress images.
-        if (!prefs.compress) { /* original */ }
-        else if (mime.startsWith('image/') && mime !== 'image/gif') file = await compressImage(file);
+        const keepOriginal = !!(prefs.original || !prefs.compress);
+        // "as file" (original quality / compress off) keeps original bytes; otherwise compress images.
+        // An upscaled item is already the enhanced result — never downscale it back through prepImage.
+        if (it.upscaled) { /* keep enhanced bytes */ }
+        else if (!keepOriginal && mime.startsWith('image/') && mime !== 'image/gif') file = await compressImage(file);
         const r = await uploadOneWithProgress(file, file.name || it.file.name, (p) => {
           progFill.style.width = Math.min(100, (((i + p) / total) * 100)) + '%';
         });
@@ -7004,9 +7343,10 @@ function openAttachPreviewModal(files, mode) {
       } else {
         for (let i = 0; i < items.length; i++) {
           const it = items[i]; const up = it._up;
-          // "send as file" => document (original quality) when compress is off
-          const kind = (!prefs.compress && (up.kind === 'image' || up.kind === 'video' || up.kind === 'gif')) ? 'file' : up.kind;
-          doSend({ kind, src: up.url, name: up.name, size: up.size, mime: up.mime, content: i === 0 ? caption : '', spoiler: !!it.spoiler, captionAbove, silent, asFile: !prefs.compress && kind === 'file' });
+          // "send as file" => document (original quality) when original/compress-off is on
+          const keepOrig = !!(prefs.original || !prefs.compress);
+          const kind = (keepOrig && (up.kind === 'image' || up.kind === 'video' || up.kind === 'gif')) ? 'file' : up.kind;
+          doSend({ kind, src: up.url, name: up.name, size: up.size, mime: up.mime, content: i === 0 ? caption : '', spoiler: !!it.spoiler, captionAbove, silent, asFile: keepOrig && kind === 'file' });
         }
       }
       progStatus.textContent = 'ارسال شد';
@@ -7018,7 +7358,7 @@ function openAttachPreviewModal(files, mode) {
     }
   };
 
-  renderMenu(); syncMenu(); renderStage(); renderThumbs(); updateTitle();
+  renderMenu(); syncMenu(); syncOrigSwitch(); renderStage(); renderThumbs(); updateTitle();
   countEl.textContent = ''; countEl.classList.remove('show');
   setTimeout(() => { try { captionEl.focus(); } catch (e) {} }, 40);
 }
