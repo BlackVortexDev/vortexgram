@@ -229,6 +229,10 @@
     var author = p.author || {};
     var items = [
       { id: 'profile', icon: 'user', label: 'مشاهده پروفایل', onSelect: function () { openProfile(author.username); } },
+      { id: 'story', icon: 'camera', label: 'اشتراک در استوری', onSelect: function () {
+        if (window.VXStories && window.VXStories.sharePost) window.VXStories.sharePost(p);
+        else say('استوری آماده نیست — کمی بعد دوباره سر بزن', 'error');
+      } },
       { id: 'copy', icon: 'copy', label: 'کپی پیوند پست', onSelect: function () {
         var url = location.origin + '/?view=feed&post=' + encodeURIComponent(p.id);
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(function () { say('پیوند کپی شد', 'success'); }).catch(function () { say('کپی ناموفق بود', 'error'); });

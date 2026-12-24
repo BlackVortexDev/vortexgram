@@ -306,6 +306,7 @@ if (!Array.isArray(db.aiDigestSchedules)) db.aiDigestSchedules = [];
   for (const k of ['feedPosts', 'feedLikes', 'feedBookmarks', 'feedReposts', 'feedFollows', 'feedBlocks', 'feedMutes']) {
     if (!Array.isArray(db[k])) db[k] = [];
   }
+  if (!Array.isArray(db.stories)) db.stories = [];
   for (const u of (db.users || [])) { if (u.danger !== true && u.danger !== false) u.danger = !!u.danger; }
   for (const g of db.groups) {
     if (!g.type) g.type = 'group';
@@ -3683,6 +3684,239 @@ app.get('/api/feed/users/:username', auth, (req, res) => {
       .map((p) => feedPostView(p, ctx, stats));
   }
   res.json(Object.assign({}, profile, { posts }));
+});
+
+// ---------- Stories (stage 5): glass 24h stories / status ----------
+const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+const STORY_CAPTION_MAX = 300;
+const STORY_REPLY_MAX = 300;
+const STORY_PER_USER_MAX = 20;
+const STORY_TOTAL_MAX = 2000;
+const STORY_PRIVACY = new Set(['everyone', 'contacts']);
+const STORY_REACTIONS = new Set(['❤️', '🔥', '👏', '😂', '😮', '😢', '👍']);
+
+function storyArr() {
+  if (!Array.isArray(db.stories)) db.stories = [];
+  return db.stories;
+}
+function storyPrune(now = Date.now()) {
+  const arr = storyArr();
+  const before = arr.length;
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const st = arr[i];
+    if (!st || typeof st !== 'object' || !st.id || !st.author || !(Number(st.expiresAt) > now)) arr.splice(i, 1);
+  }
+  if (arr.length !== before) { saveDB(); return true; }
+  return false;
+}
+function storyIsContact(a, b) {
+  const ua = feedUser(a), ub = feedUser(b);
+  if (!ua || !ub) return false;
+  const has = (u, name) => Array.isArray(u.contacts) && u.contacts.some((c) => (typeof c === 'string' ? c : (c && c.username)) === name);
+  return has(ua, b) || has(ub, a);
+}
+function storyBlocked(a, b) {
+  if (!a || !b || a === b) return false;
+  if (feedBlocked(a, b)) return true;
+  const ua = feedUser(a), ub = feedUser(b);
+  return !!((ua && Array.isArray(ua.blocked) && ua.blocked.includes(b)) || (ub && Array.isArray(ub.blocked) && ub.blocked.includes(a)));
+}
+/* Visibility is strict: the author always sees their own story; everyone sees
+   "everyone" stories unless either side blocked the other; "contacts" requires
+   the author or viewer to have the other in their address book. Admins do NOT
+   bypass story privacy. */
+function storyVisibleTo(st, viewer) {
+  if (!st || !viewer) return false;
+  if (st.author === viewer) return true;
+  const author = feedUser(st.author);
+  if (!author || author.banned) return false;
+  if (storyBlocked(st.author, viewer)) return false;
+  if (st.privacy === 'contacts') return storyIsContact(st.author, viewer);
+  return st.privacy === 'everyone';
+}
+function storyCounts(st) {
+  const counts = {};
+  const reacts = (st.reactions && typeof st.reactions === 'object') ? st.reactions : {};
+  for (const emoji of Object.values(reacts)) {
+    if (STORY_REACTIONS.has(emoji)) counts[emoji] = (counts[emoji] || 0) + 1;
+  }
+  return counts;
+}
+function storyView(st, viewer) {
+  const own = st.author === viewer;
+  const viewers = (st.viewers && typeof st.viewers === 'object') ? st.viewers : {};
+  const reacts = (st.reactions && typeof st.reactions === 'object') ? st.reactions : {};
+  const names = Object.keys(viewers);
+  const out = {
+    id: st.id, media: st.media, caption: st.caption || '',
+    createdAt: st.createdAt, expiresAt: st.expiresAt,
+    own, viewed: own || !!viewers[viewer],
+    views: names.length,
+    reactCounts: storyCounts(st),
+    myReaction: reacts[viewer] || null,
+  };
+  if (own) {
+    out.viewers = names
+      .map((name) => ({ user: feedUserCard(name, viewer), at: Number(viewers[name]) || 0 }))
+      .sort((a, b) => b.at - a.at).slice(0, 60);
+    out.reacts = Object.keys(reacts)
+      .filter((name) => STORY_REACTIONS.has(reacts[name]))
+      .map((name) => ({ user: feedUserCard(name, viewer), emoji: reacts[name] }));
+  }
+  return out;
+}
+function storyGroupsFor(viewer) {
+  storyPrune();
+  const map = new Map();
+  for (const st of storyArr()) {
+    if (!storyVisibleTo(st, viewer)) continue;
+    let g = map.get(st.author);
+    if (!g) { g = { username: st.author, stories: [] }; map.set(st.author, g); }
+    g.stories.push(storyView(st, viewer));
+  }
+  const groups = [...map.values()].map((g) => {
+    g.stories.sort((a, b) => (a.createdAt - b.createdAt) || (a.id < b.id ? -1 : 1));
+    const latest = g.stories.length ? g.stories[g.stories.length - 1].createdAt : 0;
+    return {
+      username: g.username, user: feedUserCard(g.username, viewer), stories: g.stories,
+      unviewed: g.username === viewer ? 0 : g.stories.filter((x) => !x.viewed).length,
+      latest,
+    };
+  });
+  groups.sort((a, b) => {
+    if ((a.username === viewer) !== (b.username === viewer)) return a.username === viewer ? -1 : 1;
+    if (!!b.unviewed !== !!a.unviewed) return b.unviewed ? 1 : -1;
+    return (b.latest - a.latest) || (a.username < b.username ? -1 : 1);
+  });
+  return groups;
+}
+function storyNotifyChanged(reason, extra) {
+  storyPrune();
+  broadcast(Object.assign({ type: 'stories-changed', reason }, extra || {}));
+}
+
+app.get('/api/stories', auth, (req, res) => {
+  storyPrune();
+  const groups = storyGroupsFor(req.user.username);
+  const total = groups.reduce((n, g) => n + g.stories.length, 0);
+  const unviewed = groups.reduce((n, g) => n + (g.unviewed || 0), 0);
+  res.json({ groups, total, unviewed, serverAt: Date.now() });
+});
+
+app.post('/api/stories', auth, (req, res) => {
+  if (!authRateOk('story-post:' + req.user.username, 10, 60 * 1000)) return res.status(429).json({ error: 'استوری زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const body = req.body || {};
+  const media = feedAllowedImage(body.media || body.url);
+  if (!media) return res.status(400).json({ error: 'تصویر استوری نامعتبر است' });
+  if (media.startsWith('/uploads/') && !R2_ENABLED) {
+    const rel = media.slice('/uploads/'.length);
+    if (!rel || rel.includes('/') || rel.includes('\\') || rel.includes('..') || !fs.existsSync(path.join(UPLOAD_DIR, rel))) {
+      return res.status(400).json({ error: 'فایل استوری پیدا نشد — دوباره آپلود کن' });
+    }
+  }
+  const caption = String(body.caption || '').trim();
+  if (caption.length > STORY_CAPTION_MAX) return res.status(413).json({ error: 'متن استوری بیش از حد طولانی است' });
+  const privacy = body.privacy === undefined || body.privacy === null || body.privacy === '' ? 'contacts' : String(body.privacy);
+  if (!STORY_PRIVACY.has(privacy)) return res.status(400).json({ error: 'محدودهٔ نمایش استوری نامعتبر است' });
+  const now = Date.now();
+  storyPrune(now);
+  const mine = storyArr().filter((st) => st.author === req.user.username && st.expiresAt > now);
+  if (mine.length >= STORY_PER_USER_MAX) return res.status(400).json({ error: 'حداکثر ' + STORY_PER_USER_MAX + ' استوری فعال داری' });
+  const story = {
+    id: crypto.randomUUID(), author: req.user.username, media, caption, privacy,
+    createdAt: now, expiresAt: now + STORY_TTL_MS, viewers: {}, reactions: {},
+  };
+  const arr = storyArr();
+  arr.push(story);
+  if (arr.length > STORY_TOTAL_MAX) arr.splice(0, arr.length - STORY_TOTAL_MAX);
+  saveDB();
+  storyNotifyChanged('new', { by: req.user.username, id: story.id });
+  res.status(201).json({ ok: true, story: storyView(story, req.user.username) });
+});
+
+app.delete('/api/stories/:id', auth, (req, res) => {
+  const arr = storyArr();
+  const id = String(req.params.id || '');
+  const idx = arr.findIndex((st) => st && st.id === id);
+  if (idx < 0) return res.status(404).json({ error: 'استوری پیدا نشد' });
+  const st = arr[idx];
+  if (st.author !== req.user.username && !req.user.isAdmin) return res.status(403).json({ error: 'فقط صاحب استوری می‌تواند آن را حذف کند' });
+  arr.splice(idx, 1);
+  saveDB();
+  storyNotifyChanged('delete', { by: st.author, id: st.id });
+  res.json({ ok: true, id: st.id });
+});
+
+app.post('/api/stories/:id/view', auth, (req, res) => {
+  const id = String(req.params.id || '');
+  const st = storyArr().find((x) => x && x.id === id);
+  if (!st || !storyVisibleTo(st, req.user.username)) return res.status(404).json({ error: 'استوری پیدا نشد' });
+  const me = req.user.username;
+  if (st.author === me) return res.json({ ok: true, views: Object.keys(st.viewers || {}).length, self: true });
+  if (!st.viewers || typeof st.viewers !== 'object') st.viewers = {};
+  const added = !st.viewers[me];
+  if (added) {
+    st.viewers[me] = Date.now();
+    saveDB();
+    notifyUser(st.author, { type: 'story:view', storyId: st.id, count: Object.keys(st.viewers).length });
+  }
+  res.json({ ok: true, views: Object.keys(st.viewers).length, added });
+});
+
+app.post('/api/stories/:id/react', auth, (req, res) => {
+  if (!authRateOk('story-react:' + req.user.username, 40, 60 * 1000)) return res.status(429).json({ error: 'تعامل زیاد — کمی صبر کن' });
+  const id = String(req.params.id || '');
+  const st = storyArr().find((x) => x && x.id === id);
+  if (!st || !storyVisibleTo(st, req.user.username)) return res.status(404).json({ error: 'استوری پیدا نشد' });
+  const me = req.user.username;
+  if (st.author === me) return res.status(400).json({ error: 'نمی‌توانی به استوری خودت واکنش بدهی' });
+  const emoji = String((req.body || {}).emoji || '');
+  if (!STORY_REACTIONS.has(emoji)) return res.status(400).json({ error: 'واکنش مجاز نیست' });
+  if (!st.reactions || typeof st.reactions !== 'object') st.reactions = {};
+  let active = true;
+  if (st.reactions[me] === emoji) { delete st.reactions[me]; active = false; }
+  else st.reactions[me] = emoji;
+  saveDB();
+  const reactCounts = storyCounts(st);
+  notifyUser(st.author, {
+    type: 'story:react', storyId: st.id, from: feedUserCard(me, st.author),
+    emoji, active, reactCounts, myReaction: active ? emoji : null,
+  });
+  res.json({ ok: true, active, myReaction: active ? emoji : null, reactCounts });
+});
+
+app.post('/api/stories/:id/reply', auth, (req, res) => {
+  if (!authRateOk('story-reply:' + req.user.username, 20, 60 * 1000)) return res.status(429).json({ error: 'پاسخ زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const id = String(req.params.id || '');
+  const st = storyArr().find((x) => x && x.id === id);
+  if (!st || !storyVisibleTo(st, req.user.username)) return res.status(404).json({ error: 'استوری پیدا نشد' });
+  const me = req.user, viewer = me.username;
+  if (st.author === viewer) return res.status(400).json({ error: 'نمی‌توانی به استوری خودت پاسخ بدهی' });
+  const raw = String((req.body || {}).text || '').trim();
+  if (!raw) return res.status(400).json({ error: 'متن پاسخ خالی است' });
+  if (raw.length > STORY_REPLY_MAX) return res.status(413).json({ error: 'پاسخ بیش از حد طولانی است' });
+  const author = feedUser(st.author);
+  if (!author || author.banned) return res.status(404).json({ error: 'کاربر یافت نشد' });
+  const roomId = 'dm:' + [viewer, st.author].sort().join('|');
+  if (!canAccess(roomId, viewer)) return res.status(403).json({ error: 'امکان ارسال پاسخ به این کاربر نیست' });
+  const authorName = author.displayName || author.username;
+  const snippetRaw = String(st.caption || '').replace(/\s+/g, ' ').trim() || 'استوری تصویری';
+  const snippet = snippetRaw.length > 60 ? snippetRaw.slice(0, 60) + '…' : snippetRaw;
+  const content = 'پاسخ به استوری ' + authorName + ': «' + snippet + '»\n' + raw;
+  const now = Date.now();
+  const msg = {
+    id: crypto.randomUUID(), roomId, from: viewer, fromName: me.displayName || viewer,
+    kind: 'text', content, time: now, fromAvatar: me.avatar || undefined,
+    fromPremium: !!me.isPremium, reactions: {}, silent: false, storyReply: true,
+  };
+  if (!db.messages[roomId]) db.messages[roomId] = [];
+  db.messages[roomId].push(msg);
+  if (db.messages[roomId].length > HISTORY_LIMIT) db.messages[roomId] = db.messages[roomId].slice(-HISTORY_LIMIT);
+  saveDB();
+  broadcast({ type: 'message', message: msg });
+  res.json({ ok: true, roomId, message: msg });
 });
 
 // ---------- Call media (stage 4): VIP music / synced video inside voice calls ----------

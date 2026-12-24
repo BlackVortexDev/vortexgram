@@ -2073,6 +2073,7 @@ function handleWS(d) {
       if (state._deepRoom) { const deep = state._deepRoom; state._deepRoom = null; try { openRoom(deep, { fromHistory: true }); } catch (e) {} }
       /* لینک نمایه (/@username یا /user/username): پس از آماده‌شدن اپ پروفایل را باز کن */
       if (state._deepProfile) { const prof = state._deepProfile; state._deepProfile = null; try { openProfile(prof); } catch (e) {} }
+      try { if (window.VXStories && window.VXStories.init) window.VXStories.init(); } catch (e) {}
       break;
     case 'users': state.users = d.users || []; scheduleChatListRefresh(); break;
     case 'pong': wsPongAt = Date.now(); break;
@@ -2186,6 +2187,9 @@ function handleWS(d) {
       break;
     }
     case 'rename-result': if (state.me) { if (d.approved) { state.me.displayName = d.displayName; toast('نام نمایشی شما تایید شد'); } else toast('درخواست تغییر نام شما رد شد'); renderNav(); } break;
+    case 'stories-changed': if (window.VXStories && window.VXStories.onWS) { try { window.VXStories.onWS(d); } catch (e) {} } break;
+    case 'story:view': if (window.VXStories && window.VXStories.onWS) { try { window.VXStories.onWS(d); } catch (e) {} } break;
+    case 'story:react': if (window.VXStories && window.VXStories.onWS) { try { window.VXStories.onWS(d); } catch (e) {} } break;
     case 'call:invite': handleWSCall(d); break;
     case 'call:accept': handleWSCall(d); break;
     case 'call:decline': handleWSCall(d); break;
@@ -2283,6 +2287,12 @@ function buildChatList() {
   if (focusRid && after) {
     const row = after.querySelector('[data-room-id="' + (window.CSS && CSS.escape ? CSS.escape(focusRid) : focusRid) + '"]');
     if (row) { try { row.focus({ preventScroll: true }); } catch (e) {} }
+  }
+  if (after) {
+    try {
+      if (window.VXStories && window.VXStories.renderRail) window.VXStories.renderRail(after);
+      if (window.VXStories && window.VXStories.decorateChatList) window.VXStories.decorateChatList(after);
+    } catch (e) {}
   }
 }
 function buildChatListRaw() {
