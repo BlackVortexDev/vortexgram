@@ -214,12 +214,14 @@ test('smart client version sync with index.html and service worker', () => {
     'tg/smart.css?v=1',
     'smart.js?v=1',
     'feed.js?v=3',
-    'docs.js?v=2',
     'stories.js?v=2',
   ]) {
     assert.ok(html.includes(asset), 'index.html references ' + asset);
     assert.ok(sw.includes('"/' + asset + '"'), 'sw.js SHELL caches ' + asset);
   }
+  const docsV = (html.match(/docs\.js\?v=(\d+)/) || [])[1];
+  assert.ok(Number(docsV) >= 2, 'index.html references docs.js version >= 2');
+  assert.ok(sw.includes('"/docs.js?v=' + docsV + '"'), 'sw.js caches the current docs.js version');
   assert.ok(sw.includes('"/smart-worker.js?v=1"'), 'sw.js caches the worker');
   const appV = (html.match(/app\.js\?v=(\d+)/) || [])[1];
   assert.ok(appV && sw.includes('"/app.js?v=' + appV + '"'), 'sw.js caches the current app.js version');

@@ -1999,6 +1999,7 @@ function connectWS(force) {
   };
   ws.onclose = () => {
     _wsConnecting = false;
+    try { if (window.VXDocCollab && window.VXDocCollab.onSocketClose) window.VXDocCollab.onSocketClose(); } catch (e) {}
     if (token !== _wsConnToken || state.ws !== ws) {
       if (state.ws === ws) state.ws = null;
       return;
@@ -2054,6 +2055,9 @@ function resyncAfterReconnect() {
   scheduleRoomsPersist();
 }
 function handleWS(d) {
+  if (window.VXDocCollab && typeof window.VXDocCollab.onSocketMessage === 'function' && /^doc-/.test(String(d && d.type || ''))) {
+    try { window.VXDocCollab.onSocketMessage(d); } catch (e) {}
+  }
   switch (d.type) {
     case 'ready': state.me = d.me; state.groups = d.groups || []; state.chatState = d.chatState || {}; state.readState = d.readState || {}; state.pinned = d.pinned || {}; state.dmRooms = d.dmRooms || []; for (const [rid, pv] of Object.entries(d.previews || {})) { const pr = state.rooms[rid] || (state.rooms[rid] = { messages: [], last: null, unread: 0 }); if (pr.messages.length && !pr.previewOnly) { if (pv && (!pr.last || pv.time > pr.last.time)) { const idx = pr.messages.findIndex((m) => m.id === pv.id); if (idx >= 0) pr.messages[idx] = pv; else { pr.messages.push(pv); pr.lastSync = Date.now(); } pr.last = pv; } pr.unread = pv && (pv.unread !== undefined) ? pv.unread : pr.unread; } else { pr.messages = pv ? [pv] : []; pr.last = pv || null; pr.unread = pv ? (pv.unread || 0) : 0; pr.previewOnly = true; } } loadReactionConfig(); loadAiConfig(); loadTranslations(); loadTranscripts(); syncFoldersFromServer(); renderNav(); renderDock(); buildChatList(); scheduleRoomsPersist(); handleInviteFollow(); handleGroupInvite();
       /* Phase 6: `ready` repeats on every socket reconnect. Nothing here may
@@ -2079,6 +2083,7 @@ function handleWS(d) {
       try { if (window.VXStories && window.VXStories.init) window.VXStories.init(); } catch (e) {}
       try { if (window.VXSmart && window.VXSmart.init) window.VXSmart.init(); } catch (e) {}
       try { if (window.VXThreads && window.VXThreads.init) window.VXThreads.init(); } catch (e) {}
+      try { if (window.VXDocCollab && window.VXDocCollab.onSocketOpen) window.VXDocCollab.onSocketOpen(); } catch (e) {}
       break;
     case 'users': state.users = d.users || []; scheduleChatListRefresh(); break;
     case 'pong': wsPongAt = Date.now(); break;

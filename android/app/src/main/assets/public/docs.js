@@ -19,6 +19,13 @@
     ? VXSanitize.escText(s)
     : String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const icn = (n) => (typeof ic === 'function' ? ic(n) : '');
+  const iconNode = (n) => {
+    try {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = icn(n);
+      return tpl.content.firstElementChild || document.createElement('span');
+    } catch (e) { return document.createElement('span'); }
+  };
   const paintIcons = (scope) => { try { if (typeof applyIcons === 'function') applyIcons(scope || document); else if (typeof luc === 'function') luc(); } catch (e) {} };
   const say = (m) => { try { if (typeof toast === 'function') toast(m); } catch (e) {} };
   /* `state` lives as a top-level const in app.js (not on window); resolve it by name first. */
@@ -421,7 +428,10 @@
     row.querySelector('.docs-row-title').textContent = doc.title || 'بدون عنوان';
     const sumEl = row.querySelector('.docs-row-sum');
     if (doc.summary) sumEl.textContent = doc.summary; else sumEl.remove();
-    row.querySelector('.docs-row-meta').textContent = doc.updatedAt ? ('به‌روزرسانی ' + fmtWhen(doc.updatedAt)) : '';
+    const metaBits = [];
+    if (doc.sharedWithMe) metaBits.push('مشترک با من');
+    if (doc.updatedAt) metaBits.push('به‌روزرسانی ' + fmtWhen(doc.updatedAt));
+    row.querySelector('.docs-row-meta').textContent = metaBits.join(' · ');
     row.querySelector('.docs-row-main').onclick = () => D.openEditor(doc.id);
     const more = row.querySelector('.docs-row-more');
     more.onclick = (e) => {
@@ -442,8 +452,10 @@
             } catch (err) { say((err && err.message) || 'کپی ممکن نشد'); }
           },
         },
-        { id: 'delete', icon: 'trash-2', label: 'حذف', danger: true, separatorBefore: true, onSelect: () => deleteDoc(doc, row) },
       ];
+      if (doc.isOwner !== false) {
+        items.push({ id: 'delete', icon: 'trash-2', label: 'حذف', danger: true, separatorBefore: true, onSelect: () => deleteDoc(doc, row) });
+      }
       if (typeof vxMenu === 'function') vxMenu(more, items, 'عملیات سند');
     };
     return row;
@@ -635,6 +647,7 @@
       + '<input type="text" class="vx-docs-title-input" maxlength="120" placeholder="عنوان سند…" aria-label="عنوان سند" autocomplete="off" spellcheck="false" />'
       + '</div>'
       + '<div class="vx-docs-trailing">'
+      + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="share" aria-label="همکاران سند" title="همکاران سند" hidden>' + icn('user-plus') + '</button>'
       + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="send" aria-label="ارسال به چت" title="ارسال به چت">' + icn('send') + '</button>'
       + '</div>'
       + '</header>'
@@ -646,6 +659,7 @@
       + '</div>'
       + '<span class="vx-docs-save-status" role="status" aria-live="polite">آماده</span>'
       + '</div>'
+      + '<div class="vx-docs-livebar" role="status" aria-live="polite" hidden></div>'
       + '<div class="vx-docs-draftbar" hidden role="status"></div>'
       + '<div class="vx-docs-toolbar vx-docs-glass" role="toolbar" aria-label="ابزارهای قالب‌بندی">'
       + '<button type="button" class="dt-btn" data-cmd="h2" aria-label="عنوان" title="عنوان"><span class="dt-glyph" aria-hidden="true">H</span></button>'
@@ -667,6 +681,7 @@
       + '<div class="vx-docs-body mode-write">'
       + '<div class="vx-docs-pane vx-docs-write-pane">'
       + '<textarea class="vx-docs-input" dir="auto" placeholder="با مارک‌داون بنویسید… برای درج بلوک «/» را در ابتدای خط بزنید." aria-label="متن سند" spellcheck="false"></textarea>'
+      + '<div class="vx-doc-cursors" aria-hidden="true"></div>'
       + '</div>'
       + '<div class="vx-docs-pane vx-docs-preview-pane">'
       + '<div class="vx-docs-preview-scroll"><article class="vx-md vx-docs-preview" aria-label="پیش‌نمایش سند"></article></div>'
@@ -685,12 +700,18 @@
     const bodyEl = el.querySelector('.vx-docs-body');
     const slashEl = el.querySelector('.vx-docs-slash');
     const fileIn = el.querySelector('.vx-docs-file');
+    const shareBtn = el.querySelector('[data-act="share"]');
+    const livebarEl = el.querySelector('.vx-docs-livebar');
+    const cursorsEl = el.querySelector('.vx-doc-cursors');
+    const writePane = el.querySelector('.vx-docs-write-pane');
 
     const ed = {
-      el: el, id: editingId, server: null, owner: true, rev: 0, savedRev: 0,
+      el: el, id: editingId, server: null, owner: true, isOwner: true, canEdit: true,
+      rev: 0, savedRev: 0,
       saveTimer: null, busy: false, busyPromise: null, queued: false,
       mode: window.innerWidth >= 860 ? 'split' : 'write',
       destroyed: false, picker: null, slash: null, mirror: null, prevTimer: null,
+      col: null, ui: null,
     };
 
     const setStatus = (text, kind) => {
@@ -734,6 +755,12 @@
       if (ed.destroyed) return ed.server;
       if (ed.busy && ed.busyPromise) { ed.queued = true; await ed.busyPromise.catch(() => null); }
       if (ed.destroyed || !ed.owner) return ed.server;
+      /* Live collaboration: ops are persisted by the server; wait for acks instead of PUT. */
+      if (ed.id && ed.col && ed.col.joined) {
+        if (ed.saveTimer) { clearTimeout(ed.saveTimer); ed.saveTimer = null; }
+        await collabFlush(ed);
+        return ed.server;
+      }
       const snap = snapshot();
       if (!ed.id && !hasContent()) return ed.server;
       if (ed.id && ed.rev <= ed.savedRev && ed.server) return ed.server;
@@ -752,9 +779,16 @@
           if (!r.ok || !d.doc) throw new Error((d && d.error) || 'ذخیره ناموفق بود');
           ed.id = d.doc.id;
           ed.server = d.doc;
-          ed.owner = !state.me || d.doc.owner === state.me.username;
+          if (d.doc.canEdit !== undefined) {
+            ed.owner = !!d.doc.canEdit;
+            ed.isOwner = !!(state.me && d.doc.owner === state.me.username);
+          } else {
+            ed.owner = !state.me || d.doc.owner === state.me.username;
+            ed.isOwner = ed.owner;
+          }
           ed.savedRev = rev;
           updateDocCache(d.doc);
+          try { collabAfterSave(ed, d.doc, wasNew); } catch (e) {}
           if (ed.rev === rev) {
             clearDraft(ed.id);
             if (wasNew) clearDraft(null);
@@ -1068,24 +1102,28 @@
     const onInput = () => {
       if (ed.destroyed) return;
       ed.rev++;
-      writeDraft(ed.id, titleIn.value, ta.value);
+      if (!(ed.col && ed.col.joined)) writeDraft(ed.id, titleIn.value, ta.value);
       setStatus('در حال ذخیره…', 'saving');
       scheduleSave(900);
       updatePreviewSoon();
       updateSlash();
+      try { collabOnLocalInput(ed); } catch (e) {}
+      try { collabOnCursor(ed); } catch (e) {}
     };
     const onTitleInput = () => {
       if (ed.destroyed) return;
       ed.rev++;
-      writeDraft(ed.id, titleIn.value, ta.value);
+      if (!(ed.col && ed.col.joined)) writeDraft(ed.id, titleIn.value, ta.value);
       setStatus('در حال ذخیره…', 'saving');
       scheduleSave(900);
+      try { collabOnTitleInput(ed); } catch (e) {}
     };
     ta.addEventListener('input', onInput);
     titleIn.addEventListener('input', onTitleInput);
-    ta.addEventListener('keyup', () => { if (!ed.slash) return; const info = detectSlash(); if (!info) hideSlash(); });
-    ta.addEventListener('click', () => { updateSlash(); });
-    ta.addEventListener('scroll', () => { if (ed.slash) placeSlash(); }, { passive: true });
+    ta.addEventListener('keyup', () => { try { collabOnCursor(ed); } catch (e) {} if (!ed.slash) return; const info = detectSlash(); if (!info) hideSlash(); });
+    ta.addEventListener('click', () => { updateSlash(); try { collabOnCursor(ed); } catch (e) {} });
+    ta.addEventListener('select', () => { try { collabOnCursor(ed); } catch (e) {} });
+    ta.addEventListener('scroll', () => { if (ed.slash) placeSlash(); try { collabRenderRemoteCursors(ed); } catch (e) {} }, { passive: true });
 
     const onTaKey = (e) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -1213,6 +1251,7 @@
       if (ed.owner && (ed.id || hasContent()) && (ed.rev > ed.savedRev)) {
         try { if (hasContent()) saveNow(); } catch (e) {}
       }
+      try { collabLeave(ed); } catch (e) {}
       if (ed.picker) { try { ed.picker.close(); } catch (e) {} ed.picker = null; }
       ed.destroyed = true;
       hideSlash();
@@ -1254,6 +1293,20 @@
     };
     window.addEventListener('online', onOnlineEd);
 
+    shareBtn.onclick = () => {
+      if (!ed.id || !ed.isOwner || ed.picker || ed.destroyed) return;
+      try { ed.picker = openCollabSheet(ed); } catch (e) {}
+    };
+
+    ed.ui = {
+      ta: ta, titleIn: titleIn, previewEl: previewEl, statusEl: statusEl,
+      toolbarEl: toolbarEl, bodyEl: bodyEl, livebarEl: livebarEl,
+      cursorsEl: cursorsEl, writePane: writePane, shareBtn: shareBtn,
+      setStatus: setStatus, updatePreview: updatePreview, updatePreviewSoon: updatePreviewSoon,
+      updateSlash: updateSlash, caretCoords: caretCoords, applyMode: applyMode,
+      scheduleSave: scheduleSave, closeEditor: closeEditor,
+    };
+
     /* initial content */
     if (editingId) {
       titleIn.disabled = true;
@@ -1265,7 +1318,9 @@
         if (ed.destroyed) return;
         if (!r.ok || !d.doc) throw new Error((d && d.error) || 'سند پیدا نشد');
         ed.server = d.doc;
-        ed.owner = !state.me || d.doc.owner === state.me.username;
+        ed.isOwner = !!(state.me && d.doc.owner === state.me.username);
+        ed.owner = d.doc.canEdit !== undefined ? !!d.doc.canEdit : (!state.me || d.doc.owner === state.me.username);
+        ed.canEdit = ed.owner;
         titleIn.value = d.doc.title || '';
         ta.value = d.doc.markdown || '';
         titleIn.disabled = !ed.owner;
@@ -1280,10 +1335,12 @@
         } else {
           if (draft) clearDraft(editingId);
           if (!ed.owner) { setStatus('فقط خواندنی', ''); toolbarEl.hidden = true; }
+          else if (!ed.isOwner) setStatus('همکار — ذخیره شد', 'saved');
           else setStatus('ذخیره شد', 'saved');
         }
         updatePreview();
         applyMode();
+        try { collabAttach(ed, d.doc); } catch (e) {}
       } catch (e) {
         if (ed.destroyed) return;
         setStatus('بارگذاری ناموفق بود', 'error');
@@ -1310,6 +1367,7 @@
       }
       updatePreview();
       applyMode();
+      try { collabAttach(ed, null); } catch (e) {}
     }
 
     mountOverlay(el, closeEditor, editingId ? (ed.owner ? ta : el.querySelector('[data-act="back"]')) : ta);
@@ -1418,7 +1476,7 @@
       }
       byEl.textContent = ownerName;
       timeEl.textContent = docData.updatedAt ? ('· ' + fmtWhen(docData.updatedAt)) : '';
-      if (isOwner) editBtn.hidden = false;
+      if (isOwner || docData.canEdit) editBtn.hidden = false;
       const html = renderMarkdown(docData.markdown || '');
       sheet.innerHTML = html || '<p class="vx-md-empty" dir="auto">این سند هنوز متنی ندارد.</p>';
       scroll.scrollTop = 0;
@@ -1439,6 +1497,982 @@
       paintIcons(sheet);
     }
   };
+
+  /* ── Stage 8: live collaborative docs (line ops, presence, share) ─────── */
+  const C = { activeEd: null };
+
+  function colMyName() {
+    const s = appState();
+    return (s && s.me && s.me.username) || '';
+  }
+  function colWs() {
+    const s = appState();
+    return (s && s.ws && s.ws.readyState === 1) ? s.ws : null;
+  }
+  function colSend(obj) {
+    const ws = colWs();
+    if (!ws) return false;
+    try { ws.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
+  }
+  function colUserInfo(un) {
+    const s = appState();
+    const arr = (s && Array.isArray(s.users)) ? s.users : [];
+    return arr.find((u) => u && u.username === un) || null;
+  }
+  function colColorIndex(un) {
+    const str = String(un || '');
+    let h = 0;
+    for (let i = 0; i < str.length; i++) h = ((h * 31) + str.charCodeAt(i)) >>> 0;
+    return h % 3;
+  }
+  function colNormalizeLines(lines, fallbackText) {
+    if (Array.isArray(lines) && lines.length) {
+      return lines.map((l, i) => ({
+        id: (l && typeof l.id === 'string' && l.id) ? l.id : ('ln' + i + '-' + Math.random().toString(36).slice(2, 7)),
+        text: String(l && l.text != null ? l.text : ''),
+      }));
+    }
+    const parts = String(fallbackText == null ? '' : fallbackText).split('\n');
+    if (!parts.length) parts.push('');
+    return parts.map((t, i) => ({ id: 'lt' + i + '-' + Math.random().toString(36).slice(2, 7), text: t }));
+  }
+  function colEnsure(ed) {
+    if (!ed.col) {
+      ed.col = {
+        id: ed.id || null, joined: false, joining: false, canEdit: !!ed.owner,
+        isOwner: !!ed.isOwner, owner: ed.isOwner ? colMyName() : '',
+        lines: [], users: [], collaborators: [], pending: new Map(), seq: 0,
+        lastCursorKey: '', cursorAt: 0, activity: {}, activityTimer: null,
+        cursorTimer: null, titleTimer: null, joinTimer: null, flushWaiters: [],
+        destroyed: false, shareSheet: null,
+      };
+    }
+    return ed.col;
+  }
+  function colUpdateShareBtn(ed) {
+    const ui = ed && ed.ui;
+    if (!ui || !ui.shareBtn) return;
+    ui.shareBtn.hidden = !(ed.isOwner && ed.col && ed.col.id);
+  }
+  function colApplyReadonly(ed, canEdit) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    if (!col || !ui || ed.destroyed) return;
+    col.canEdit = !!canEdit;
+    ed.owner = !!canEdit;
+    ed.canEdit = !!canEdit;
+    try { ui.titleIn.disabled = !canEdit; } catch (e) {}
+    try { ui.ta.readOnly = !canEdit; } catch (e) {}
+    try { ui.toolbarEl.hidden = !canEdit; } catch (e) {}
+    if (ui.setStatus) {
+      if (!canEdit) ui.setStatus('فقط خواندنی', '');
+      else ui.setStatus(col.isOwner ? 'ذخیره شد' : 'همکار — ذخیره شد', 'saved');
+    }
+  }
+  function collabAttach(ed, doc) {
+    if (!ed || ed.destroyed) return;
+    const col = colEnsure(ed);
+    const me = colMyName();
+    if (doc) {
+      col.id = doc.id || ed.id || null;
+      col.lines = colNormalizeLines(doc.lines, doc.markdown || '');
+      col.collaborators = Array.isArray(doc.collaborators) ? doc.collaborators.slice() : [];
+      col.owner = doc.owner || (ed.isOwner ? me : '');
+      col.isOwner = ed.isOwner = !!col.owner && col.owner === me;
+      col.canEdit = ed.canEdit = !!ed.owner;
+    } else {
+      col.id = ed.id || null;
+      col.isOwner = ed.isOwner = true;
+      col.canEdit = ed.canEdit = true;
+      if (!col.lines.length) col.lines = colNormalizeLines(null, (ed.ui && ed.ui.ta && ed.ui.ta.value) || '');
+    }
+    col.destroyed = false;
+    C.activeEd = ed;
+    colUpdateShareBtn(ed);
+    colRenderPresence(ed);
+    if (col.id && !col.joined && !col.joining) colJoin(ed);
+  }
+  function colJoin(ed) {
+    const col = ed && ed.col;
+    if (!ed || ed.destroyed || !col || !col.id) return;
+    if (!colWs()) { colRenderPresence(ed); return; }
+    col.joining = true;
+    if (colSend({ type: 'doc-join', docId: col.id })) {
+      if (col.joinTimer) clearTimeout(col.joinTimer);
+      col.joinTimer = setTimeout(() => { col.joinTimer = null; col.joining = false; }, 4500);
+    } else {
+      col.joining = false;
+    }
+  }
+  function collabLeave(ed) {
+    const col = ed && ed.col;
+    if (!col) return;
+    if (col.id && col.joined) { try { colSend({ type: 'doc-leave', docId: col.id }); } catch (e) {} }
+    col.destroyed = true;
+    col.joined = false; col.joining = false;
+    if (col.cursorTimer) { clearTimeout(col.cursorTimer); col.cursorTimer = null; }
+    if (col.titleTimer) { clearTimeout(col.titleTimer); col.titleTimer = null; }
+    if (col.activityTimer) { clearTimeout(col.activityTimer); col.activityTimer = null; }
+    if (col.joinTimer) { clearTimeout(col.joinTimer); col.joinTimer = null; }
+    if (col.pending) col.pending.clear();
+    if (col.shareSheet && col.shareSheet.close) { try { col.shareSheet.close(); } catch (e) {} }
+    colResolveFlush(ed);
+    if (C.activeEd === ed) C.activeEd = null;
+  }
+  function collabAfterSave(ed, doc, wasNew) {
+    if (!ed || ed.destroyed || !doc) return;
+    const col = colEnsure(ed);
+    if (wasNew) {
+      col.id = doc.id;
+      col.lines = colNormalizeLines(doc.lines, doc.markdown || '');
+      col.owner = doc.owner || colMyName();
+      col.isOwner = ed.isOwner = !!col.owner && col.owner === colMyName();
+      col.collaborators = Array.isArray(doc.collaborators) ? doc.collaborators.slice() : [];
+      col.canEdit = true;
+      colUpdateShareBtn(ed);
+      if (!col.joined && !col.joining) colJoin(ed);
+    } else {
+      col.lines = colNormalizeLines(doc.lines, doc.markdown || '');
+      if (col.pending) col.pending.clear();
+      colResolveFlush(ed);
+    }
+  }
+  function collabFlush(ed) {
+    const col = ed && ed.col;
+    if (!col || !col.joined || !col.pending || !col.pending.size) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let done = false;
+      const fin = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        const i = col.flushWaiters.indexOf(fin);
+        if (i >= 0) col.flushWaiters.splice(i, 1);
+        resolve(false);
+      }, 2000);
+      col.flushWaiters.push(fin);
+    });
+  }
+  function colResolveFlush(ed) {
+    const col = ed && ed.col;
+    if (!col || !Array.isArray(col.flushWaiters) || !col.flushWaiters.length) return;
+    const list = col.flushWaiters.splice(0);
+    for (const f of list) { try { f(); } catch (e) {} }
+  }
+  function colSendOps(ed, ops) {
+    const col = ed && ed.col;
+    if (!col || !col.canEdit || !Array.isArray(ops) || !ops.length) return false;
+    col.seq = (col.seq || 0) + 1;
+    const opId = 'o' + Date.now().toString(36) + '-' + col.seq + '-' + Math.random().toString(36).slice(2, 6);
+    const ok = colSend({ type: 'doc-op', docId: col.id, opId: opId, ops: ops });
+    if (ok) {
+      col.pending.set(opId, { localRev: ed.rev, at: Date.now() });
+      if (col.pending.size > 200) { const k = col.pending.keys().next().value; col.pending.delete(k); }
+    } else {
+      col.joined = false;
+      col.joining = false;
+    }
+    return ok;
+  }
+  function diffLines(oldLines, text) {
+    const src = Array.isArray(oldLines) && oldLines.length ? oldLines : [{ id: 'l0', text: '' }];
+    const newTexts = String(text == null ? '' : text).split('\n');
+    const oldN = src.length, newN = newTexts.length;
+    let p = 0;
+    while (p < oldN && p < newN && src[p].text === newTexts[p]) p++;
+    let s = 0;
+    while (s < (oldN - p) && s < (newN - p) && src[oldN - 1 - s].text === newTexts[newN - 1 - s]) s++;
+    const oldMid = src.slice(p, oldN - s);
+    const newMid = newTexts.slice(p, newN - s);
+    const ops = [];
+    const out = src.slice(0, p).map((l) => ({ id: l.id, text: l.text }));
+    const base = 'c' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36);
+    const pair = Math.min(oldMid.length, newMid.length);
+    for (let i = 0; i < pair; i++) {
+      const id = oldMid[i].id;
+      if (oldMid[i].text !== newMid[i]) ops.push({ kind: 'line-set', id: id, text: newMid[i] });
+      out.push({ id: id, text: newMid[i] });
+    }
+    for (let i = pair; i < oldMid.length; i++) ops.push({ kind: 'line-delete', id: oldMid[i].id });
+    let afterId = out.length ? out[out.length - 1].id : '';
+    for (let i = pair; i < newMid.length; i++) {
+      const id = base + '-' + i + '-' + Math.floor(Math.random() * 46656).toString(36);
+      ops.push({ kind: 'line-insert', afterId: afterId || '', id: id, text: newMid[i] });
+      out.push({ id: id, text: newMid[i] });
+      afterId = id;
+    }
+    for (let i = oldN - s; i < oldN; i++) out.push({ id: src[i].id, text: src[i].text });
+    return { ops: ops, lines: out };
+  }
+  function colPosToLine(lines, pos) {
+    const arr = Array.isArray(lines) && lines.length ? lines : [{ id: 'l0', text: '' }];
+    let total = 0;
+    for (let i = 0; i < arr.length; i++) total += arr[i].text.length + (i < arr.length - 1 ? 1 : 0);
+    const p = Math.max(0, Math.min(Number(pos) || 0, total));
+    let rem = p;
+    for (let i = 0; i < arr.length; i++) {
+      const len = arr[i].text.length;
+      if (rem <= len || i === arr.length - 1) {
+        return { idx: i, off: Math.max(0, Math.min(rem, len)), id: arr[i].id };
+      }
+      rem -= len + 1;
+    }
+    return { idx: arr.length - 1, off: 0, id: arr[arr.length - 1].id };
+  }
+  function colCaptureAnchor(ta, lines) {
+    if (!ta) return null;
+    const val = ta.value || '';
+    const arr = Array.isArray(lines) && lines.length ? lines : [{ id: 'l0', text: '' }];
+    const mk = (pos) => {
+      const p = Math.max(0, Math.min(Number(pos) || 0, val.length));
+      const before = val.slice(0, p);
+      const parts = before.split('\n');
+      const idx = Math.max(0, Math.min(parts.length - 1, arr.length - 1));
+      return { idx: idx, id: arr[idx] ? arr[idx].id : null, off: parts[parts.length - 1].length };
+    };
+    return { a: mk(ta.selectionStart || 0), b: mk(ta.selectionEnd || 0) };
+  }
+  function colRestoreSel(ta, lines, anchor) {
+    if (!ta || !anchor) return;
+    const arr = Array.isArray(lines) && lines.length ? lines : [{ id: 'l0', text: '' }];
+    let ai = anchor.a && anchor.a.id ? arr.findIndex((l) => l.id === anchor.a.id) : -1;
+    if (ai < 0) ai = Math.max(0, Math.min(anchor.a ? anchor.a.idx : 0, arr.length - 1));
+    let bi = anchor.b && anchor.b.id ? arr.findIndex((l) => l.id === anchor.b.id) : -1;
+    if (bi < 0) bi = Math.max(0, Math.min(anchor.b ? anchor.b.idx : ai, arr.length - 1));
+    const posOf = (idx, off) => {
+      let p = 0;
+      for (let i = 0; i < idx; i++) p += arr[i].text.length + 1;
+      return p + Math.max(0, Math.min(Number(off) || 0, arr[idx].text.length));
+    };
+    const a = posOf(ai, anchor.a ? anchor.a.off : 0);
+    const b = posOf(bi, anchor.b ? anchor.b.off : 0);
+    try { ta.setSelectionRange(a, Math.max(a, b)); } catch (e) {}
+  }
+  function collabOnLocalInput(ed) {
+    const col = ed && ed.col;
+    if (!col || ed.destroyed || !col.id || !col.joined || !col.canEdit) return;
+    const ta = ed.ui && ed.ui.ta;
+    if (!ta) return;
+    const d = diffLines(col.lines, ta.value || '');
+    col.lines = d.lines;
+    if (d.ops.length) colSendOps(ed, d.ops);
+  }
+  function collabOnTitleInput(ed) {
+    const col = ed && ed.col;
+    if (!col || ed.destroyed || !col.id || !col.joined || !col.canEdit) return;
+    if (col.titleTimer) clearTimeout(col.titleTimer);
+    col.titleTimer = setTimeout(() => {
+      col.titleTimer = null;
+      if (ed.destroyed || !ed.col || !ed.col.joined) return;
+      const title = String((ed.ui.titleIn.value || '').trim().slice(0, 120)) || 'بدون عنوان';
+      colSendOps(ed, [{ kind: 'title', title: title }]);
+    }, 240);
+  }
+  function collabOnCursor(ed) {
+    const col = ed && ed.col;
+    if (!col || ed.destroyed || !col.joined || !col.id || col.cursorTimer) return;
+    const ta = ed.ui && ed.ui.ta;
+    if (!ta) return;
+    col.cursorTimer = setTimeout(() => {
+      col.cursorTimer = null;
+      if (ed.destroyed || !ed.col || !ed.col.joined) return;
+      const lines = ed.col.lines || [];
+      if (!lines.length) return;
+      const pos = colPosToLine(lines, ta.selectionStart || 0);
+      const key = pos.id + ':' + pos.off;
+      if (key === col.lastCursorKey) return;
+      col.lastCursorKey = key;
+      colSend({ type: 'doc-cursor', docId: col.id, lineId: pos.id, offset: pos.off });
+    }, 180);
+  }
+  function applyRemoteOps(ed, ops) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    if (!col || !ui || !Array.isArray(ops) || !ops.length) return;
+    const ta = ui.ta;
+    const oldLines = col.lines.map((l) => ({ id: l.id, text: l.text }));
+    const anchor = ta ? colCaptureAnchor(ta, oldLines) : null;
+    const lines = oldLines.map((l) => ({ id: l.id, text: l.text }));
+    for (const raw of ops) {
+      if (!raw || typeof raw !== 'object') continue;
+      const kind = String(raw.kind || '');
+      if (kind === 'line-set') {
+        const idx = lines.findIndex((l) => l.id === String(raw.id || ''));
+        if (idx >= 0) lines[idx].text = String(raw.text == null ? '' : raw.text);
+      } else if (kind === 'line-insert') {
+        const id = String(raw.id || '');
+        if (!id || lines.some((l) => l.id === id)) continue;
+        const afterId = raw.afterId == null ? '' : String(raw.afterId);
+        let at;
+        if (!afterId) at = 0;
+        else {
+          const ai = lines.findIndex((l) => l.id === afterId);
+          at = ai >= 0 ? ai + 1 : lines.length;
+        }
+        lines.splice(at, 0, { id: id, text: String(raw.text == null ? '' : raw.text) });
+      } else if (kind === 'line-delete') {
+        const idx = lines.findIndex((l) => l.id === String(raw.id || ''));
+        if (idx < 0) continue;
+        if (lines.length === 1) lines[0] = { id: lines[0].id, text: '' };
+        else lines.splice(idx, 1);
+      }
+    }
+    col.lines = lines;
+    if (ta) {
+      const next = lines.map((l) => l.text).join('\n');
+      if (ta.value !== next) {
+        ta.value = next;
+        colRestoreSel(ta, lines, anchor);
+      }
+    }
+    if (ed.server) ed.server.markdown = lines.map((l) => l.text).join('\n');
+  }
+  function reconcileLines(ed, snap) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    if (!col || !ui || ed.destroyed) return;
+    const prevLines = col.lines && col.lines.length ? col.lines.map((l) => ({ id: l.id, text: l.text })) : [{ id: 'l0', text: '' }];
+    const anchor = ui.ta ? colCaptureAnchor(ui.ta, prevLines) : null;
+    const snapLines = colNormalizeLines(snap.lines, snap.markdown || '');
+    const localDirty = ed.rev > (ed.savedRev || 0) && !!col.canEdit;
+    col.id = snap.docId || col.id;
+    col.owner = snap.owner || col.owner;
+    col.isOwner = ed.isOwner = !!col.owner && col.owner === colMyName();
+    col.collaborators = Array.isArray(snap.collaborators) ? snap.collaborators.slice() : [];
+    col.joined = true;
+    col.joining = false;
+    if (col.joinTimer) { clearTimeout(col.joinTimer); col.joinTimer = null; }
+    if (col.pending) col.pending.clear();
+    ed.server = Object.assign({}, ed.server || {}, {
+      id: col.id, title: snap.title, markdown: snap.markdown || '', owner: col.owner,
+      collaborators: col.collaborators.slice(), rev: snap.rev, updatedAt: snap.updatedAt,
+    });
+    if (ui.titleIn && String(ui.titleIn.value || '') !== String(snap.title || '')) {
+      if (document.activeElement !== ui.titleIn || !localDirty) ui.titleIn.value = snap.title || '';
+    }
+    colApplyReadonly(ed, snap.canEdit !== false);
+    if (localDirty) {
+      /* keep unsaved local edits (e.g. offline/reconnect) and push them on top */
+      const df = diffLines(snapLines, (ui.ta && ui.ta.value) || '');
+      col.lines = df.lines;
+      if (ui.ta) {
+        const next = df.lines.map((l) => l.text).join('\n');
+        if (ui.ta.value !== next) { ui.ta.value = next; colRestoreSel(ui.ta, df.lines, anchor); }
+      }
+      if (df.ops.length) colSendOps(ed, df.ops);
+    } else {
+      col.lines = snapLines;
+      if (ui.ta) {
+        const next = snapLines.map((l) => l.text).join('\n');
+        if (ui.ta.value !== next) {
+          ui.ta.value = next;
+          colRestoreSel(ui.ta, snapLines, anchor);
+        }
+      }
+      ed.savedRev = ed.rev;
+      clearDraft(col.id);
+      if (ui.setStatus) ui.setStatus(col.isOwner ? 'ذخیره شد' : 'همکار — ذخیره شد', 'saved');
+    }
+    updateDocCache({ id: col.id, owner: col.owner, title: snap.title || 'بدون عنوان', summary: snap.summary || '', createdAt: (ed.server && ed.server.createdAt) || 0, updatedAt: snap.updatedAt || Date.now() });
+    if (ui.updatePreview) ui.updatePreview();
+    if (col.shareSheet && col.shareSheet.refresh) col.shareSheet.refresh();
+  }
+  function colOnRemoteOp(ed, d) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    if (!col || !ui) return;
+    if (d.by === colMyName()) return;
+    const ops = Array.isArray(d.ops) ? d.ops : [];
+    let newTitle = null;
+    for (const op of ops) if (op && op.kind === 'title') newTitle = String(op.title == null ? '' : op.title);
+    applyRemoteOps(ed, ops);
+    if (ed.server && Number.isInteger(d.rev)) ed.server.rev = d.rev;
+    if (newTitle != null) {
+      if (document.activeElement !== ui.titleIn) {
+        ui.titleIn.value = newTitle;
+        if (ed.server) ed.server.title = newTitle;
+      }
+      updateDocCache({ id: col.id, owner: col.owner, title: newTitle, summary: d.summary || '', createdAt: (ed.server && ed.server.createdAt) || 0, updatedAt: d.updatedAt || Date.now() });
+    }
+    col.activity = col.activity || {};
+    col.activity[d.by] = Date.now();
+    colScheduleActivity(ed);
+    colRenderPresence(ed);
+    collabRenderRemoteCursors(ed);
+    if (ui.updatePreviewSoon) ui.updatePreviewSoon();
+    else if (ui.updatePreview) ui.updatePreview();
+  }
+  function colOnReload(ed, d) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    if (!col || !ui) return;
+    const oldLines = col.lines && col.lines.length ? col.lines.map((l) => ({ id: l.id, text: l.text })) : [{ id: 'l0', text: '' }];
+    const anchor = ui.ta ? colCaptureAnchor(ui.ta, oldLines) : null;
+    const localDirty = ed.rev > (ed.savedRev || 0) && !!col.canEdit;
+    const newLines = colNormalizeLines(d.lines, d.markdown || '');
+    col.lines = newLines;
+    col.owner = d.owner || col.owner;
+    col.isOwner = ed.isOwner = !!col.owner && col.owner === colMyName();
+    if (Array.isArray(d.collaborators)) col.collaborators = d.collaborators.slice();
+    if (ed.server) Object.assign(ed.server, { title: d.title, markdown: d.markdown || '', rev: d.rev, updatedAt: d.updatedAt, collaborators: col.collaborators.slice() });
+    if (document.activeElement !== ui.titleIn) ui.titleIn.value = d.title || '';
+    if (col.pending) col.pending.clear();
+    colResolveFlush(ed);
+    if (localDirty && d.by !== colMyName()) {
+      const df = diffLines(newLines, (ui.ta && ui.ta.value) || '');
+      col.lines = df.lines;
+      if (df.ops.length) colSendOps(ed, df.ops);
+    } else {
+      ed.savedRev = ed.rev;
+      if (ui.ta) {
+        const next = newLines.map((l) => l.text).join('\n');
+        if (ui.ta.value !== next) { ui.ta.value = next; colRestoreSel(ui.ta, newLines, anchor); }
+      }
+      if (ui.setStatus) ui.setStatus(col.isOwner ? 'ذخیره شد' : 'همکار — ذخیره شد', 'saved');
+    }
+    if (ui.updatePreviewSoon) ui.updatePreviewSoon();
+    else if (ui.updatePreview) ui.updatePreview();
+    colRenderPresence(ed);
+    collabRenderRemoteCursors(ed);
+    if (col.shareSheet && col.shareSheet.refresh) col.shareSheet.refresh();
+  }
+  function colHandleAck(ed, d) {
+    const col = ed && ed.col;
+    if (!col || !col.pending) return;
+    const p = col.pending.get(d.opId);
+    if (!p) return;
+    col.pending.delete(d.opId);
+    if (d.ok) {
+      if (Number.isInteger(d.rev) && ed.server) ed.server.rev = d.rev;
+      ed.savedRev = Math.max(ed.savedRev || 0, p.localRev);
+      if (!col.pending.size) {
+        if (ed.rev <= ed.savedRev) {
+          if (ed.ui && ed.ui.setStatus) ed.ui.setStatus('ذخیره شد', 'saved');
+          clearDraft(col.id);
+        }
+        colResolveFlush(ed);
+      }
+    } else {
+      if (ed.ui && ed.ui.setStatus) ed.ui.setStatus('ذخیره نشد — ' + (d.error || 'خطا'), 'error');
+      col.pending.clear();
+      col.joined = false;
+      col.joining = false;
+      colResolveFlush(ed);
+      colJoin(ed);
+    }
+  }
+  function colScheduleActivity(ed) {
+    const col = ed && ed.col;
+    if (!col) return;
+    if (col.activityTimer) clearTimeout(col.activityTimer);
+    col.activityTimer = setTimeout(() => {
+      col.activityTimer = null;
+      if (ed.destroyed || !ed.col) return;
+      const now = Date.now();
+      let active = false;
+      for (const k of Object.keys(col.activity || {})) {
+        if (now - col.activity[k] > 2600) delete col.activity[k];
+        else active = true;
+      }
+      colRenderPresence(ed);
+      if (active) colScheduleActivity(ed);
+    }, 2700);
+  }
+  function colRenderPresence(ed) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    if (!col || !ui || !ui.livebarEl) return;
+    const bar = ui.livebarEl;
+    const me = colMyName();
+    const users = Array.isArray(col.users) ? col.users : [];
+    if (!col.joined) { bar.hidden = true; bar.textContent = ''; return; }
+    const others = users.filter((u) => u && u.username && u.username !== me);
+    const now = Date.now();
+    const active = others.filter((u) => col.activity && (now - (col.activity[u.username] || 0) < 2600));
+    bar.textContent = '';
+    bar.hidden = false;
+    const dot = document.createElement('span');
+    dot.className = 'vx-docs-live-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    bar.appendChild(dot);
+    if (others.length) {
+      const avs = document.createElement('span');
+      avs.className = 'vx-docs-live-avs';
+      avs.setAttribute('aria-hidden', 'true');
+      for (const u of others.slice(0, 4)) {
+        let node = null;
+        try {
+          if (typeof avatarEl === 'function') node = avatarEl({ username: u.username, displayName: u.displayName || u.username, avatar: u.avatar || null }, 'sm', { noFlags: true });
+        } catch (e) { node = null; }
+        if (!node) { node = document.createElement('span'); node.textContent = String(u.displayName || u.username || '?').trim().slice(0, 1) || '?'; }
+        avs.appendChild(node);
+      }
+      bar.appendChild(avs);
+    }
+    const txt = document.createElement('span');
+    txt.className = 'vx-docs-live-txt';
+    if (!others.length) {
+      const collabN = Array.isArray(col.collaborators) ? col.collaborators.length : 0;
+      txt.textContent = collabN ? ('شما آنلاین هستید · ' + toFa(collabN) + ' همکار دعوت‌شده') : 'شما آخرین نفر آنلاین هستید';
+    } else {
+      const names = others.slice(0, 2).map((u) => u.displayName || u.username).join('، ');
+      const extra = others.length > 2 ? ' و ' + toFa(others.length - 2) + ' نفر دیگر' : '';
+      const b = document.createElement('b');
+      b.textContent = names + extra;
+      txt.appendChild(b);
+      txt.appendChild(document.createTextNode(' آنلاین'));
+    }
+    bar.appendChild(txt);
+    if (active.length) {
+      const tp = document.createElement('span');
+      tp.className = 'vx-docs-live-typing';
+      tp.textContent = active.length === 1 ? ((active[0].displayName || active[0].username) + ' در حال ویرایش…') : (toFa(active.length) + ' نفر در حال ویرایش…');
+      bar.appendChild(tp);
+    } else if (!col.canEdit) {
+      const ro = document.createElement('span');
+      ro.className = 'vx-docs-live-typing';
+      ro.textContent = 'فقط خواندنی';
+      bar.appendChild(ro);
+    }
+  }
+  function collabRenderRemoteCursors(ed) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    if (!col || !ui || !ui.cursorsEl) return;
+    const layer = ui.cursorsEl;
+    layer.textContent = '';
+    if (!col.joined) return;
+    if (ui.bodyEl && ui.bodyEl.classList.contains('mode-preview')) return;
+    const me = colMyName();
+    const users = (Array.isArray(col.users) ? col.users : []).filter((u) => u && u.username && u.username !== me && u.cursor && u.cursor.lineId);
+    if (!users.length) return;
+    const ta = ui.ta;
+    if (!ta || !ta.isConnected || !ui.caretCoords) return;
+    const lines = col.lines || [];
+    if (!lines.length) return;
+    let pr;
+    try { pr = layer.getBoundingClientRect(); } catch (e) { return; }
+    let count = 0;
+    for (const u of users) {
+      if (count >= 8) break;
+      const idx = lines.findIndex((l) => l.id === u.cursor.lineId);
+      if (idx < 0) continue;
+      const off = Math.max(0, Math.min(Number(u.cursor.offset) || 0, lines[idx].text.length));
+      let pos = off;
+      for (let i = 0; i < idx; i++) pos += lines[i].text.length + 1;
+      let pt;
+      try { pt = ui.caretCoords(pos); } catch (e) { continue; }
+      if (!pt) continue;
+      const x = pt.left - pr.left;
+      const y = pt.top - pr.top;
+      if (y < -48 || y > pr.height + 48) continue;
+      const mk = document.createElement('div');
+      mk.className = 'vx-doc-rcaret is-c' + colColorIndex(u.username);
+      mk.style.transform = 'translate3d(' + Math.round(x) + 'px,' + Math.round(y) + 'px,0)';
+      mk.style.height = Math.max(14, Math.round(pt.height || 24)) + 'px';
+      const lb = document.createElement('span');
+      lb.className = 'vx-doc-rcaret-label';
+      lb.textContent = u.displayName || u.username;
+      mk.appendChild(lb);
+      layer.appendChild(mk);
+      count++;
+    }
+  }
+  function openCollabSheet(host) {
+    const ed = host && host.ed ? host.ed : host;
+    if (!ed || ed.destroyed || !ed.col || !ed.col.id || !ed.isOwner) return null;
+    const col = ed.col;
+    const scrim = document.createElement('div');
+    scrim.className = 'vx-docs-picker-scrim';
+    scrim.setAttribute('role', 'dialog');
+    scrim.setAttribute('aria-modal', 'true');
+    scrim.setAttribute('aria-label', 'همکاران سند');
+    const panel = document.createElement('div');
+    panel.className = 'vx-docs-picker vx-docs-collab-sheet vx-docs-glass';
+    const head = document.createElement('div');
+    head.className = 'vx-docs-picker-head';
+    const h3 = document.createElement('h3');
+    h3.className = 'vx-docs-picker-title';
+    h3.textContent = 'همکاران سند';
+    const xBtn = document.createElement('button');
+    xBtn.type = 'button';
+    xBtn.className = 'vx-docs-picker-x';
+    xBtn.setAttribute('aria-label', 'بستن');
+    xBtn.setAttribute('title', 'بستن');
+    xBtn.appendChild(iconNode('x'));
+    head.appendChild(h3);
+    head.appendChild(xBtn);
+    const note = document.createElement('div');
+    note.className = 'vx-docs-collab-note';
+    note.textContent = 'همکاران می‌توانند همین سند را زنده و هم‌زمان ویرایش کنند. حداکثر ۲۰ همکار.';
+    const searchWrap = document.createElement('label');
+    searchWrap.className = 'vx-docs-collab-search';
+    searchWrap.appendChild(iconNode('search'));
+    const searchIn = document.createElement('input');
+    searchIn.type = 'search';
+    searchIn.placeholder = 'جستجوی کاربر برای افزودن…';
+    searchIn.setAttribute('aria-label', 'جستجوی کاربر');
+    searchIn.setAttribute('autocomplete', 'off');
+    searchWrap.appendChild(searchIn);
+    const list = document.createElement('div');
+    list.className = 'vx-docs-picker-list vx-docs-collab-list';
+    panel.appendChild(head);
+    panel.appendChild(note);
+    panel.appendChild(searchWrap);
+    panel.appendChild(list);
+    scrim.appendChild(panel);
+    let closed = false;
+    let busy = false;
+    let query = '';
+    let remoteUsers = [];
+    let searching = false;
+    let searchSeq = 0;
+    let searchTimer = null;
+    let sheetObj = null;
+
+    const ownerName = () => {
+      const owner = (ed.col && ed.col.owner) || col.owner || colMyName();
+      if (owner === colMyName()) return 'شما';
+      const u = colUserInfo(owner);
+      return (u && (u.displayName || u.username)) || owner || 'نویسنده';
+    };
+    const ownerAvatar = () => {
+      const owner = (ed.col && ed.col.owner) || col.owner || colMyName();
+      return colAvatarNode({ username: owner, displayName: owner === colMyName() ? 'شما' : ((colUserInfo(owner) || {}).displayName || owner) });
+    };
+    function colAvatarNode(u) {
+      try {
+        if (typeof avatarEl === 'function') {
+          const a = avatarEl({ username: u.username, displayName: u.displayName || u.username, avatar: u.avatar || null }, 'sm', { noFlags: true });
+          a.classList.add('vx-docs-collab-av');
+          return a;
+        }
+      } catch (e) {}
+      const d = document.createElement('span');
+      d.className = 'vx-docs-collab-av vx-docs-collab-initial';
+      d.textContent = String(u.displayName || u.username || '?').trim().slice(0, 1) || '?';
+      return d;
+    }
+    const currentMembers = () => {
+      const src = ed.col && Array.isArray(ed.col.collaborators) ? ed.col.collaborators : [];
+      return src.filter((u) => u && u !== ((ed.col && ed.col.owner) || ''));
+    };
+    const saveMembers = async (next, okMsg) => {
+      if (busy) return;
+      busy = true;
+      try {
+        const r = await api('/api/docs/' + encodeURIComponent(col.id) + '/collab', { method: 'PUT', body: JSON.stringify({ usernames: next }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.doc) throw new Error((d && d.error) || 'ذخیرهٔ همکاران ناموفق بود');
+        col.collaborators = Array.isArray(d.doc.collaborators) ? d.doc.collaborators.slice() : next.slice();
+        if (ed.server) ed.server.collaborators = col.collaborators.slice();
+        if (okMsg) say(okMsg);
+        if (col.shareSheet && col.shareSheet.refresh) col.shareSheet.refresh();
+        colRenderPresence(ed);
+      } catch (e) {
+        say((e && e.message) || 'ذخیرهٔ همکاران ناموفق بود');
+      } finally {
+        busy = false;
+        render();
+      }
+    };
+    const buildRow = (u, sub, actionLabel, onAction, actionIcon) => {
+      const row = document.createElement('div');
+      row.className = 'vx-docs-picker-row vx-docs-collab-row';
+      row.appendChild(colAvatarNode(u));
+      const txt = document.createElement('span');
+      txt.className = 'vx-docs-collab-txt';
+      const nm = document.createElement('span');
+      nm.className = 'vx-docs-collab-name';
+      nm.setAttribute('dir', 'auto');
+      nm.textContent = u.displayName || u.username;
+      const sb = document.createElement('span');
+      sb.className = 'vx-docs-collab-sub';
+      sb.textContent = sub || '';
+      txt.appendChild(nm);
+      txt.appendChild(sb);
+      row.appendChild(txt);
+      if (actionLabel) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'vx-docs-collab-remove';
+        b.setAttribute('aria-label', actionLabel);
+        b.setAttribute('title', actionLabel);
+        b.disabled = busy;
+        b.appendChild(iconNode(actionIcon || 'x'));
+        b.addEventListener('click', onAction);
+        row.appendChild(b);
+      }
+      return row;
+    };
+    const render = () => {
+      if (closed) return;
+      list.textContent = '';
+      const members = currentMembers();
+      const secOwner = document.createElement('div');
+      secOwner.className = 'vx-docs-collab-sec';
+      secOwner.textContent = 'نویسنده';
+      list.appendChild(secOwner);
+      const meOwner = (ed.col && ed.col.owner) === colMyName();
+      list.appendChild(buildRow({ username: (ed.col && ed.col.owner) || '', displayName: ownerName() }, meOwner ? 'نویسنده — ویرایش کامل' : 'نویسنده سند', '', null, ''));
+      if (members.length) {
+        const secM = document.createElement('div');
+        secM.className = 'vx-docs-collab-sec';
+        secM.textContent = 'همکاران (' + toFa(members.length) + ')';
+        list.appendChild(secM);
+        for (const un of members) {
+          const u = colUserInfo(un) || { username: un, displayName: un };
+          const nm = u.displayName || u.username || un;
+          list.appendChild(buildRow(u, 'ویرایش زنده', 'حذف همکار: ' + nm, () => {
+            saveMembers(currentMembers().filter((x) => x !== un), 'همکار حذف شد: ' + nm);
+          }, 'x'));
+        }
+      }
+      const q = query.trim().toLowerCase();
+      const s = appState();
+      const merged = [];
+      const seenU = {};
+      const pushU = (u) => {
+        if (!u || !u.username || seenU[u.username]) return;
+        seenU[u.username] = 1;
+        merged.push(u);
+      };
+      if (s && Array.isArray(s.users)) s.users.forEach(pushU);
+      if (Array.isArray(remoteUsers)) remoteUsers.forEach(pushU);
+      const me = colMyName();
+      const ownerUn = (ed.col && ed.col.owner) || '';
+      const cands = merged.filter((u) => {
+        if (!u || !u.username || u.banned) return false;
+        if (u.username === me || u.username === ownerUn || members.includes(u.username)) return false;
+        if (!q) return true;
+        return String(u.username).toLowerCase().indexOf(q) !== -1 || String(u.displayName || '').toLowerCase().indexOf(q) !== -1;
+      });
+      const secA = document.createElement('div');
+      secA.className = 'vx-docs-collab-sec';
+      secA.textContent = 'افزودن همکار';
+      list.appendChild(secA);
+      if (!cands.length) {
+        const empty = document.createElement('div');
+        empty.className = 'vx-docs-picker-empty';
+        empty.textContent = searching ? 'در حال جستجو…' : (q ? 'کاربری پیدا نشد' : 'نام کاربری یا نام کاربر را جستجو کنید');
+        list.appendChild(empty);
+      } else {
+        for (const u of cands.slice(0, 60)) {
+          const nm = u.displayName || u.username;
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'vx-docs-picker-row vx-docs-collab-row';
+          row.disabled = busy;
+          row.appendChild(colAvatarNode(u));
+          const txt = document.createElement('span');
+          txt.className = 'vx-docs-collab-txt';
+          const n1 = document.createElement('span');
+          n1.className = 'vx-docs-collab-name';
+          n1.setAttribute('dir', 'auto');
+          n1.textContent = nm;
+          const n2 = document.createElement('span');
+          n2.className = 'vx-docs-collab-sub';
+          n2.setAttribute('dir', 'ltr');
+          n2.textContent = '@' + u.username;
+          txt.appendChild(n1);
+          txt.appendChild(n2);
+          row.appendChild(txt);
+          const hint = document.createElement('span');
+          hint.className = 'vx-docs-picker-hint';
+          hint.textContent = 'افزودن';
+          row.appendChild(hint);
+          row.setAttribute('aria-label', 'افزودن همکار: ' + nm);
+          row.addEventListener('click', () => {
+            if (busy) return;
+            if (currentMembers().length >= 20) { say('حداکثر ۲۰ همکار مجاز است'); return; }
+            saveMembers(currentMembers().concat([u.username]), 'همکار اضافه شد: ' + nm);
+          });
+          list.appendChild(row);
+        }
+      }
+      paintIcons(panel);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+      if (e.key === 'Tab') trapTab(e, panel);
+    };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      searchSeq++;
+      if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+      document.removeEventListener('keydown', onKey, true);
+      scrim.remove();
+      if (ed.col && ed.col.shareSheet === sheetObj) ed.col.shareSheet = null;
+      if (ed.picker === sheetObj) ed.picker = null;
+    };
+    const runSearch = () => {
+      if (closed) return;
+      searchTimer = null;
+      const q = query.trim();
+      const seq = ++searchSeq;
+      if (!q) { searching = false; remoteUsers = []; render(); return; }
+      searching = true;
+      render();
+      api('/api/users/search?q=' + encodeURIComponent(q)).then((r) => r.json().catch(() => ({}))).then((d) => {
+        if (closed || seq !== searchSeq) return;
+        searching = false;
+        remoteUsers = Array.isArray(d.users) ? d.users.filter((u) => u && !u.banned) : [];
+        render();
+      }).catch(() => {
+        if (closed || seq !== searchSeq) return;
+        searching = false;
+        render();
+      });
+    };
+    sheetObj = { close: close, el: scrim, refresh: () => { if (!closed) render(); } };
+    xBtn.onclick = close;
+    scrim.addEventListener('click', (e) => { if (e.target === scrim) close(); });
+    searchIn.addEventListener('input', () => {
+      query = searchIn.value || '';
+      remoteUsers = [];
+      searching = !!query.trim();
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(runSearch, 220);
+      render();
+    });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(scrim);
+    col.shareSheet = sheetObj;
+    ed.picker = sheetObj;
+    render();
+    paintIcons(scrim);
+    setTimeout(() => { try { if (!closed) searchIn.focus(); } catch (e) {} }, 30);
+    return sheetObj;
+  }
+  function onSocketOpen() {
+    const ed = C.activeEd;
+    const col = ed && ed.col;
+    if (!ed || ed.destroyed || !col || !col.id) return;
+    col.joined = false;
+    col.joining = false;
+    if (col.pending) col.pending.clear();
+    colResolveFlush(ed);
+    colJoin(ed);
+  }
+  function onSocketClose() {
+    const ed = C.activeEd;
+    const col = ed && ed.col;
+    if (!ed || ed.destroyed || !col) return;
+    if (col.joinTimer) { clearTimeout(col.joinTimer); col.joinTimer = null; }
+    col.joined = false;
+    col.joining = false;
+    if (col.pending) col.pending.clear();
+    colResolveFlush(ed);
+    colUpdateShareBtn(ed);
+    colRenderPresence(ed);
+    collabRenderRemoteCursors(ed);
+  }
+  function onSocketMessage(d) {
+    if (!d || typeof d !== 'object') return;
+    const type = String(d.type || '');
+    const docId = String(d.docId || '');
+    const ed = C.activeEd;
+    if (type === 'doc-deleted') {
+      if (ed && !ed.destroyed && ed.col && ed.col.id === docId) {
+        say('این سند حذف شد');
+        try { if (ed.ui && ed.ui.closeEditor) ed.ui.closeEditor(); } catch (e) {}
+      }
+      return;
+    }
+    if (!ed || ed.destroyed || !ed.col || !docId || ed.col.id !== docId) return;
+    const col = ed.col;
+    if (type === 'doc-snapshot') {
+      col.joining = false;
+      if (col.joinTimer) { clearTimeout(col.joinTimer); col.joinTimer = null; }
+      reconcileLines(ed, d);
+      colRenderPresence(ed);
+      collabRenderRemoteCursors(ed);
+      return;
+    }
+    if (type === 'doc-op') { colOnRemoteOp(ed, d); return; }
+    if (type === 'doc-ack') { colHandleAck(ed, d); return; }
+    if (type === 'doc-presence') {
+      col.users = Array.isArray(d.users) ? d.users : [];
+      colRenderPresence(ed);
+      collabRenderRemoteCursors(ed);
+      return;
+    }
+    if (type === 'doc-reload') { colOnReload(ed, d); return; }
+    if (type === 'doc-members') {
+      col.collaborators = Array.isArray(d.collaborators) ? d.collaborators.slice() : [];
+      col.owner = d.owner || col.owner;
+      col.isOwner = ed.isOwner = !!col.owner && col.owner === colMyName();
+      if (ed.server) ed.server.collaborators = col.collaborators.slice();
+      colUpdateShareBtn(ed);
+      colRenderPresence(ed);
+      if (col.shareSheet && col.shareSheet.refresh) col.shareSheet.refresh();
+      return;
+    }
+    if (type === 'doc-role') {
+      if (Array.isArray(d.collaborators)) col.collaborators = d.collaborators.slice();
+      if (ed.server) ed.server.collaborators = col.collaborators.slice();
+      colApplyReadonly(ed, !!d.canEdit);
+      colUpdateShareBtn(ed);
+      colRenderPresence(ed);
+      if (col.shareSheet && col.shareSheet.refresh) col.shareSheet.refresh();
+      return;
+    }
+    if (type === 'doc-revoked') {
+      col.joined = false;
+      col.joining = false;
+      col.users = [];
+      if (col.pending) col.pending.clear();
+      colApplyReadonly(ed, false);
+      colResolveFlush(ed);
+      if (col.shareSheet && col.shareSheet.close) { try { col.shareSheet.close(); } catch (e) {} }
+      say('دسترسی ویرایش این سند برداشته شد');
+      colRenderPresence(ed);
+      collabRenderRemoteCursors(ed);
+      return;
+    }
+    if (type === 'doc-error') {
+      col.joining = false;
+      col.joined = false;
+      if (d.error) {
+        try { if (ed.ui && ed.ui.setStatus) ed.ui.setStatus(d.error, 'error'); } catch (e) {}
+        say(d.error);
+      }
+      colRenderPresence(ed);
+      colResolveFlush(ed);
+      return;
+    }
+  }
+  function debugState() {
+    const ed = C.activeEd;
+    if (!ed || !ed.col) return { active: false };
+    const col = ed.col;
+    return {
+      active: true, id: col.id, joined: !!col.joined, canEdit: !!col.canEdit,
+      isOwner: !!col.isOwner, pending: col.pending ? col.pending.size : 0,
+      lines: col.lines ? col.lines.length : 0, rev: ed.server && ed.server.rev,
+      users: (col.users || []).map((u) => ({ username: u.username, canEdit: !!u.canEdit, cursor: u.cursor || null })),
+      collaborators: (col.collaborators || []).slice(),
+      savedRev: ed.savedRev, revLocal: ed.rev,
+      text: (ed.ui && ed.ui.ta && ed.ui.ta.value) || '',
+    };
+  }
+
+  C.attachCollab = collabAttach;
+  C.reconcileLines = reconcileLines;
+  C.applyRemoteOps = applyRemoteOps;
+  C.onSocketMessage = onSocketMessage;
+  C.onSocketOpen = onSocketOpen;
+  C.onSocketClose = onSocketClose;
+  C.openCollabSheet = openCollabSheet;
+  C.debugState = debugState;
+  C.leave = collabLeave;
+  window.VXDocCollab = C;
 
   window.VXDocs = D;
 })();
