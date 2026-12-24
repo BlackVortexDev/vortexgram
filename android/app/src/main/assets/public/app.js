@@ -1496,6 +1496,7 @@ const NAV = [
   { id: 'communities', label: 'کامیونیتی‌ها', icon: 'users' },
   { id: 'channels', label: 'کانال‌ها', icon: 'megaphone' },
   { id: 'discover', label: 'کشف', icon: 'compass' },
+  { id: 'feed', label: 'فید', icon: 'globe' },
   { id: 'ai', label: 'دستیار هوشمند', icon: 'sparkles' },
   { id: 'cloud', label: 'حافظه ابری', icon: 'cloud' },
   { id: 'docs', label: 'نوشته‌ها', icon: 'file-text' },
@@ -1540,10 +1541,10 @@ function renderConvEmpty() {
   applyIcons(host);
 }
 
-/* The drawer is a stack of cards like every other list in the app, so the 17
+/* The drawer is a stack of cards like every other list in the app, so the 18
    destinations are grouped under section labels instead of one flat run. */
 const NAV_GROUPS = [
-  { title: 'ناوبری', ids: ['chats', 'contacts', 'communities', 'channels', 'discover'] },
+  { title: 'ناوبری', ids: ['chats', 'contacts', 'communities', 'channels', 'discover', 'feed'] },
   { title: 'ابزارها', ids: ['ai', 'cloud', 'docs', 'tasks', 'calendar', 'bookmarks', 'saved'] },
   { title: 'مدیریت', ids: ['users', 'signups', 'stats', 'audit', 'reports'] },
   { title: 'حساب', ids: ['settings'] },
@@ -1621,6 +1622,7 @@ function updateBottomNav() {
   if (typeof vxmSyncChrome === 'function') { try { vxmSyncChrome(); } catch (e) {} }
 }
 function switchNav(id) {
+  if (id !== 'feed' && window.VXFeed && window.VXFeed.destroy) { try { window.VXFeed.destroy(); } catch (e) {} }
   state.nav = id;
   /* A profile panel can be stacked above the shell; close it before routing so
      "settings" never renders behind (or instead of) the profile. */
@@ -10968,6 +10970,7 @@ function appendAIMsg(role, text) { const box = $('ai-conv'); const el = document
 /* VIEW ROUTER */
 function renderView(id, opts) {
   opts = opts || {};
+  if (id !== 'feed' && window.VXFeed && window.VXFeed.destroy) { try { window.VXFeed.destroy(); } catch (e) {} }
   if (id === 'profile') { openOwnProfile(); return; }
   updateBottomNav();
   setMode('view'); viewHost.classList.remove('hidden'); viewHost.innerHTML = ''; viewHost.dataset.view = id;
@@ -11132,6 +11135,7 @@ function renderView(id, opts) {
   }
   else if (id === 'discover') { renderDiscover(wrap); }
   else if (id === 'cloud') { vxEmptyPane(wrap, { title: 'ابر ذخیره‌سازی فعال نیست', sub: 'در این نسخه فایل‌ها روی همین سرور نگه‌داری می‌شوند.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
+  else if (id === 'feed') { if (window.VXFeed && window.VXFeed.render) window.VXFeed.render(wrap); else vxEmptyPane(wrap, { title: 'فید آماده نیست', sub: 'کمی بعد دوباره سر بزن.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
   else if (id === 'docs') { if (window.VXDocs && window.VXDocs.renderList) window.VXDocs.renderList(wrap); else vxEmptyPane(wrap, { title: 'نوشته‌ها آماده نیست', sub: 'صفحه را دوباره بارگذاری کنید.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
   else if (id === 'tasks') { renderTasks(wrap); }
   else if (id === 'calendar') { renderCalendar(wrap); }

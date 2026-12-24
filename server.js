@@ -266,7 +266,7 @@ if (!APP_BUILD) {
 const BUILD_AT = String(process.env.BUILD_TIMESTAMP || new Date().toISOString());
 let SW_VERSION = 'unknown';
 try { const sws = fs.readFileSync(require('path').join(__dirname, 'public', 'sw.js'), 'utf8'); const mm = sws.match(/vortex-v(\d+)/); if (mm) SW_VERSION = 'v' + mm[1]; } catch (e) {}
-const DEFAULT_DB = { users: [], renameRequests: [], messages: {}, groups: [], pinned: {}, scheduled: [], reports: [], messageDeletions: [], adminAudit: [], rateLimits: { authAttempts: {} }, call_logs: [], docs: {} };
+const DEFAULT_DB = { users: [], renameRequests: [], messages: {}, groups: [], pinned: {}, scheduled: [], reports: [], messageDeletions: [], adminAudit: [], rateLimits: { authAttempts: {} }, call_logs: [], docs: {}, feedPosts: [], feedLikes: [], feedBookmarks: [], feedReposts: [], feedFollows: [], feedBlocks: [], feedMutes: [] };
 let db = { ...DEFAULT_DB };
 function purgeExpiredMessageDeletions(now = Date.now()) {
   if (!Array.isArray(db.messageDeletions)) db.messageDeletions = [];
@@ -302,6 +302,9 @@ if (!Array.isArray(db.aiDigestSchedules)) db.aiDigestSchedules = [];
   if (!db.savedMessages || typeof db.savedMessages !== 'object') db.savedMessages = {};
   if (!Array.isArray(db.botApiKeys)) db.botApiKeys = [];
   if (!db.docs || typeof db.docs !== 'object' || Array.isArray(db.docs)) db.docs = {};
+  for (const k of ['feedPosts', 'feedLikes', 'feedBookmarks', 'feedReposts', 'feedFollows', 'feedBlocks', 'feedMutes']) {
+    if (!Array.isArray(db[k])) db[k] = [];
+  }
   for (const u of (db.users || [])) { if (u.danger !== true && u.danger !== false) u.danger = !!u.danger; }
   for (const g of db.groups) {
     if (!g.type) g.type = 'group';
@@ -2726,6 +2729,12 @@ app.post('/api/admin/reports/:id/delete-message', auth, (req, res) => {
   if (!req.user.isAdmin) return res.status(403).json({ error: 'فقط ادمین' });
   const row = (db.reports || []).find((r) => r.id === req.params.id);
   if (!row) return res.status(404).json({ error: 'گزارش پیدا نشد' });
+  if (row.type === 'feed' && row.postId) {
+    const removed = feedRemoveTree(String(row.postId));
+    db.reports = (db.reports || []).filter((r) => r !== row);
+    saveDB();
+    return res.json({ ok: true, removed });
+  }
   const fn = String(row.filename || '').slice(0, 120);
   for (const rid of Object.keys(db.messages || {})) {
     if (!Array.isArray(db.messages[rid])) continue;
@@ -3287,6 +3296,11 @@ function canReadDoc(doc, username) {
   if (doc.owner === username) return true;
   const u = db.users.find((x) => x.username === username);
   if (u && u.isAdmin) return true;
+  for (const fp of (Array.isArray(db.feedPosts) ? db.feedPosts : [])) {
+    if (fp && fp.doc && fp.doc.id === doc.id && fp.author !== username) {
+      if (!feedBlocked(fp.author, username) && feedAuthorOk(fp.author)) return true;
+    }
+  }
   for (const rid of Object.keys(db.messages || {})) {
     if (!canAccess(rid, username)) continue;
     const arr = db.messages[rid] || [];
@@ -3340,6 +3354,334 @@ app.delete('/api/docs/:id', auth, (req, res) => {
   delete db.docs[doc.id];
   saveDB();
   res.json({ ok: true });
+});
+
+// ---------- Feed (short posts, stage 3) ----------
+// Posts and social edges live in KV-backed collections (feedPosts / feedLikes /
+// feedBookmarks / feedReposts / feedFollows / feedBlocks / feedMutes), so both
+// the JSON store and Postgres snapshots persist them with no schema change.
+const FEED_TEXT_MAX = 500;
+const FEED_PAGE_MAX = 30;
+function feedArr(key) { if (!Array.isArray(db[key])) db[key] = []; return db[key]; }
+function feedUser(username) { return db.users.find((u) => u.username === username) || null; }
+function feedUserCard(username, viewer) {
+  const u = feedUser(username);
+  if (!u) return { username, displayName: username, avatar: null, verified: false, exists: false };
+  const canAvatar = !viewer || viewer === u.username || canSeeField(viewer, u, 'profilePhoto');
+  return {
+    username: u.username,
+    displayName: u.displayName || u.username,
+    avatar: (canAvatar && u.avatar) ? u.avatar : null,
+    verified: !!(u.isAdmin || u.verified === true),
+    exists: true,
+  };
+}
+function feedBlocked(a, b) {
+  if (!a || !b || a === b) return false;
+  return feedArr('feedBlocks').some((x) => (x.user === a && x.target === b) || (x.user === b && x.target === a));
+}
+function feedMutedBy(a, b) { return feedArr('feedMutes').some((x) => x.user === a && x.target === b); }
+function feedFollowing(a, b) { return feedArr('feedFollows').some((x) => x.user === a && x.target === b); }
+function feedPostById(id) { return feedArr('feedPosts').find((p) => p && p.id === id) || null; }
+function feedFollowCount(username, field) {
+  return feedArr('feedFollows').filter((x) => x[field] === username).length;
+}
+function feedAllStats() {
+  const likes = {}, replies = {}, reposts = {}, bookmarks = {};
+  for (const l of feedArr('feedLikes')) if (l && l.target) likes[l.target] = (likes[l.target] || 0) + 1;
+  for (const p of feedArr('feedPosts')) if (p && p.replyTo) replies[p.replyTo] = (replies[p.replyTo] || 0) + 1;
+  for (const r of feedArr('feedReposts')) if (r && r.target) reposts[r.target] = (reposts[r.target] || 0) + 1;
+  for (const b of feedArr('feedBookmarks')) if (b && b.target) bookmarks[b.target] = (bookmarks[b.target] || 0) + 1;
+  return { likes, replies, reposts, bookmarks };
+}
+function feedCtx(viewer) {
+  const arr = (k, f) => new Set(feedArr(k).filter((x) => x && x.user === viewer).map(f));
+  const blockedByMe = new Set(feedArr('feedBlocks').filter((x) => x && x.user === viewer).map((x) => x.target));
+  const blockedMe = feedArr('feedBlocks').filter((x) => x && x.target === viewer).map((x) => x.user);
+  return {
+    viewer,
+    liked: arr('feedLikes', (x) => x.target),
+    bookmarked: arr('feedBookmarks', (x) => x.target),
+    reposted: arr('feedReposts', (x) => x.target),
+    following: new Set(feedArr('feedFollows').filter((x) => x && x.user === viewer).map((x) => x.target)),
+    muted: new Set(feedArr('feedMutes').filter((x) => x && x.user === viewer).map((x) => x.target)),
+    blockedByMe,
+    blocked: new Set([...blockedByMe, ...blockedMe]),
+  };
+}
+function feedPostView(p, ctx, stats) {
+  const author = feedUserCard(p.author, ctx.viewer);
+  author.following = ctx.following.has(p.author);
+  author.muted = ctx.muted.has(p.author);
+  author.blocked = ctx.blockedByMe.has(p.author);
+  return {
+    id: p.id, author, text: p.text || '', image: p.image || null, doc: p.doc || null,
+    replyTo: p.replyTo || null, rootId: p.rootId || null, createdAt: p.createdAt || 0,
+    likes: stats.likes[p.id] || 0, replies: stats.replies[p.id] || 0,
+    reposts: stats.reposts[p.id] || 0, bookmarks: stats.bookmarks[p.id] || 0,
+    liked: ctx.liked.has(p.id), reposted: ctx.reposted.has(p.id), bookmarked: ctx.bookmarked.has(p.id),
+    canDelete: ctx.viewer === p.author || !!(feedUser(ctx.viewer) || {}).isAdmin,
+  };
+}
+function feedAuthorOk(username) {
+  const u = feedUser(username);
+  return !!(u && !u.banned);
+}
+function feedVisibleTo(p, ctx, opts) {
+  if (!p || !feedAuthorOk(p.author)) return false;
+  if (p.author !== ctx.viewer && ctx.blocked.has(p.author)) return false;
+  if (opts && opts.hideMuted && p.author !== ctx.viewer && ctx.muted.has(p.author)) return false;
+  return true;
+}
+function feedAllowedImage(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 2048) return null;
+  if (/^\/uploads\/[A-Za-z0-9._-]+$/.test(s)) return s;
+  const base = String(process.env.R2_PUBLIC_BASE || '').trim().replace(/\/+$/, '');
+  if (base && s.startsWith(base + '/') && !/[\s"'<>]/.test(s)) return s;
+  return null;
+}
+function feedCursor(p) { return String(p.createdAt || 0) + '.' + p.id; }
+function feedParseCursor(raw) {
+  if (!raw) return null;
+  const s = String(raw);
+  const i = s.indexOf('.');
+  if (i <= 0) return { bad: true };
+  const at = Number(s.slice(0, i));
+  const id = s.slice(i + 1);
+  if (!Number.isFinite(at) || !id) return { bad: true };
+  return { at, id };
+}
+function feedRemoveTree(id) {
+  const all = feedArr('feedPosts');
+  const doomed = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const p of all) {
+      if (!p || doomed.has(p.id)) continue;
+      if (p.replyTo && doomed.has(p.replyTo)) { doomed.add(p.id); grew = true; }
+    }
+  }
+  const target = all.find((p) => p && p.id === id);
+  if (target && !target.replyTo) {
+    for (const p of all) if (p && p.rootId === id) doomed.add(p.id);
+  }
+  db.feedPosts = all.filter((p) => p && !doomed.has(p.id));
+  db.feedLikes = feedArr('feedLikes').filter((x) => x && !doomed.has(x.target));
+  db.feedBookmarks = feedArr('feedBookmarks').filter((x) => x && !doomed.has(x.target));
+  db.feedReposts = feedArr('feedReposts').filter((x) => x && !doomed.has(x.target));
+  return doomed.size;
+}
+function feedWriteLimited(req, action, max, windowMs) {
+  return authRateDbOk('feed-' + action + ':' + req.user.username, max, windowMs);
+}
+function feedPairToggle(key, user, target) {
+  const arr = feedArr(key);
+  const idx = arr.findIndex((x) => x && x.user === user && x.target === target);
+  if (idx >= 0) { arr.splice(idx, 1); return false; }
+  arr.push({ user, target, at: Date.now() });
+  return true;
+}
+function feedProfileView(username, ctx) {
+  const u = feedUser(username);
+  if (!u || u.banned) return null;
+  const blocked = feedBlocked(ctx.viewer, username);
+  const user = feedUserCard(username, ctx.viewer);
+  user.bio = (canSeeField(ctx.viewer, u, 'bio') && u.bio) ? u.bio : '';
+  user.isVerified = user.verified;
+  const authored = feedArr('feedPosts').filter((p) => p && p.author === username && feedAuthorOk(p.author));
+  return {
+    user,
+    isSelf: ctx.viewer === username,
+    isBlocked: blocked,
+    isMuted: feedMutedBy(ctx.viewer, username),
+    isFollowing: feedFollowing(ctx.viewer, username),
+    counts: { posts: authored.length, followers: feedFollowCount(username, 'target'), following: feedFollowCount(username, 'user') },
+  };
+}
+
+app.get('/api/feed', auth, (req, res) => {
+  const viewer = req.user.username;
+  const ctx = feedCtx(viewer);
+  const tab = req.query.tab === 'following' ? 'following' : 'foryou';
+  const limit = Math.max(1, Math.min(FEED_PAGE_MAX, parseInt(req.query.limit, 10) || 20));
+  const cur = feedParseCursor(req.query.cursor);
+  if (cur && cur.bad) return res.status(400).json({ error: 'نشانگر صفحه نامعتبر است' });
+  const stats = feedAllStats();
+  let list = feedArr('feedPosts').filter((p) => {
+    if (!p || p.replyTo) return false;
+    if (!feedVisibleTo(p, ctx, { hideMuted: true })) return false;
+    if (tab === 'following' && p.author !== viewer && !ctx.following.has(p.author)) return false;
+    return true;
+  });
+  list.sort((a, b) => (b.createdAt - a.createdAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  if (cur) list = list.filter((p) => (p.createdAt < cur.at) || (p.createdAt === cur.at && p.id < cur.id));
+  const page = list.slice(0, limit);
+  const hasMore = list.length > limit;
+  const last = page[page.length - 1];
+  res.json({
+    tab,
+    posts: page.map((p) => feedPostView(p, ctx, stats)),
+    nextCursor: hasMore && last ? feedCursor(last) : null,
+    hasMore,
+  });
+});
+
+app.get('/api/feed/posts/:id', auth, (req, res) => {
+  const viewer = req.user.username;
+  const ctx = feedCtx(viewer);
+  const found = feedPostById(String(req.params.id || ''));
+  if (!found || !feedAuthorOk(found.author)) return res.status(404).json({ error: 'پست پیدا نشد' });
+  const rootId = found.rootId || found.id;
+  const root = feedPostById(rootId);
+  if (!root || !feedVisibleTo(root, ctx, {})) return res.status(404).json({ error: 'پست پیدا نشد' });
+  const stats = feedAllStats();
+  const replies = feedArr('feedPosts')
+    .filter((p) => p && p.id !== root.id && (p.rootId === root.id || p.replyTo === root.id) && feedVisibleTo(p, ctx, { hideMuted: true }))
+    .sort((a, b) => (a.createdAt - b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((p) => feedPostView(p, ctx, stats));
+  res.json({
+    root: feedPostView(root, ctx, stats),
+    replies,
+    focus: found.id !== root.id ? found.id : null,
+    parent: (found.replyTo && found.replyTo !== root.id) ? (feedPostById(found.replyTo) ? feedPostView(feedPostById(found.replyTo), ctx, stats) : null) : null,
+  });
+});
+
+app.post('/api/feed/posts', auth, (req, res) => {
+  if (!feedWriteLimited(req, 'post', 12, 60 * 1000)) return res.status(429).json({ error: 'پست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const viewer = req.user.username;
+  const body = req.body || {};
+  const text = String(body.text == null ? '' : body.text).replace(/\r\n/g, '\n').trim();
+  if (text.length > FEED_TEXT_MAX) return res.status(400).json({ error: 'متن پست حداکثر ۵۰۰ کاراکتر است' });
+  const rawImage = body.image ? String(body.image) : '';
+  const image = rawImage ? feedAllowedImage(rawImage) : null;
+  if (rawImage && !image) return res.status(400).json({ error: 'نشانی تصویر مجاز نیست' });
+  let docSnap = null;
+  if (body.docId) {
+    const doc = db.docs && db.docs[String(body.docId)];
+    if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+    if (!canReadDoc(doc, viewer)) return res.status(403).json({ error: 'دسترسی به این سند ندارید' });
+    docSnap = { id: doc.id, owner: doc.owner, title: doc.title || 'بدون عنوان', summary: doc.summary || '', updatedAt: doc.updatedAt || 0 };
+  }
+  if (!text && !image && !docSnap) return res.status(400).json({ error: 'متن پست خالی است' });
+  let replyTo = null, rootId = null;
+  if (body.replyTo) {
+    const parent = feedPostById(String(body.replyTo));
+    if (!parent || !feedAuthorOk(parent.author)) return res.status(404).json({ error: 'پست مورد پاسخ پیدا نشد' });
+    if (feedBlocked(viewer, parent.author)) return res.status(403).json({ error: 'امکان پاسخ به این کاربر نیست' });
+    replyTo = parent.id;
+    rootId = parent.rootId || parent.id;
+  }
+  const u = feedUser(viewer);
+  const post = {
+    id: crypto.randomUUID(), author: viewer, text, image, doc: docSnap,
+    replyTo, rootId, createdAt: Date.now(),
+    authorName: (u && u.displayName) || viewer, authorAvatar: (u && u.avatar) || null,
+  };
+  feedArr('feedPosts').push(post);
+  saveDB();
+  const ctx = feedCtx(viewer);
+  res.json({ ok: true, post: feedPostView(post, ctx, feedAllStats()) });
+});
+
+app.delete('/api/feed/posts/:id', auth, (req, res) => {
+  const p = feedPostById(String(req.params.id || ''));
+  if (!p) return res.status(404).json({ error: 'پست پیدا نشد' });
+  if (p.author !== req.user.username && !req.user.isAdmin) return res.status(403).json({ error: 'فقط نویسنده می‌تواند پست را حذف کند' });
+  const removed = feedRemoveTree(p.id);
+  saveDB();
+  res.json({ ok: true, removed });
+});
+
+function feedToggleAction(req, res, key, extra) {
+  if (!feedWriteLimited(req, 'action', 120, 60 * 1000)) return res.status(429).json({ error: 'تعامل زیاد — کمی صبر کن' });
+  const p = feedPostById(String(req.params.id || ''));
+  if (!p || !feedAuthorOk(p.author)) return res.status(404).json({ error: 'پست پیدا نشد' });
+  const viewer = req.user.username;
+  if (p.author !== viewer && feedBlocked(viewer, p.author)) return res.status(403).json({ error: 'امکان تعامل با این کاربر نیست' });
+  const active = feedPairToggle(key, viewer, p.id);
+  saveDB();
+  const stats = feedAllStats();
+  const field = extra.field;
+  res.json(Object.assign({ ok: true, active, count: stats[extra.statKey][p.id] || 0 }, { [field]: active }));
+}
+app.post('/api/feed/posts/:id/like', auth, (req, res) => feedToggleAction(req, res, 'feedLikes', { field: 'liked', statKey: 'likes' }));
+app.post('/api/feed/posts/:id/bookmark', auth, (req, res) => feedToggleAction(req, res, 'feedBookmarks', { field: 'bookmarked', statKey: 'bookmarks' }));
+app.post('/api/feed/posts/:id/repost', auth, (req, res) => feedToggleAction(req, res, 'feedReposts', { field: 'reposted', statKey: 'reposts' }));
+
+app.post('/api/feed/posts/:id/report', auth, (req, res) => {
+  if (!feedWriteLimited(req, 'report', 10, 60 * 1000)) return res.status(429).json({ error: 'گزارش زیاد — کمی صبر کن' });
+  const p = feedPostById(String(req.params.id || ''));
+  if (!p || !feedAuthorOk(p.author)) return res.status(404).json({ error: 'پست پیدا نشد' });
+  if (p.author === req.user.username) return res.status(400).json({ error: 'نمی‌توانید پست خودتان را گزارش کنید' });
+  const reason = String((req.body || {}).reason || '').trim().slice(0, 240) || 'گزارش محتوای نامناسب';
+  db.reports = db.reports || [];
+  db.reports.push({
+    id: crypto.randomUUID(), type: 'feed', target: p.id, postId: p.id, author: p.author,
+    roomId: null, msgId: null, from: req.user.username, reason, time: Date.now(),
+  });
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/feed/users/:username/follow', auth, (req, res) => {
+  if (!feedWriteLimited(req, 'action', 120, 60 * 1000)) return res.status(429).json({ error: 'تعامل زیاد — کمی صبر کن' });
+  const viewer = req.user.username;
+  const target = String(req.params.username || '').replace('@', '');
+  if (target === viewer) return res.status(400).json({ error: 'نمی‌توانید خودتان را دنبال کنید' });
+  const u = feedUser(target);
+  if (!u || u.banned) return res.status(404).json({ error: 'کاربر یافت نشد' });
+  if (feedBlocked(viewer, target)) return res.status(403).json({ error: 'امکان دنبال کردن این کاربر نیست' });
+  const following = feedPairToggle('feedFollows', viewer, target);
+  saveDB();
+  res.json({ ok: true, following, followers: feedFollowCount(target, 'target') });
+});
+
+app.post('/api/feed/users/:username/block', auth, (req, res) => {
+  if (!feedWriteLimited(req, 'action', 120, 60 * 1000)) return res.status(429).json({ error: 'تعامل زیاد — کمی صبر کن' });
+  const viewer = req.user.username;
+  const target = String(req.params.username || '').replace('@', '');
+  if (target === viewer) return res.status(400).json({ error: 'نمی‌توانید خودتان را مسدود کنید' });
+  const u = feedUser(target);
+  if (!u || u.banned) return res.status(404).json({ error: 'کاربر یافت نشد' });
+  const blocked = feedPairToggle('feedBlocks', viewer, target);
+  if (blocked) {
+    db.feedFollows = feedArr('feedFollows').filter((x) => !(x && ((x.user === viewer && x.target === target) || (x.user === target && x.target === viewer))));
+  }
+  saveDB();
+  res.json({ ok: true, blocked });
+});
+
+app.post('/api/feed/users/:username/mute', auth, (req, res) => {
+  if (!feedWriteLimited(req, 'action', 120, 60 * 1000)) return res.status(429).json({ error: 'تعامل زیاد — کمی صبر کن' });
+  const viewer = req.user.username;
+  const target = String(req.params.username || '').replace('@', '');
+  if (target === viewer) return res.status(400).json({ error: 'نمی‌توانید خودتان را بی‌صدا کنید' });
+  const u = feedUser(target);
+  if (!u || u.banned) return res.status(404).json({ error: 'کاربر یافت نشد' });
+  const muted = feedPairToggle('feedMutes', viewer, target);
+  saveDB();
+  res.json({ ok: true, muted });
+});
+
+app.get('/api/feed/users/:username', auth, (req, res) => {
+  const viewer = req.user.username;
+  const ctx = feedCtx(viewer);
+  const target = String(req.params.username || '').replace('@', '');
+  const profile = feedProfileView(target, ctx);
+  if (!profile) return res.status(404).json({ error: 'کاربر یافت نشد' });
+  const stats = feedAllStats();
+  let posts = [];
+  if (!profile.isBlocked) {
+    posts = feedArr('feedPosts')
+      .filter((p) => p && p.author === target && feedAuthorOk(p.author))
+      .sort((a, b) => (b.createdAt - a.createdAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .map((p) => feedPostView(p, ctx, stats));
+  }
+  res.json(Object.assign({}, profile, { posts }));
 });
 
 // ---------- Saved messages / reminders (2.5) ----------
