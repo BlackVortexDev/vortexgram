@@ -266,7 +266,7 @@ if (!APP_BUILD) {
 const BUILD_AT = String(process.env.BUILD_TIMESTAMP || new Date().toISOString());
 let SW_VERSION = 'unknown';
 try { const sws = fs.readFileSync(require('path').join(__dirname, 'public', 'sw.js'), 'utf8'); const mm = sws.match(/vortex-v(\d+)/); if (mm) SW_VERSION = 'v' + mm[1]; } catch (e) {}
-const DEFAULT_DB = { users: [], renameRequests: [], messages: {}, groups: [], pinned: {}, scheduled: [], reports: [], messageDeletions: [], adminAudit: [], rateLimits: { authAttempts: {} }, call_logs: [] };
+const DEFAULT_DB = { users: [], renameRequests: [], messages: {}, groups: [], pinned: {}, scheduled: [], reports: [], messageDeletions: [], adminAudit: [], rateLimits: { authAttempts: {} }, call_logs: [], docs: {} };
 let db = { ...DEFAULT_DB };
 function purgeExpiredMessageDeletions(now = Date.now()) {
   if (!Array.isArray(db.messageDeletions)) db.messageDeletions = [];
@@ -301,6 +301,7 @@ function normalizeGroups() {
 if (!Array.isArray(db.aiDigestSchedules)) db.aiDigestSchedules = [];
   if (!db.savedMessages || typeof db.savedMessages !== 'object') db.savedMessages = {};
   if (!Array.isArray(db.botApiKeys)) db.botApiKeys = [];
+  if (!db.docs || typeof db.docs !== 'object' || Array.isArray(db.docs)) db.docs = {};
   for (const u of (db.users || [])) { if (u.danger !== true && u.danger !== false) u.danger = !!u.danger; }
   for (const g of db.groups) {
     if (!g.type) g.type = 'group';
@@ -3260,6 +3261,87 @@ app.post('/api/chat/summary', auth, async (req, res) => {
   }
 });
 
+// ---------- Docs (Markdown editor, stage 1) ----------
+const DOC_MD_MAX = 100000;
+const DOC_TITLE_MAX = 120;
+function docSummaryText(md) {
+  const plain = String(md || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/^\s*\[[ xX]\]\s*/gm, '')
+    .replace(/[*_~|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain.slice(0, 200);
+}
+function docPublic(d, withBody) {
+  const out = { id: d.id, owner: d.owner, title: d.title || 'بدون عنوان', summary: d.summary || '', createdAt: d.createdAt || 0, updatedAt: d.updatedAt || 0 };
+  if (withBody) out.markdown = d.markdown || '';
+  return out;
+}
+function canReadDoc(doc, username) {
+  if (!doc) return false;
+  if (doc.owner === username) return true;
+  const u = db.users.find((x) => x.username === username);
+  if (u && u.isAdmin) return true;
+  for (const rid of Object.keys(db.messages || {})) {
+    if (!canAccess(rid, username)) continue;
+    const arr = db.messages[rid] || [];
+    for (const m of arr) if (m && m.kind === 'doc' && m.doc && m.doc.id === doc.id) return true;
+  }
+  return false;
+}
+app.get('/api/docs', auth, (req, res) => {
+  const me = req.user.username;
+  const list = Object.values(db.docs || {}).filter((d) => d && d.owner === me)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((d) => docPublic(d, false));
+  res.json({ docs: list });
+});
+app.post('/api/docs', auth, (req, res) => {
+  if (!authRateDbOk('doc-write:' + req.user.username, 60, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const title = String((req.body || {}).title || '').trim().slice(0, DOC_TITLE_MAX) || 'بدون عنوان';
+  const markdown = String((req.body || {}).markdown || '');
+  if (markdown.length > DOC_MD_MAX) return res.status(413).json({ error: 'متن سند بیش از حد طولانی است' });
+  const now = Date.now();
+  const doc = { id: crypto.randomUUID(), owner: req.user.username, title, markdown, summary: docSummaryText(markdown), createdAt: now, updatedAt: now };
+  if (!db.docs || typeof db.docs !== 'object') db.docs = {};
+  db.docs[doc.id] = doc;
+  saveDB();
+  res.json({ ok: true, doc: docPublic(doc, true) });
+});
+app.get('/api/docs/:id', auth, (req, res) => {
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (!canReadDoc(doc, req.user.username)) return res.status(403).json({ error: 'دسترسی به این سند ندارید' });
+  res.json({ doc: docPublic(doc, true) });
+});
+app.put('/api/docs/:id', auth, (req, res) => {
+  if (!authRateDbOk('doc-write:' + req.user.username, 60, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (doc.owner !== req.user.username) return res.status(403).json({ error: 'فقط نویسنده می‌تواند سند را ویرایش کند' });
+  const title = String((req.body || {}).title || '').trim().slice(0, DOC_TITLE_MAX) || 'بدون عنوان';
+  const markdown = String((req.body || {}).markdown || '');
+  if (markdown.length > DOC_MD_MAX) return res.status(413).json({ error: 'متن سند بیش از حد طولانی است' });
+  doc.title = title; doc.markdown = markdown; doc.summary = docSummaryText(markdown); doc.updatedAt = Date.now();
+  saveDB();
+  res.json({ ok: true, doc: docPublic(doc, true) });
+});
+app.delete('/api/docs/:id', auth, (req, res) => {
+  if (!authRateDbOk('doc-write:' + req.user.username, 60, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (doc.owner !== req.user.username) return res.status(403).json({ error: 'فقط نویسنده می‌تواند سند را حذف کند' });
+  delete db.docs[doc.id];
+  saveDB();
+  res.json({ ok: true });
+});
+
 // ---------- Saved messages / reminders (2.5) ----------
 app.get('/api/saved', auth, (req, res) => {
   const saved = (req.user.saved || []).map((s, i) => ({ id: s.id || i, text: s.text || '', tags: s.tags || [], created: s.created || Date.now() }));
@@ -6070,15 +6152,21 @@ wss.on('connection', (ws, req) => {
         }
       }
       if (!canPost(roomId, username)) return wsSend(ws, { type: 'error', text: 'در کانال فقط مدیران می‌توانند پیام بفرستند' });
-      const kind = ['text', 'sticker', 'image', 'gif', 'video', 'audio', 'voice', 'file', 'poll', 'checklist', 'album', 'location', 'contact'].includes(data.kind) ? data.kind : 'text';
+      const kind = ['text', 'sticker', 'image', 'gif', 'video', 'audio', 'voice', 'file', 'poll', 'checklist', 'album', 'location', 'contact', 'doc'].includes(data.kind) ? data.kind : 'text';
       const _uf = (db.userFlags && db.userFlags[username]) || {};
-      if (_uf.restricted && ['image', 'gif', 'video', 'audio', 'voice', 'file', 'location', 'album', 'contact'].includes(kind)) return;
+      if (_uf.restricted && ['image', 'gif', 'video', 'audio', 'voice', 'file', 'location', 'album', 'contact', 'doc'].includes(kind)) return;
       const maxLen = user.isAdmin ? MAX_MSG_LEN : Math.min(MAX_MSG_LEN, entitlements.getEntitlements(user).msgMax);
 
       // اعتبارسنجی بار پیام بر اساس نوع
       let content = '';
-      let album = undefined, poll = undefined, checklist = undefined, geo = undefined, contact = undefined;
-      if (kind === 'text') {
+      let album = undefined, poll = undefined, checklist = undefined, geo = undefined, contact = undefined, doc = undefined;
+      if (kind === 'doc') {
+        const docId = data.doc && typeof data.doc.id === 'string' ? data.doc.id.slice(0, 80) : '';
+        const stored = docId && db.docs && db.docs[docId];
+        if (!stored || stored.owner !== username) return;
+        doc = { id: stored.id, title: stored.title || 'بدون عنوان', summary: stored.summary || '', owner: stored.owner };
+        content = doc.title;
+      } else if (kind === 'text') {
         content = String(data.content ?? '').slice(0, maxLen);
         if (!content.trim()) return;
       } else if (kind === 'location') {
@@ -6154,7 +6242,7 @@ wss.on('connection', (ws, req) => {
         name: typeof data.name === 'string' ? data.name.slice(0, 80) : undefined, size: typeof data.size === 'number' && data.size > 0 ? data.size : undefined, duration: typeof data.duration === 'number' && data.duration > 0 ? Math.min(3600, data.duration) : undefined, time: now,
         wave: Array.isArray(data.wave) ? data.wave.map((v) => Number(v)).filter((v) => Number.isFinite(v)).map((v) => Math.max(0, Math.min(1, v))).slice(0, 100) : undefined,
         fromAvatar: user.avatar || undefined, fromPremium: !!user.isPremium,
-        replyTo, album, poll, checklist, geo, contact,
+        replyTo, album, poll, checklist, geo, contact, doc,
         reactions: {}, silent: !!data.silent,
         spoiler: !!data.spoiler,
         captionAbove: !!data.captionAbove,
@@ -6168,7 +6256,7 @@ wss.on('connection', (ws, req) => {
       broadcast({ type: 'message', message: msg });
       if (clientId) { rememberClientId(username + ':' + clientId, msg.id); wsSend(ws, { type: 'message-ack', clientId, id: msg.id }); }
       if (kind === 'text') maybeReminder(roomId, user, content);
-      const aiText = kind === 'text' ? content : kind === 'sticker' ? `[استیکر فرستاد: ${content}]` : kind === 'poll' ? `[نظرسنجی: ${poll.question}]` : kind === 'checklist' ? `[چک‌لیست: ${checklist.title}]` : '[فایل فرستاد]';
+      const aiText = kind === 'text' ? content : kind === 'doc' ? `[سند: ${doc.title}]` : kind === 'sticker' ? `[استیکر فرستاد: ${content}]` : kind === 'poll' ? `[نظرسنجی: ${poll.question}]` : kind === 'checklist' ? `[چک‌لیست: ${checklist.title}]` : '[فایل فرستاد]';
       maybeAiReply(roomId, user, aiText);
       return;
     }

@@ -1498,6 +1498,7 @@ const NAV = [
   { id: 'discover', label: 'کشف', icon: 'compass' },
   { id: 'ai', label: 'دستیار هوشمند', icon: 'sparkles' },
   { id: 'cloud', label: 'حافظه ابری', icon: 'cloud' },
+  { id: 'docs', label: 'نوشته‌ها', icon: 'file-text' },
   { id: 'tasks', label: 'وظایف', icon: 'check-square' },
   { id: 'calendar', label: 'تقویم', icon: 'calendar' },
   { id: 'users', label: 'کاربران', icon: 'users' },
@@ -1543,7 +1544,7 @@ function renderConvEmpty() {
    destinations are grouped under section labels instead of one flat run. */
 const NAV_GROUPS = [
   { title: 'ناوبری', ids: ['chats', 'contacts', 'communities', 'channels', 'discover'] },
-  { title: 'ابزارها', ids: ['ai', 'cloud', 'tasks', 'calendar', 'bookmarks', 'saved'] },
+  { title: 'ابزارها', ids: ['ai', 'cloud', 'docs', 'tasks', 'calendar', 'bookmarks', 'saved'] },
   { title: 'مدیریت', ids: ['users', 'signups', 'stats', 'audit', 'reports'] },
   { title: 'حساب', ids: ['settings'] },
 ];
@@ -2686,6 +2687,7 @@ function previewText(m) {
   if (m.kind === 'sticker') return 'استیکر';
   if (m.kind === 'poll') return '📊 نظرسنجی';
   if (m.kind === 'checklist') return '✅ چک‌لیست';
+  if (m.kind === 'doc') return '📄 ' + ((m.doc && m.doc.title) || m.content || 'سند');
   if (m.kind === 'location') return '📍 ' + ((m.geo && m.geo.label) || (m.content || 'موقعیت')).slice(0, 50);
   if (m.kind === 'contact') return '👤 ' + (((m.contact && (m.contact.name || m.contact.username)) || m.content || 'مخاطب'));
   const text = String(m.content || '');
@@ -3326,7 +3328,7 @@ function searchChatMessages(q) {
     const fromName = (m ? (m.fromName || m.from || '') : '').toLowerCase();
     const match = domText.includes(ql) || fromName.includes(ql);
     w.classList.toggle('search-hide', !match);
-    if (match && body && (!m || (m.kind !== 'image' && m.kind !== 'video' && m.kind !== 'voice' && m.kind !== 'file' && m.kind !== 'audio' && m.kind !== 'sticker' && m.kind !== 'poll' && m.kind !== 'checklist'))) {
+    if (match && body && (!m || (m.kind !== 'image' && m.kind !== 'video' && m.kind !== 'voice' && m.kind !== 'file' && m.kind !== 'audio' && m.kind !== 'sticker' && m.kind !== 'poll' && m.kind !== 'checklist' && m.kind !== 'doc'))) {
       const orig = body.textContent || '';
       const idx = orig.toLowerCase().indexOf(ql);
       if (idx >= 0) {
@@ -3498,6 +3500,7 @@ function pinnedMsgs(rid) {
 function pinPreview(m) {
   if (!m) return "";
   if (m.kind === "text" || m.kind === "system") return esc(String(m.content || "").slice(0, 90));
+  if (m.kind === "doc") return ic("file-text") + "<span>" + esc(String((m.doc && m.doc.title) || m.content || "سند")) + "</span>";
   const icn = m.kind === "image" || m.kind === "gif" ? "image" : m.kind === "video" ? "video" : m.kind === "audio" || m.kind === "voice" ? "music" : m.kind === "file" ? "file" : "pin";
   return ic(icn) + "<span>" + esc(String(m.name || m.content || roomTitle(m.roomId || state.room) || "پیام")) + "</span>";
 }
@@ -4476,6 +4479,7 @@ function bodyEl(m) {
   else if (m.kind === 'location') { b.appendChild(window.VXMapLocationCard ? window.VXMapLocationCard(m) : document.createTextNode(m.content || '📍')); }
   else if (m.kind === 'contact') { b.appendChild(contactEl(m)); }
   else if (m.kind === 'system') { b.innerHTML = '<div class="sys-msg">' + ic('pin') + '<span>' + esc(m.content || '') + '</span></div>'; }
+  else if (m.kind === 'doc') { b.appendChild(window.VXDocs && window.VXDocs.card ? window.VXDocs.card(m) : document.createTextNode('📄 ' + ((m.doc && m.doc.title) || m.content || 'سند'))); }
   else { b.innerHTML = formatText(m.content || ''); }
   if (m.edited || m.editedAt) { const t = document.createElement('span'); t.className = 'msg-edited'; t.textContent = ' (ویرایش شد)'; b.appendChild(t); }
   return b;
@@ -8269,7 +8273,7 @@ function openMsgCtx(m, anchor, pos) {
   mk('پاسخ', 'reply', function () { setReply(m); });
   mk('رونوشت', 'clipboard', function () { copyText(m.content || ''); });
   sep();
-  mk('فوروارد', 'forward', function () { openForward(m.id); });
+  mk('فوروارد', 'forward', function () { openForward(m.id); }, m.kind !== 'doc');
   /* ── فاز ۳: ذخیره (نشانک) — همیشه در دسترس و خصوصیِ کاربر ── */
   var bmKey = (m.roomId || state.room) + '|' + m.id;
   mk(BOOKMARK_IDLE.has(bmKey) ? 'حذف از ذخیره‌شده‌ها' : 'ذخیرهٔ پیام', 'bookmark', function () { aiBookmarkToggle(m); });
@@ -10788,6 +10792,7 @@ function renderView(id, opts) {
   }
   else if (id === 'discover') { renderDiscover(wrap); }
   else if (id === 'cloud') { vxEmptyPane(wrap, { title: 'ابر ذخیره‌سازی فعال نیست', sub: 'در این نسخه فایل‌ها روی همین سرور نگه‌داری می‌شوند.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
+  else if (id === 'docs') { if (window.VXDocs && window.VXDocs.renderList) window.VXDocs.renderList(wrap); else vxEmptyPane(wrap, { title: 'نوشته‌ها آماده نیست', sub: 'صفحه را دوباره بارگذاری کنید.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
   else if (id === 'tasks') { renderTasks(wrap); }
   else if (id === 'calendar') { renderCalendar(wrap); }
   else if (id === 'bookmarks') { renderBookmarksInto(wrap); }
@@ -13490,6 +13495,7 @@ const VX_FULL_OVERLAYS = [
   { sel: '.modal-ov', close: '_vxClose' },      /* ادیتور عکس و … */
   { sel: '.ve-pop', close: '_vxClose' },         /* ادیتور ویدیو و مبدل GIF */
   { sel: '.modal-overlay', close: '_vxClose' },  /* مودال‌های عمومی */
+  { sel: '.vx-docs-overlay', close: '_vxClose' }, /* ادیتور/خوانندهٔ نوشته‌ها */
 ];
 /* وضعیت فعلی صفحه برای ذخیره در history: کدام nav، کدام room و کدام صفحه */
 function navSnapshot() {
@@ -13497,7 +13503,7 @@ function navSnapshot() {
   return { vx: 1, nav: state.nav || 'chats', room: state.room || null, view: v || null };
 }
 /* بازگرداندن صفحه‌ای که کاربر قبل از این یکی باز کرده بود (چت قبلی، لیست چت یا /app) */
-const _NAV_IDS = ['ai', 'cloud', 'tasks', 'calendar', 'contacts', 'settings', 'admin', 'profile'];
+const _NAV_IDS = ['ai', 'cloud', 'docs', 'tasks', 'calendar', 'contacts', 'settings', 'admin', 'profile'];
 function restoreNav(s) {
   if (!s || s.vx !== 1) return false;
   /* لایه‌های رویی (اطلاعات چت، پروفایل، منوها) سطحبندی بستن خودشان را دارند */

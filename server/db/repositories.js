@@ -171,6 +171,7 @@ function buildAll(data) {
       m.poll !== undefined ? jstr(m.poll) : null,
       m.checklist !== undefined ? jstr(m.checklist) : null,
       Array.isArray(m.album) ? m.album : null,
+      m.doc !== undefined && m.doc !== null ? jstr(m.doc) : null,
       t, num(m.editedAt) || null, null,
     ]);
   }
@@ -361,7 +362,7 @@ async function insertAll(exec, b) {
   await _insertRows(exec, 'users', ['username', 'phone', 'display_name', 'avatar', 'salt', 'pass_hash', 'bio', 'is_admin', 'is_premium', 'banned', 'active_skin', 'owned_skins', 'profile_effect', 'profile_effect_color', 'profile_bg', 'blocked', 'created_at', 'last_seen', 'updated_at', 'devices', 'last_login', 'is_bot', 'settings', 'birthday', 'emoji_status', 'avatar_gallery', 'contact_details', 'self_destruct'], b.users);
   await _insertRows(exec, 'conversations', ['id', 'type', 'title', 'avatar', 'owner', 'invite_token', 'created_at', 'updated_at', 'category'], b.conversations);
   await _insertRows(exec, 'conversation_members', ['conversation_id', 'user_id', 'role', 'joined_at', 'last_read_message_id'], b.members);
-  await _insertRows(exec, 'messages', ['id', 'conversation_id', 'from', 'from_name', 'from_avatar', 'from_premium', 'kind', 'content', 'silent', 'fwd_from', 'edited', 'reply_to_id', 'reply_to_message_id', 'reply_to_name', 'reply_to_snippet', 'poll', 'checklist', 'album', 'time', 'updated_at', 'deleted_at'], b.messages);
+  await _insertRows(exec, 'messages', ['id', 'conversation_id', 'from', 'from_name', 'from_avatar', 'from_premium', 'kind', 'content', 'silent', 'fwd_from', 'edited', 'reply_to_id', 'reply_to_message_id', 'reply_to_name', 'reply_to_snippet', 'poll', 'checklist', 'album', 'doc', 'time', 'updated_at', 'deleted_at'], b.messages);
   await _insertRows(exec, 'attachments', ['id', 'message_id', 'type', 'url', 'filename', 'size', 'mime_type', 'duration', 'wave', 'sort', 'created_at'], b.attachments);
   await _insertRows(exec, 'message_reactions', ['message_id', 'user_id', 'reaction', 'created_at', 'updated_at'], b.reactions);
   await _insertRows(exec, 'read_state', ['conversation_id', 'user_id', 'ts'], b.readState);
@@ -440,7 +441,7 @@ async function loadAll(exec) {
   }
 
   // --- messages (+ attachments + reactions + replies) ----------------------
-  const msgRes = (await exec.query('SELECT id, conversation_id, "from", from_name, from_avatar, from_premium, kind, content, silent, fwd_from, edited, reply_to_id, reply_to_name, reply_to_snippet, poll, checklist, album, time, updated_at FROM messages ORDER BY time ASC, id ASC')).rows;
+  const msgRes = (await exec.query('SELECT id, conversation_id, "from", from_name, from_avatar, from_premium, kind, content, silent, fwd_from, edited, reply_to_id, reply_to_name, reply_to_snippet, poll, checklist, album, doc, time, updated_at FROM messages ORDER BY time ASC, id ASC')).rows;
   const attachRes = (await exec.query('SELECT message_id, type, url, filename, size, mime_type, duration, wave FROM attachments ORDER BY sort ASC, id ASC')).rows;
   const reactRes = (await exec.query('SELECT message_id, user_id, reaction FROM message_reactions ORDER BY message_id')).rows;
   // Structured provenance for machine-authored posts (migration 0004). Loaded in one
@@ -502,6 +503,7 @@ async function loadAll(exec) {
     }
     if (row.poll !== null && row.poll !== undefined) m.poll = row.poll;
     if (row.checklist !== null && row.checklist !== undefined) m.checklist = row.checklist;
+    if (row.doc !== null && row.doc !== undefined) m.doc = row.doc;
 
     const reacts = reactionsByMsg.get(row.id) || [];
     const map = {};
