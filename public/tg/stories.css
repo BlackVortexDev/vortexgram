@@ -653,7 +653,7 @@ body.vx-story-open { overscroll-behavior: none; }
   max-block-size: 64%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 10px;
+  padding: 10px 10px calc(16px + env(safe-area-inset-bottom, 0px));
   border-radius: var(--tg-r-20);
   background: var(--tg-lg-sheet-bg);
   -webkit-backdrop-filter: blur(26px) saturate(180%);

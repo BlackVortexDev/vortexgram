@@ -1002,41 +1002,56 @@
       panel.appendChild(rrow);
     }
 
-    var list = st.viewers || [];
-    if (!list.length) {
+    var list = Array.isArray(st.viewers) ? st.viewers : [];
+    var reacts = Array.isArray(st.reacts) ? st.reacts : [];
+    /* One row per person: a viewer who also reacted gets a single row with an
+       emoji badge instead of appearing again under a separate reactions list. */
+    var byUser = {};
+    var order = [];
+    var reactByUser = {};
+    reacts.forEach(function (row) {
+      var ru = row.user || {};
+      var rk = ru.username || ru.displayName || '';
+      if (rk && row.emoji) reactByUser[rk] = row.emoji;
+    });
+    list.forEach(function (row) {
+      var u = row.user || {};
+      var key = u.username || u.displayName || '';
+      if (!key) return;
+      if (!byUser[key]) { byUser[key] = { user: u, at: Number(row.at) || 0 }; order.push(key); }
+      else { byUser[key].at = Math.max(byUser[key].at, Number(row.at) || 0); }
+    });
+    reacts.forEach(function (row) {
+      var u = row.user || {};
+      var key = u.username || u.displayName || '';
+      if (!key || byUser[key]) return;
+      byUser[key] = { user: u, at: 0 };
+      order.push(key);
+    });
+    if (!order.length) {
       var empty = el('div', 'vx-story-viewers-empty');
       empty.innerHTML = icon('eye') + '<span>به‌محض دیدن استوری، بازدیدکنندگان اینجا نمایش داده می‌شوند.</span>';
       panel.appendChild(empty);
     } else {
       var ul = el('div', 'vx-story-viewers-list');
-      list.forEach(function (row) {
-        var item = el('div', 'vx-story-viewer-row');
+      panel.appendChild(ul);
+      order.forEach(function (key) {
+        var row = byUser[key];
         var u = row.user || {};
+        var emoji = reactByUser[key] || '';
+        var item = el('div', 'vx-story-viewer-row');
         item.appendChild(avatarNode(u, 'sm'));
         var meta = el('div', 'vx-story-viewer-meta');
         meta.appendChild(el('b', '', u.displayName || u.username || 'کاربر'));
-        meta.appendChild(el('small', '', timeAgo(row.at)));
+        meta.appendChild(el('small', '', row.at > 0 ? timeAgo(row.at) : 'به استوری واکنش داد'));
         item.appendChild(meta);
+        if (emoji) {
+          var badge = el('span', 'vx-story-react-badge', emoji);
+          badge.setAttribute('aria-label', 'واکنش ' + emoji);
+          item.appendChild(badge);
+        }
         ul.appendChild(item);
       });
-      panel.appendChild(ul);
-      var reacts = st.reacts || [];
-      if (reacts.length) {
-        panel.appendChild(el('div', 'vx-story-viewers-sub', 'واکنش‌ها'));
-        var rl = el('div', 'vx-story-viewers-list');
-        reacts.forEach(function (row) {
-          var u = row.user || {};
-          var item = el('div', 'vx-story-viewer-row');
-          item.appendChild(avatarNode(u, 'sm'));
-          var meta = el('div', 'vx-story-viewer-meta');
-          meta.appendChild(el('b', '', u.displayName || u.username || 'کاربر'));
-          meta.appendChild(el('small', '', 'به استوری واکنش داد'));
-          item.appendChild(meta);
-          item.appendChild(el('span', 'vx-story-react-badge', row.emoji));
-          rl.appendChild(item);
-        });
-        panel.appendChild(rl);
-      }
     }
     paint(panel);
   }

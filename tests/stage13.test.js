@@ -49,3 +49,19 @@ test('stage 13 · item 3: viewer top scrim, separated caption and clearer glass 
   assert.ok(/--tg-story-top-scrim:\s*linear-gradient\(180deg/.test(tokens), 'scrim token is a vertical gradient');
   assert.ok(!/linear-gradient|radial-gradient|conic-gradient/.test(css), 'stories.css remains gradient-literal free');
 });
+
+test('stage 13 · item 4: viewers sheet merges reactions per viewer and clears the safe area', () => {
+  const js = read('public/stories.js');
+  const css = read('public/tg/stories.css');
+  const i = js.indexOf('function buildViewersPanel');
+  const j = js.indexOf('/* delete (two-step) */', i);
+  const panel = js.slice(i, j);
+  assert.ok(i >= 0 && j > i, 'buildViewersPanel located');
+  assert.ok(panel.includes('byUser') && panel.includes('reactByUser'), 'panel merges viewers and reactors by username');
+  assert.ok(panel.includes('vx-story-react-badge') && panel.includes("aria-label', 'واکنش '"), 'reaction shown as a badge on the single viewer row');
+  assert.ok(!panel.includes('vx-story-viewers-sub') && !panel.includes("'واکنش‌ها'"), 'no duplicate reactions section');
+  // summary counter + chips are rendered before the list
+  assert.ok(panel.indexOf('vx-story-viewers-head') < panel.indexOf('vx-story-viewers-list'), 'summary header sits above the list');
+  assert.ok(panel.indexOf('vx-story-viewers-reacts') < panel.indexOf('vx-story-viewers-list'), 'reaction summary chips sit above the list');
+  assert.match(css, /\.vx-story-viewers\s*\{[^}]*padding:\s*10px 10px calc\(16px \+ env\(safe-area-inset-bottom, 0px\)\)/s, 'sheet keeps safe-area + 16px bottom padding');
+});
