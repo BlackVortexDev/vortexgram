@@ -336,10 +336,12 @@ try { window.vxSeenText = vxSeenText; } catch (e) {}
         actions.push({ act:'msg', icon:'message-circle', label:'پیام‌ها' });
         actions.push({ act:'call', icon:'phone', label:'تماس' });
         actions.push({ act:'mute', icon: isMuted ? 'bell' : 'bell-off', label: isMuted ? 'صدا دار' : 'بی‌صدا' });
+        actions.push({ act:'identity', icon:'contact', label:'کارت هویت' });
       } else {
         actions.push({ act:'msg', icon:'message-circle', label:'پیام' });
         actions.push({ act:'call', icon:'phone', label:'تماس' });
         actions.push({ act:'mute', icon: isMuted ? 'bell' : 'bell-off', label: isMuted ? 'صدا دار' : 'بیصدا' });
+        actions.push({ act:'identity', icon:'contact', label:'کارت هویت' });
         actions.push({ act: 'more', icon: 'more-horizontal', label: 'بیشتر' });
       }
       actions.forEach(function(a){
@@ -629,6 +631,7 @@ try { window.vxSeenText = vxSeenText; } catch (e) {}
       if (act === 'mute') { await openMuteSheet(username); return; }
       if (act === 'share') { await shareUser(username, u); return; }
        if (act === 'qr') { openQRSheet(username, u); return; }
+      if (act === 'identity') { if (window.VXIdentity) window.VXIdentity.openCard(username, { edit: isSelf }); else toastMsg('کارت هویت در دسترس نیست'); return; }
       if (act === 'more') { await handleMore(u, isSelf, username, sd, btn); return; }
       if (act === 'add-contact') { await handleAddContact(username); return; }
       if (act === 'remove-contact') { await handleRemoveContact(username); return; }

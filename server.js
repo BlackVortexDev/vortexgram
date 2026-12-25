@@ -1430,6 +1430,13 @@ app.get('/user/:username', (req, res) => {
   if (!/^[A-Za-z0-9_]{1,64}$/.test(u)) return res.redirect(302, '/app');
   res.redirect(302, '/app?profile=' + encodeURIComponent(u));
 });
+// لینک کارت هویت /id/username → /app?identity=username (کلاینت لایهٔ کارت را باز می‌کند)
+app.get('/id/:username', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const u = String(req.params.username || '');
+  if (!/^[A-Za-z0-9_]{1,64}$/.test(u)) return res.redirect(302, '/app');
+  res.redirect(302, '/app?identity=' + encodeURIComponent(u));
+});
 app.get('/landing', (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=300');
   res.sendFile(path.join(__dirname, 'public', 'landing.html'));
@@ -2023,6 +2030,138 @@ app.post('/api/profile/settings', auth, (req, res) => {
   };
   try { notifyUser(req.user.username, Object.assign({ type: 'settings-updated', settings: settingsView(req.user) }, echo)); } catch (e) {}
   res.json(Object.assign({ ok: true, me: publicUser(req.user), settings: settingsView(req.user), applied }, echo));
+});
+
+/* ═══════════════════════════════════════════════════════════════
+   Stage 10 — Identity cards (کارت هویت)
+   Public-only, per-user opt-in profile card. Stored on user.identity,
+   validated against a small whitelist; privacy tiers still hide the
+   avatar. No sensitive field (phone, birthday, contacts) is exposed.
+   ═══════════════════════════════════════════════════════════════ */
+const IDENTITY_ACCENTS = ['blue', 'cyan', 'green', 'pink', 'orange', 'red', 'ios', 'indigo', 'teal', 'amber', 'rose', 'violet', 'sky', 'lime', 'custom'];
+const IDENTITY_STYLES = ['glass', 'aurora', 'midnight', 'sunset'];
+const IDENTITY_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+function identityView(u) {
+  const src = (u && u.identity && typeof u.identity === 'object' && !Array.isArray(u.identity)) ? u.identity : {};
+  const accent = src.accent === 'purple' ? 'violet' : src.accent;
+  return {
+    enabled: src.enabled !== false,
+    headline: typeof src.headline === 'string' ? src.headline : '',
+    location: typeof src.location === 'string' ? src.location : '',
+    website: typeof src.website === 'string' ? src.website : '',
+    accent: IDENTITY_ACCENTS.includes(accent) ? accent : 'blue',
+    accentCustom: typeof src.accentCustom === 'string' ? src.accentCustom : '',
+    style: IDENTITY_STYLES.includes(src.style) ? src.style : 'glass',
+    showSince: src.showSince !== false,
+    updatedAt: Number(src.updatedAt) || 0,
+  };
+}
+function identityValidatePatch(body) {
+  const out = {};
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { out, error: 'ورودی نامعتبر است' };
+  const cleanLine = (v) => String(v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (body.enabled !== undefined) {
+    if (typeof body.enabled !== 'boolean') return { out, error: 'مقدار نمایش عمومی نامعتبر است' };
+    out.enabled = body.enabled;
+  }
+  if (body.headline !== undefined) {
+    if (typeof body.headline !== 'string') return { out, error: 'عنوان کارت نامعتبر است' };
+    const s = cleanLine(body.headline);
+    if (s.length > 80) return { out, error: 'عنوان کارت حداکثر ۸۰ نویسه است' };
+    out.headline = s;
+  }
+  if (body.location !== undefined) {
+    if (typeof body.location !== 'string') return { out, error: 'موقعیت مکانی نامعتبر است' };
+    const s = cleanLine(body.location);
+    if (s.length > 60) return { out, error: 'موقعیت مکانی حداکثر ۶۰ نویسه است' };
+    out.location = s;
+  }
+  if (body.website !== undefined) {
+    if (typeof body.website !== 'string') return { out, error: 'نشانی وب‌سایت نامعتبر است' };
+    const s = body.website.trim();
+    if (s.length > 160) return { out, error: 'نشانی وب‌سایت حداکثر ۱۶۰ نویسه است' };
+    if (s) {
+      if (!/^https?:\/\//i.test(s)) return { out, error: 'نشانی وب‌سایت باید با http:// یا https:// شروع شود' };
+      try { const u = new URL(s); if (!u.hostname) throw new Error('host'); } catch (e) { return { out, error: 'نشانی وب‌سایت نامعتبر است' }; }
+    }
+    out.website = s;
+  }
+  if (body.accent !== undefined) {
+    if (typeof body.accent !== 'string') return { out, error: 'رنگ کارت نامعتبر است' };
+    const a = body.accent === 'purple' ? 'violet' : body.accent;
+    if (!IDENTITY_ACCENTS.includes(a)) return { out, error: 'رنگ کارت نامعتبر است' };
+    out.accent = a;
+  }
+  if (body.accentCustom !== undefined) {
+    if (typeof body.accentCustom !== 'string') return { out, error: 'رنگ سفارشی نامعتبر است' };
+    const s = body.accentCustom.trim();
+    if (s && !IDENTITY_HEX_RE.test(s)) return { out, error: 'رنگ سفارشی باید کد هگز مانند #4F7CFF باشد' };
+    out.accentCustom = s;
+  }
+  if (body.style !== undefined) {
+    if (typeof body.style !== 'string' || !IDENTITY_STYLES.includes(body.style)) return { out, error: 'سبک کارت نامعتبر است' };
+    out.style = body.style;
+  }
+  if (body.showSince !== undefined) {
+    if (typeof body.showSince !== 'boolean') return { out, error: 'مقدار نمایش تاریخ عضویت نامعتبر است' };
+    out.showSince = body.showSince;
+  }
+  return { out, error: null };
+}
+function identityCardFor(viewer, target, viewerIsAdmin) {
+  const identity = identityView(target);
+  const self = viewer === target.username;
+  let showPhoto = self || !!viewerIsAdmin;
+  if (!showPhoto) { try { showPhoto = canSeeField(viewer, target, 'profilePhoto'); } catch (e) { showPhoto = false; } }
+  let showBio = self || !!viewerIsAdmin;
+  if (!showBio) { try { showBio = canSeeField(viewer, target, 'bio'); } catch (e) { showBio = false; } }
+  return {
+    username: target.username,
+    uid: (typeof target.uid === 'number' ? target.uid : null),
+    displayName: target.displayName || target.username,
+    avatar: showPhoto ? (target.avatar || null) : null,
+    bio: showBio ? (target.bio || '') : '',
+    isPremium: !!target.isPremium,
+    isAdmin: !!target.isAdmin,
+    isSelf: self,
+    headline: identity.headline,
+    location: identity.location,
+    website: identity.website,
+    accent: identity.accent,
+    accentCustom: identity.accent === 'custom' ? identity.accentCustom : '',
+    style: identity.style,
+    showSince: identity.showSince,
+    enabled: identity.enabled,
+    memberSince: identity.showSince ? (Number(target.createdAt) || null) : null,
+    updatedAt: identity.updatedAt,
+  };
+}
+app.get('/api/identity', auth, (req, res) => {
+  res.json({ ok: true, identity: identityView(req.user) });
+});
+app.put('/api/identity', auth, (req, res) => {
+  if (!settingsRateOk('identity:' + req.user.username, 30, 60000)) return res.status(429).json({ error: 'درخواست‌ها زیاد است — کمی صبر کن' });
+  const v = identityValidatePatch(req.body || {});
+  if (v.error) return res.status(400).json({ error: v.error });
+  const next = Object.assign({}, identityView(req.user), v.out);
+  if (next.accent === 'custom') {
+    if (!IDENTITY_HEX_RE.test(next.accentCustom || '')) return res.status(400).json({ error: 'رنگ سفارشی باید کد هگز مانند #4F7CFF باشد' });
+  } else {
+    next.accentCustom = '';
+  }
+  next.updatedAt = Date.now();
+  req.user.identity = next;
+  saveDB();
+  res.json({ ok: true, identity: identityView(req.user), me: publicUser(req.user) });
+});
+app.get('/api/identity/:username', auth, (req, res) => {
+  const uname = String(req.params.username || '').replace(/^@/, '');
+  const target = db.users.find((u) => u.username === uname);
+  if (!target) return res.status(404).json({ error: 'کاربر یافت نشد' });
+  const self = req.user.username === target.username;
+  const ident = identityView(target);
+  if (!ident.enabled && !self && !req.user.isAdmin) return res.status(403).json({ error: 'کارت هویت این کاربر عمومی نیست', hidden: true });
+  res.json({ ok: true, card: identityCardFor(req.user.username, target, !!req.user.isAdmin) });
 });
 
 /* ── LiveKit token endpoint ──

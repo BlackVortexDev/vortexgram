@@ -1317,6 +1317,8 @@ function enterApp() {
   if (_joinParam) { try { localStorage.setItem('vx_group_invite', _joinParam); } catch (e) {} }
   const _profParam = (_sp.get('profile') || '').trim();
   if (_profParam && /^[A-Za-z0-9_]{1,64}$/.test(_profParam)) state._deepProfile = _profParam;
+  const _idParam = (_sp.get('identity') || '').trim();
+  if (_idParam && /^[A-Za-z0-9_]{1,64}$/.test(_idParam)) state._deepIdentity = _idParam;
   if (deep) state._deepRoom = deep;
   if (_deepView === 'settings') {
     state.settingsCat = (typeof resolveCat === 'function' ? resolveCat(_sp.get('cat') || 'main') : (_sp.get('cat') || 'main'));
@@ -2085,6 +2087,8 @@ function handleWS(d) {
       if (state._deepRoom) { const deep = state._deepRoom; state._deepRoom = null; try { openRoom(deep, { fromHistory: true }); } catch (e) {} }
       /* لینک نمایه (/@username یا /user/username): پس از آماده‌شدن اپ پروفایل را باز کن */
       if (state._deepProfile) { const prof = state._deepProfile; state._deepProfile = null; try { openProfile(prof); } catch (e) {} }
+      /* لینک کارت هویت (/id/username): کارت را پس از آماده‌شدن اپ باز کن */
+      if (state._deepIdentity) { const idu = state._deepIdentity; state._deepIdentity = null; try { if (window.VXIdentity) window.VXIdentity.openCard(idu); } catch (e) {} }
       try { if (window.VXStories && window.VXStories.init) window.VXStories.init(); } catch (e) {}
       try { if (window.VXSmart && window.VXSmart.init) window.VXSmart.init(); } catch (e) {}
       try { if (window.VXThreads && window.VXThreads.init) window.VXThreads.init(); } catch (e) {}
@@ -10577,6 +10581,7 @@ function renderOwnProfile() {
     + '<button type="button" class="prof-act" data-act="photo"><span class="prof-act-ic">' + ic('camera') + '</span><span>تنظیم عکس</span></button>'
     + '<button type="button" class="prof-act" data-act="edit"><span class="prof-act-ic">' + ic('edit-3') + '</span><span>ویرایش اطلاعات</span></button>'
     + '<button type="button" class="prof-act" data-act="settings"><span class="prof-act-ic">' + ic('settings') + '</span><span>تنظیمات</span></button>'
+    + '<button type="button" class="prof-act" data-act="identity"><span class="prof-act-ic">' + ic('contact') + '</span><span>کارت هویت</span></button>'
     + '</div>'
     + '<div class="prof-card">'
     + '<button type="button" class="prof-info-row" data-act="phone"><span class="prof-info-body"><b class="prof-info-value"' + (phone ? ' dir="ltr"' : '') + '>' + (phone ? esc(phone) : 'افزودن شماره') + '</b><small>موبایل</small></span></button>'
@@ -10599,6 +10604,8 @@ function renderOwnProfile() {
   viewHost.querySelectorAll('[data-act="more"]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openOwnProfileMenu(b); }; });
   viewHost.querySelector('[data-act="edit"]').onclick = () => openProfileEditField(null);
   viewHost.querySelector('[data-act="settings"]').onclick = () => switchNav('settings');
+  const ownIdBtn = viewHost.querySelector('[data-act="identity"]');
+  if (ownIdBtn) ownIdBtn.onclick = () => { if (window.VXIdentity) window.VXIdentity.openCard(u.username, { edit: true }); };
   viewHost.querySelector('[data-act="phone"]').onclick = () => openProfileEditField('#pe-phone');
   viewHost.querySelector('[data-act="bio"]').onclick = () => openProfileEditField('#pe-bio');
   viewHost.querySelector('[data-act="birthday"]').onclick = () => openProfileEditField('#pe-birthday');
@@ -10644,6 +10651,7 @@ function openOwnProfileMenu(anchor) {
   vxMenu(anchor || null, [
     { id: 'rename', icon: 'edit-3', label: 'تغییر نام نمایشی', onSelect: promptRename },
     { id: 'settings', icon: 'edit-3', label: 'ویرایش پروفایل', onSelect: () => openProfileEditField(null) },
+    { id: 'identity', icon: 'contact', label: 'کارت هویت من', onSelect: () => { if (window.VXIdentity) window.VXIdentity.openCard(state.me.username, { edit: true }); } },
     { id: 'photo', icon: 'camera', label: 'تغییر عکس پروفایل', separatorBefore: true, onSelect: () => { const pf = viewHost.querySelector('#prof-file'); if (pf) { pf.dataset.target = 'avatar'; pf.click(); } } },
     { id: 'bg', icon: 'image', label: 'تغییر پس‌زمینه', onSelect: () => { const pf = viewHost.querySelector('#prof-file'); if (pf) { pf.dataset.target = 'bg'; pf.click(); } } },
     { id: 'pin', icon: 'lock', label: pinIsSet() ? 'غیرفعال کردن PIN' : 'قفل PIN', separatorBefore: true, onSelect: () => { if (pinIsSet()) { localStorage.removeItem(PIN_LS); toast('PIN غیرفعال شد'); } else pinShow('set'); } },
@@ -10707,6 +10715,7 @@ function renderProfile(username) {
   if (u.phone && (state.me.isAdmin || u.username === state.me.username)) h += '<div class="profile-row">📱 ' + esc(u.phone) + '</div>';
   h += '<div class="profile-actions">';
   h += '<button class="btn primary" data-act="chat">شروع چت</button>';
+  h += '<button class="btn" data-act="identity">کارت هویت</button>';
   if (state.me.isAdmin) {
     h += '<button class="btn" data-act="rename">تغییر نام</button>';
     // دکمهٔ پرمیوم فقط در حالت قدیمی معنا دارد؛ با «پرمیوم برای همه» همه حساب‌ها
@@ -10737,6 +10746,8 @@ function renderProfile(username) {
   bindLongPressCopy(viewHost, '.profile-row');
   viewHost.querySelector('[data-act="back"]').onclick = () => profileGoBack();
   viewHost.querySelector('[data-act="chat"]').onclick = () => openDM(username);
+  const idCardBtn = viewHost.querySelector('[data-act="identity"]');
+  if (idCardBtn) idCardBtn.onclick = () => { if (window.VXIdentity) window.VXIdentity.openCard(username); };
   const rn = viewHost.querySelector('[data-act="rename"]'); if (rn) rn.onclick = () => renameUser(username, u.displayName, () => renderProfile(username));
   const pr = viewHost.querySelector('[data-act="premium"]'); if (pr) pr.onclick = async () => { await api('/api/admin/premium', { method: 'POST', body: JSON.stringify({ username, isPremium: !u.isPremium }) }); toast('انجام شد'); const d = await (await api('/api/admin/users')).json(); if (d.users) { state.users = d.users; renderProfile(username); } };
   const bn = viewHost.querySelector('[data-act="ban"]'); if (bn) bn.onclick = async () => { await api('/api/admin/ban', { method: 'POST', body: JSON.stringify({ username, banned: !u.banned }) }); toast('انجام شد'); const d = await (await api('/api/admin/users')).json(); if (d.users) { state.users = d.users; renderProfile(username); } };
@@ -11401,6 +11412,7 @@ const SETCATS = {
   /* ظاهر */
   'skins':           { title: 'اسکین‌ها و تم‌ها', icon: 'paintbrush', desc: 'پوسته‌های آماده', grp: 'تنظیمات' },
   'appearance':      { title: 'ظاهر گفتگو',       icon: 'palette',    desc: 'رنگ تأکید، حباب، شیشه و چگالی', grp: 'تنظیمات' },
+  'theme-builder':   { title: 'تم‌ساز',            icon: 'palette',    desc: 'ساخت و ذخیرهٔ تم سفارشی با پیش‌نمایش زنده', grp: 'تنظیمات' },
   /* AI */
   'ai':              { title: 'URIDOX AI',        icon: 'sparkles',   desc: 'دستیار هوشمند', grp: 'VortexGram Plus' },
   /* کمک */
@@ -11449,6 +11461,7 @@ function getCatSubtitle(cat) {
       try { const id = localStorage.getItem('vx_skin') || 'default'; const sk = (typeof SKINS !== 'undefined' ? SKINS : []).find(x=>x.id===id); return sk ? sk.name : 'پیش‌فرض'; } catch(e) { return ''; }
     }
     if (cat === 'appearance') return 'رنگ، حباب، شیشه، چگالی';
+    if (cat === 'theme-builder') return 'پیش‌نمایش زنده و ذخیرهٔ تم';
     if (cat === 'ai') return S.get('ai.enabled') !== false ? 'فعال' : 'غیرفعال';
     if (cat === 'help') return 'راهنما، قوانین، نسخه';
   } catch(e) {}
@@ -11756,6 +11769,7 @@ function renderSettingsPage(cat, sub, wrap) {
       else if (c === 'premium') renderPremiumPage(body);
       else if (c === 'skins') renderSkinsSub(body); // LOCKED
       else if (c === 'appearance') renderAppearancePage(body);
+      else if (c === 'theme-builder') { if (window.VXIdentity && typeof window.VXIdentity.renderBuilder === 'function') window.VXIdentity.renderBuilder(body); else body.innerHTML = '<div class="placeholder">تم‌ساز در دسترس نیست.</div>'; }
       else if (c === 'ai') renderAiPage(body);
       else if (c === 'help') renderHelpPage(body);
       else if (c === 'logout') { logout(); return; }
@@ -13046,6 +13060,7 @@ function renderAppearancePage(body) {
   h += setSectionTitle('اسکین‌ها و تم‌ها');
   h += '<div class="set-rows">';
   h += setNavRow({ icon: 'paintbrush', title: 'اسکین‌ها و تم‌ها', value: getCatSubtitle('skins'), cat: 'skins' });
+  h += setNavRow({ icon: 'palette', title: 'تم‌ساز', value: getCatSubtitle('theme-builder'), cat: 'theme-builder' });
   h += '</div>';
 
   h += setSectionTitle('حالت تم');
@@ -13075,6 +13090,7 @@ function renderAppearancePage(body) {
   body.innerHTML = h;
 
   body.querySelectorAll('[data-cat="skins"]').forEach(b => b.onclick = () => settingsNavigate('skins', null));
+  body.querySelectorAll('[data-cat="theme-builder"]').forEach(b => b.onclick = () => settingsNavigate('theme-builder', null));
   body.querySelectorAll('[data-themepref]').forEach(b => b.onclick = () => {
     body.querySelectorAll('[data-themepref]').forEach(x => x.classList.remove('on'));
     b.classList.add('on');
@@ -13910,6 +13926,7 @@ const VX_FULL_OVERLAYS = [
   { sel: '.modal-overlay', close: '_vxClose' },  /* مودال‌های عمومی */
   { sel: '.vx-docs-overlay', close: '_vxClose' }, /* ادیتور/خوانندهٔ نوشته‌ها */
   { sel: '.vx-spaces-overlay', close: '_vxClose' }, /* اتاق صوتی زنده */
+  { sel: '.vx-id-overlay', close: '_vxClose' }, /* کارت هویت */
 ];
 /* وضعیت فعلی صفحه برای ذخیره در history: کدام nav، کدام room و کدام صفحه */
 function navSnapshot() {
