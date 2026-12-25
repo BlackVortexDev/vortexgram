@@ -4157,6 +4157,7 @@ function callMediaCleanTitle(raw, fallback) {
 }
 function callMediaRoomUsers(room) {
   const rid = String(room || '');
+  if (rid.startsWith('space:')) return spaceMediaUsers(rid);
   if (rid.startsWith('dm:')) {
     return [...new Set(rid.slice(3).split('|').map((s) => s.trim()).filter(Boolean))];
   }
@@ -4197,6 +4198,7 @@ function callMediaVisibleTo(st, viewer) {
   return true;
 }
 function callMediaNormalizeAudience(room, by, rawAudience, rawUsers) {
+  if (String(room || '').startsWith('space:')) return { audience: 'all', users: [] };
   const allowed = new Set(callMediaRoomUsers(room).filter((u) => u && u !== by));
   const audience = (rawAudience === 'selected' || rawAudience === 'self') ? rawAudience : 'all';
   const users = Array.isArray(rawUsers)
@@ -4223,6 +4225,417 @@ function callMediaDeliver(room, by, action, st, targets) {
 }
 function callMediaSendStop(room, by, targets) {
   callMediaDeliver(room, by, 'stop', null, targets);
+}
+
+/* ═════════════════════════════════════════════════════════════════════════
+   Stage 9 — Live audio Spaces (voice rooms) wired to the VIP media player.
+   · In-memory live rooms (Map<id, space>) with host / speakers / listeners,
+     hand-raise + host promotion, mute-all, reactions, kick, WebRTC mesh
+     signaling relay (`space-rtc`) and lobby snapshots (`spaces-updated`).
+   · Host VIP music uses the existing call:media relay with room key
+     `space:<id>` (see callMediaRoomUsers / spaceCanAccess patches).
+   · All input is validated server-side; no new dependencies; CSP untouched.
+   ═════════════════════════════════════════════════════════════════════════ */
+const SPACES_MAX_ACTIVE = 50;
+const SPACES_MAX_MEMBERS = 200;
+const SPACES_MAX_SPEAKERS = 12;
+const SPACE_TITLE_MAX = 80;
+const SPACE_TOPIC_MAX = 200;
+const SPACE_REACTION_SET = new Set(['❤️', '🔥', '👏', '😂', '🎉', '🙌', '💜', '✨']);
+const spaceRooms = new Map();
+
+function spaceCleanText(raw, max) {
+  return String(raw == null ? '' : raw)
+    .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+function spaceUserCard(viewer, username) {
+  const u = db.users.find((x) => x && x.username === username);
+  if (!u) return { username: String(username || ''), displayName: String(username || ''), avatar: null };
+  let showPhoto = viewer === username;
+  if (!showPhoto) { try { showPhoto = canSeeField(viewer, u, 'profilePhoto'); } catch (e) { showPhoto = false; } }
+  return { username: u.username, displayName: u.displayName || u.username, avatar: showPhoto ? (u.avatar || null) : null };
+}
+function spaceGet(id) {
+  const rid = String(id || '');
+  return rid ? (spaceRooms.get(rid) || null) : null;
+}
+function spaceForMediaRoom(room) {
+  const rid = String(room || '');
+  if (!rid.startsWith('space:')) return null;
+  return spaceGet(rid.slice(6));
+}
+function spaceCanAccess(room, username) {
+  const sp = spaceForMediaRoom(room);
+  return !!(username && sp && sp.members && sp.members.has(username));
+}
+function spaceMediaUsers(room) {
+  const sp = spaceForMediaRoom(room);
+  return sp ? Array.from(sp.members.keys()) : [];
+}
+function spaceIsHost(sp, username) { return !!(sp && sp.host === username); }
+function spaceSpeakersCount(sp) {
+  let n = 0;
+  for (const m of sp.members.values()) if (m.role === 'host' || m.role === 'speaker') n++;
+  return n;
+}
+function spacePublic(sp, viewer) {
+  if (!sp) return null;
+  const members = [];
+  let listenersCount = 0;
+  for (const m of sp.members.values()) {
+    const card = spaceUserCard(viewer, m.username);
+    const isStage = m.role === 'host' || m.role === 'speaker';
+    if (!isStage) listenersCount++;
+    members.push(Object.assign(card, {
+      role: m.role, muted: isStage ? !!m.muted : false,
+      handRaised: !isStage && !!m.handRaised, joinedAt: m.joinedAt || 0,
+    }));
+  }
+  const hostCard = spaceUserCard(viewer, sp.host);
+  return {
+    id: sp.id, title: sp.title, topic: sp.topic || '', host: sp.host,
+    hostName: hostCard.displayName, hostAvatar: hostCard.avatar,
+    createdAt: sp.createdAt, startedAt: sp.createdAt,
+    vipMusic: !!sp.vipMusic, mutedAll: !!sp.mutedAll,
+    maxSpeakers: SPACES_MAX_SPEAKERS, maxMembers: SPACES_MAX_MEMBERS,
+    speakersCount: members.filter((m) => m.role === 'host' || m.role === 'speaker').length,
+    listenersCount: listenersCount, memberCount: members.length,
+    members: members,
+  };
+}
+function spaceListPublic(viewer) {
+  const out = [];
+  for (const sp of spaceRooms.values()) {
+    if (!sp || sp.endedAt) continue;
+    const p = spacePublic(sp, viewer);
+    out.push({
+      id: p.id, title: p.title, topic: p.topic, host: p.host, hostName: p.hostName,
+      hostAvatar: p.hostAvatar, createdAt: p.createdAt, vipMusic: p.vipMusic,
+      mutedAll: p.mutedAll, speakersCount: p.speakersCount,
+      listenersCount: p.listenersCount, memberCount: p.memberCount,
+      speakerCards: p.members.filter((m) => m.role === 'host' || m.role === 'speaker').slice(0, 4),
+    });
+  }
+  out.sort((a, b) => (b.memberCount - a.memberCount) || (b.createdAt - a.createdAt));
+  return out;
+}
+function spaceSendTo(sp, frame, exceptUsername) {
+  if (!sp) return;
+  for (const un of sp.members.keys()) {
+    if (exceptUsername && un === exceptUsername) continue;
+    const info = online.get(un);
+    if (info && info.ws) { try { wsSend(info.ws, frame); } catch (e) {} }
+  }
+}
+function spaceBroadcastList() {
+  for (const un of online.keys()) {
+    const info = online.get(un);
+    if (!info || !info.ws) continue;
+    try { wsSend(info.ws, { type: 'spaces-updated', spaces: spaceListPublic(un) }); } catch (e) {}
+  }
+}
+function spaceBroadcastState(sp) {
+  if (!sp) return;
+  for (const un of sp.members.keys()) {
+    const info = online.get(un);
+    if (!info || !info.ws) continue;
+    try { wsSend(info.ws, { type: 'space-state', space: spacePublic(sp, un) }); } catch (e) {}
+  }
+}
+function spaceErr(ws, spaceId, error) {
+  try { wsSend(ws, { type: 'space-error', spaceId: String(spaceId || ''), error: String(error || 'خطا') }); } catch (e) {}
+}
+function spaceDeliverMediaSync(sp, username) {
+  const room = 'space:' + sp.id;
+  callMediaPruneStates();
+  const st = callMediaStates.get(room) || null;
+  if (!st) return;
+  const info = online.get(username);
+  if (!info || !info.ws) return;
+  try {
+    wsSend(info.ws, {
+      type: 'call:media', room, from: st.by, action: 'load',
+      state: callMediaPublicState(st), serverAt: Date.now(),
+    });
+  } catch (e) {}
+}
+function spaceStopMedia(sp, by) {
+  const room = 'space:' + sp.id;
+  const st = callMediaStates.get(room);
+  if (!st) return;
+  const targets = callMediaAudienceTargets(room, st);
+  callMediaStates.delete(room);
+  callMediaSendStop(room, by || st.by, targets);
+}
+function spaceEnd(sp, reason, by) {
+  if (!sp || sp.endedAt) return;
+  sp.endedAt = Date.now();
+  const names = Array.from(sp.members.keys());
+  spaceStopMedia(sp, by || sp.host);
+  const frame = { type: 'space-ended', spaceId: sp.id, reason: String(reason || 'ended'), by: String(by || sp.host), title: sp.title };
+  for (const un of names) {
+    const info = online.get(un);
+    if (info && info.ws) { try { wsSend(info.ws, frame); } catch (e) {} }
+  }
+  spaceRooms.delete(sp.id);
+  spaceBroadcastList();
+}
+function spaceCreateSpace(opts) {
+  const host = opts.host;
+  const id = 'sp-' + crypto.randomUUID().slice(0, 13);
+  const now = Date.now();
+  const sp = {
+    id, host, title: opts.title, topic: opts.topic || '', createdAt: now,
+    vipMusic: !!opts.vipMusic, mutedAll: false, endedAt: 0,
+    members: new Map(), kicked: new Set(),
+  };
+  sp.members.set(host, { username: host, role: 'host', muted: false, handRaised: false, joinedAt: now });
+  spaceRooms.set(id, sp);
+  return sp;
+}
+function spaceLeaveUser(sp, username, reason) {
+  if (!sp || !sp.members.has(username)) return;
+  if (sp.host === username) { spaceEnd(sp, (!reason || reason === 'left') ? 'host-left' : reason, username); return; }
+  sp.members.delete(username);
+  if (!sp.members.size) { spaceEnd(sp, 'empty', sp.host); return; }
+  spaceBroadcastState(sp);
+  spaceBroadcastList();
+}
+function spaceOnDisconnect(username) {
+  if (!username) return;
+  for (const sp of Array.from(spaceRooms.values())) {
+    if (!sp || !sp.members.has(username)) continue;
+    if (sp.host === username) spaceEnd(sp, 'host-left', username);
+    else spaceLeaveUser(sp, username, 'left');
+  }
+}
+function spaceCheckHost(sp, username, ws, spaceId) {
+  if (!spaceIsHost(sp, username)) { spaceErr(ws, spaceId, 'فقط میزبان این کار را می‌تواند انجام دهد'); return false; }
+  return true;
+}
+
+/* REST — lobby list, create, get, end */
+app.get('/api/spaces', auth, (req, res) => {
+  const me = req.user.username;
+  res.json({
+    spaces: spaceListPublic(me),
+    vip: callMediaIsVip(me),
+    maxSpeakers: SPACES_MAX_SPEAKERS,
+    maxMembers: SPACES_MAX_MEMBERS,
+  });
+});
+
+app.post('/api/spaces', auth, (req, res) => {
+  const me = req.user.username;
+  if (!authRateOk('space-create:' + me, 8, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[me] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  if (spaceRooms.size >= SPACES_MAX_ACTIVE) return res.status(503).json({ error: 'ظرفیت اتاق‌های زنده پر است' });
+  const existing = Array.from(spaceRooms.values()).find((sp) => sp && sp.host === me && !sp.endedAt);
+  if (existing) return res.status(409).json({ error: 'یک اتاق زنده دارید؛ ابتدا آن را پایان دهید', spaceId: existing.id });
+  const title = spaceCleanText(req.body && req.body.title, SPACE_TITLE_MAX);
+  if (!title) return res.status(400).json({ error: 'عنوان اتاق را وارد کنید' });
+  const topic = spaceCleanText(req.body && req.body.topic, SPACE_TOPIC_MAX);
+  const wantMusic = !!(req.body && req.body.vipMusic);
+  if (wantMusic && !callMediaIsVip(me)) return res.status(403).json({ error: 'پخش موسیقی در اتاق ویژهٔ VIP است' });
+  const sp = spaceCreateSpace({ host: me, title, topic, vipMusic: wantMusic });
+  spaceBroadcastList();
+  res.json({ ok: true, space: spacePublic(sp, me) });
+});
+
+app.get('/api/spaces/:id', auth, (req, res) => {
+  const sp = spaceGet(req.params.id);
+  if (!sp) return res.status(404).json({ error: 'اتاق پیدا نشد' });
+  const me = req.user.username;
+  res.json({ space: spacePublic(sp, me), joined: sp.members.has(me), vip: callMediaIsVip(me) });
+});
+
+app.post('/api/spaces/:id/end', auth, (req, res) => {
+  const sp = spaceGet(req.params.id);
+  if (!sp) return res.status(404).json({ error: 'اتاق پیدا نشد' });
+  const me = req.user.username;
+  if (sp.host !== me) return res.status(403).json({ error: 'فقط میزبان می‌تواند اتاق را پایان دهد' });
+  spaceEnd(sp, 'ended', me);
+  res.json({ ok: true });
+});
+
+/* WS — space-join / leave / hand / invite-speaker / stepdown / mic / mute-all
+   / update / end / kick / react / rtc. Dispatched from the main WS listener. */
+function spaceHandleWS(ws, username, data) {
+  if (data.type === 'space-join') {
+    if (!wsRateOk(username, 'space-join', 60, 60 * 1000)) return spaceErr(ws, data.spaceId, 'درخواست زیاد — کمی صبر کن');
+    const sp = spaceGet(data.spaceId);
+    if (!sp || sp.endedAt) return spaceErr(ws, data.spaceId, 'اتاق پیدا نشد یا پایان یافته');
+    if (sp.kicked && sp.kicked.has(username)) return spaceErr(ws, data.spaceId, 'دسترسی شما به این اتاق بسته شده است');
+    if (!sp.members.has(username)) {
+      if (sp.members.size >= SPACES_MAX_MEMBERS) return spaceErr(ws, data.spaceId, 'ظرفیت اتاق پر است');
+      sp.members.set(username, { username, role: 'listener', muted: false, handRaised: false, joinedAt: Date.now() });
+      spaceBroadcastList();
+    }
+    spaceBroadcastState(sp);
+    spaceDeliverMediaSync(sp, username);
+    return true;
+  }
+  if (data.type === 'space-leave') {
+    const sp = spaceGet(data.spaceId);
+    if (sp) spaceLeaveUser(sp, username, 'left');
+    return true;
+  }
+  if (data.type === 'space-hand') {
+    if (!wsRateOk(username, 'space-hand', 60, 60 * 1000)) return true;
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    const targetName = (sp.host === username && data.username) ? String(data.username) : username;
+    const m = sp.members.get(targetName);
+    if (!m) { spaceErr(ws, data.spaceId, 'عضو این اتاق نیستید'); return true; }
+    if (m.role !== 'listener') return true;
+    if (targetName !== username && sp.host !== username) return true;
+    m.handRaised = !!data.up;
+    spaceBroadcastState(sp);
+    return true;
+  }
+  if (data.type === 'space-invite-speaker') {
+    if (!wsRateOk(username, 'space-stage', 120, 60 * 1000)) return true;
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (!spaceCheckHost(sp, username, ws, data.spaceId)) return true;
+    const targetName = String(data.username || '');
+    const target = sp.members.get(targetName);
+    if (!target || targetName === sp.host) { spaceErr(ws, data.spaceId, 'کاربر در این اتاق نیست'); return true; }
+    const on = data.on !== false;
+    const tinfo = online.get(targetName);
+    if (on) {
+      if (target.role === 'speaker') return true;
+      if (spaceSpeakersCount(sp) >= SPACES_MAX_SPEAKERS) { spaceErr(ws, data.spaceId, 'ظرفیت سخنرانان پر است'); return true; }
+      target.role = 'speaker'; target.muted = false; target.handRaised = false;
+      if (tinfo && tinfo.ws) { try { wsSend(tinfo.ws, { type: 'space-promoted', spaceId: sp.id, by: sp.host, role: 'speaker' }); } catch (e) {} }
+    } else {
+      if (target.role !== 'speaker') return true;
+      target.role = 'listener'; target.muted = false; target.handRaised = false;
+      if (tinfo && tinfo.ws) { try { wsSend(tinfo.ws, { type: 'space-demoted', spaceId: sp.id, by: sp.host, role: 'listener' }); } catch (e) {} }
+    }
+    spaceBroadcastState(sp);
+    spaceBroadcastList();
+    return true;
+  }
+  if (data.type === 'space-stepdown') {
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (sp.host === username) { spaceErr(ws, data.spaceId, 'میزبان برای خروج باید اتاق را پایان دهد'); return true; }
+    const m = sp.members.get(username);
+    if (!m || m.role !== 'speaker') return true;
+    m.role = 'listener'; m.muted = false; m.handRaised = false;
+    spaceBroadcastState(sp);
+    spaceBroadcastList();
+    return true;
+  }
+  if (data.type === 'space-mic') {
+    if (!wsRateOk(username, 'space-mic', 120, 60 * 1000)) return true;
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    const m = sp.members.get(username);
+    if (!m) { spaceErr(ws, data.spaceId, 'عضو این اتاق نیستید'); return true; }
+    if (m.role !== 'host' && m.role !== 'speaker') { spaceErr(ws, data.spaceId, 'ابتدا باید سخنران شوید'); return true; }
+    const on = !!data.on;
+    if (on && sp.mutedAll && username !== sp.host) { spaceErr(ws, data.spaceId, 'توسط میزبان بی‌صدا شده‌اید'); return true; }
+    m.muted = !on;
+    spaceBroadcastState(sp);
+    return true;
+  }
+  if (data.type === 'space-mute-all') {
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (!spaceCheckHost(sp, username, ws, data.spaceId)) return true;
+    const muted = !!data.muted;
+    sp.mutedAll = muted;
+    if (muted) {
+      for (const m of sp.members.values()) {
+        if (m.username !== sp.host && m.role === 'speaker') m.muted = true;
+      }
+    }
+    spaceBroadcastState(sp);
+    return true;
+  }
+  if (data.type === 'space-update') {
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (!spaceCheckHost(sp, username, ws, data.spaceId)) return true;
+    let changed = false;
+    if (data.title !== undefined) {
+      const t = spaceCleanText(data.title, SPACE_TITLE_MAX);
+      if (!t) { spaceErr(ws, data.spaceId, 'عنوان اتاق را وارد کنید'); return true; }
+      if (t !== sp.title) { sp.title = t; changed = true; }
+    }
+    if (data.topic !== undefined) {
+      const tp = spaceCleanText(data.topic, SPACE_TOPIC_MAX);
+      if (tp !== sp.topic) { sp.topic = tp; changed = true; }
+    }
+    if (data.vipMusic !== undefined) {
+      const want = !!data.vipMusic;
+      if (want && !sp.vipMusic && !callMediaIsVip(username)) { spaceErr(ws, data.spaceId, 'پخش موسیقی در اتاق ویژهٔ VIP است'); return true; }
+      if (want !== sp.vipMusic) {
+        sp.vipMusic = want;
+        if (!want) spaceStopMedia(sp, username);
+        changed = true;
+      }
+    }
+    if (changed) { spaceBroadcastState(sp); spaceBroadcastList(); }
+    return true;
+  }
+  if (data.type === 'space-end') {
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (!spaceCheckHost(sp, username, ws, data.spaceId)) return true;
+    spaceEnd(sp, 'ended', username);
+    return true;
+  }
+  if (data.type === 'space-kick') {
+    if (!wsRateOk(username, 'space-stage', 120, 60 * 1000)) return true;
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (!spaceCheckHost(sp, username, ws, data.spaceId)) return true;
+    const targetName = String(data.username || '');
+    if (!targetName || targetName === sp.host) return true;
+    const target = sp.members.get(targetName);
+    if (!target) { spaceErr(ws, data.spaceId, 'کاربر در این اتاق نیست'); return true; }
+    sp.members.delete(targetName);
+    sp.kicked.add(targetName);
+    const tinfo = online.get(targetName);
+    if (tinfo && tinfo.ws) { try { wsSend(tinfo.ws, { type: 'space-kicked', spaceId: sp.id, by: sp.host }); } catch (e) {} }
+    spaceBroadcastState(sp);
+    spaceBroadcastList();
+    return true;
+  }
+  if (data.type === 'space-react') {
+    if (!wsRateOk(username, 'space-react', 40, 10 * 1000)) return true;
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (!sp.members.has(username)) { spaceErr(ws, data.spaceId, 'عضو این اتاق نیستید'); return true; }
+    const emoji = String(data.emoji || '');
+    if (!SPACE_REACTION_SET.has(emoji)) return true;
+    const card = spaceUserCard(username, username);
+    spaceSendTo(sp, { type: 'space-react', spaceId: sp.id, from: username, name: card.displayName, emoji, at: Date.now() }, username);
+    return true;
+  }
+  if (data.type === 'space-rtc') {
+    if (!wsRateOk(username, 'space-rtc', 400, 60 * 1000)) return true;
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (!sp.members.has(username)) { spaceErr(ws, data.spaceId, 'عضو این اتاق نیستید'); return true; }
+    const to = String(data.to || '');
+    if (!to || to === username || !sp.members.has(to)) return true;
+    let payloadStr = '';
+    try { payloadStr = JSON.stringify(data.data || null); } catch (e) { return true; }
+    if (!payloadStr || payloadStr.length > 24000) return true;
+    const target = online.get(to);
+    if (target && target.ws) {
+      try { wsSend(target.ws, { type: 'space-rtc', spaceId: sp.id, from: username, data: data.data || null }); } catch (e) {}
+    }
+    return true;
+  }
+  return false;
 }
 
 // ---------- Saved messages / reminders (2.5) ----------
@@ -5586,7 +5999,7 @@ app.delete('/api/call-media/:id', auth, (req, res) => {
 
 app.get('/api/call-media/state', auth, (req, res) => {
   const room = String(req.query.room || '');
-  if (!room || !canAccess(room, req.user.username)) return res.status(403).json({ error: 'دسترسی به این تماس نیست' });
+  if (!room || (!canAccess(room, req.user.username) && !spaceCanAccess(room, req.user.username))) return res.status(403).json({ error: 'دسترسی به این تماس نیست' });
   callMediaPruneStates();
   const st = callMediaStates.get(room) || null;
   const visible = callMediaVisibleTo(st, req.user.username) ? st : null;
@@ -7348,13 +7761,16 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
+    // ---- live audio Spaces signaling (stage 9) ----
+    if (spaceHandleWS(ws, username, data)) return;
+
     // ---- call media signaling (stage 4: VIP music / synced video in calls) ----
     if (data.type === 'call:media') {
       if (!wsRateOk(username, 'call-media', 120, 60 * 1000)) {
         return wsSend(ws, { type: 'call:media-error', room: String(data.room || ''), error: 'درخواست زیاد — کمی صبر کن' });
       }
       const room = String(data.room || '');
-      if (!room || !canAccess(room, username)) {
+      if (!room || (!canAccess(room, username) && !spaceCanAccess(room, username))) {
         return wsSend(ws, { type: 'call:media-error', room, error: 'دسترسی به این تماس نیست' });
       }
       if (!callMediaIsVip(username)) {
@@ -7631,6 +8047,7 @@ wss.on('connection', (ws, req) => {
       const stored = online.get(username);
       if (stored && stored.ws === ws) {
         online.delete(username);
+        try { spaceOnDisconnect(username); } catch (e) {}
       }
       const u = db.users.find((x) => x.username === username);
       if (u) { u.lastSeen = Date.now(); saveDB(); }

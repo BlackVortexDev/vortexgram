@@ -1500,6 +1500,7 @@ const NAV = [
   { id: 'channels', label: 'کانال‌ها', icon: 'megaphone' },
   { id: 'discover', label: 'کشف', icon: 'compass' },
   { id: 'feed', label: 'فید', icon: 'globe' },
+  { id: 'spaces', label: 'اتاق‌های صوتی زنده', icon: 'mic' },
   { id: 'ai', label: 'دستیار هوشمند', icon: 'sparkles' },
   { id: 'cloud', label: 'حافظه ابری', icon: 'cloud' },
   { id: 'docs', label: 'نوشته‌ها', icon: 'file-text' },
@@ -1547,7 +1548,7 @@ function renderConvEmpty() {
 /* The drawer is a stack of cards like every other list in the app, so the 18
    destinations are grouped under section labels instead of one flat run. */
 const NAV_GROUPS = [
-  { title: 'ناوبری', ids: ['chats', 'contacts', 'communities', 'channels', 'discover', 'feed'] },
+  { title: 'ناوبری', ids: ['chats', 'contacts', 'communities', 'channels', 'discover', 'feed', 'spaces'] },
   { title: 'ابزارها', ids: ['ai', 'cloud', 'docs', 'tasks', 'calendar', 'bookmarks', 'saved'] },
   { title: 'مدیریت', ids: ['users', 'signups', 'stats', 'audit', 'reports'] },
   { title: 'حساب', ids: ['settings'] },
@@ -2000,6 +2001,7 @@ function connectWS(force) {
   ws.onclose = () => {
     _wsConnecting = false;
     try { if (window.VXDocCollab && window.VXDocCollab.onSocketClose) window.VXDocCollab.onSocketClose(); } catch (e) {}
+    try { if (window.VXSpaces && window.VXSpaces.onSocketClose) window.VXSpaces.onSocketClose(); } catch (e) {}
     if (token !== _wsConnToken || state.ws !== ws) {
       if (state.ws === ws) state.ws = null;
       return;
@@ -2058,6 +2060,9 @@ function handleWS(d) {
   if (window.VXDocCollab && typeof window.VXDocCollab.onSocketMessage === 'function' && /^doc-/.test(String(d && d.type || ''))) {
     try { window.VXDocCollab.onSocketMessage(d); } catch (e) {}
   }
+  if (window.VXSpaces && typeof window.VXSpaces.onSocketMessage === 'function' && /^spaces?-/.test(String(d && d.type || ''))) {
+    try { window.VXSpaces.onSocketMessage(d); } catch (e) {}
+  }
   switch (d.type) {
     case 'ready': state.me = d.me; state.groups = d.groups || []; state.chatState = d.chatState || {}; state.readState = d.readState || {}; state.pinned = d.pinned || {}; state.dmRooms = d.dmRooms || []; for (const [rid, pv] of Object.entries(d.previews || {})) { const pr = state.rooms[rid] || (state.rooms[rid] = { messages: [], last: null, unread: 0 }); if (pr.messages.length && !pr.previewOnly) { if (pv && (!pr.last || pv.time > pr.last.time)) { const idx = pr.messages.findIndex((m) => m.id === pv.id); if (idx >= 0) pr.messages[idx] = pv; else { pr.messages.push(pv); pr.lastSync = Date.now(); } pr.last = pv; } pr.unread = pv && (pv.unread !== undefined) ? pv.unread : pr.unread; } else { pr.messages = pv ? [pv] : []; pr.last = pv || null; pr.unread = pv ? (pv.unread || 0) : 0; pr.previewOnly = true; } } loadReactionConfig(); loadAiConfig(); loadTranslations(); loadTranscripts(); syncFoldersFromServer(); renderNav(); renderDock(); buildChatList(); scheduleRoomsPersist(); handleInviteFollow(); handleGroupInvite();
       /* Phase 6: `ready` repeats on every socket reconnect. Nothing here may
@@ -2084,6 +2089,7 @@ function handleWS(d) {
       try { if (window.VXSmart && window.VXSmart.init) window.VXSmart.init(); } catch (e) {}
       try { if (window.VXThreads && window.VXThreads.init) window.VXThreads.init(); } catch (e) {}
       try { if (window.VXDocCollab && window.VXDocCollab.onSocketOpen) window.VXDocCollab.onSocketOpen(); } catch (e) {}
+      try { if (window.VXSpaces && window.VXSpaces.onSocketOpen) window.VXSpaces.onSocketOpen(); } catch (e) {}
       break;
     case 'users': state.users = d.users || []; scheduleChatListRefresh(); break;
     case 'pong': wsPongAt = Date.now(); break;
@@ -11198,6 +11204,7 @@ function renderView(id, opts) {
   else if (id === 'discover') { renderDiscover(wrap); }
   else if (id === 'cloud') { vxEmptyPane(wrap, { title: 'ابر ذخیره‌سازی فعال نیست', sub: 'در این نسخه فایل‌ها روی همین سرور نگه‌داری می‌شوند.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
   else if (id === 'feed') { if (window.VXFeed && window.VXFeed.render) window.VXFeed.render(wrap); else vxEmptyPane(wrap, { title: 'فید آماده نیست', sub: 'کمی بعد دوباره سر بزن.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
+  else if (id === 'spaces') { if (window.VXSpaces && window.VXSpaces.renderList) window.VXSpaces.renderList(wrap); else vxEmptyPane(wrap, { title: 'اتاق‌های صوتی آماده نیست', sub: 'صفحه را دوباره بارگذاری کنید.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
   else if (id === 'docs') { if (window.VXDocs && window.VXDocs.renderList) window.VXDocs.renderList(wrap); else vxEmptyPane(wrap, { title: 'نوشته‌ها آماده نیست', sub: 'صفحه را دوباره بارگذاری کنید.', action: 'بازگشت به چت‌ها', actionIcon: 'message-square' }); }
   else if (id === 'tasks') { renderTasks(wrap); }
   else if (id === 'calendar') { renderCalendar(wrap); }
@@ -13902,6 +13909,7 @@ const VX_FULL_OVERLAYS = [
   { sel: '.ve-pop', close: '_vxClose' },         /* ادیتور ویدیو و مبدل GIF */
   { sel: '.modal-overlay', close: '_vxClose' },  /* مودال‌های عمومی */
   { sel: '.vx-docs-overlay', close: '_vxClose' }, /* ادیتور/خوانندهٔ نوشته‌ها */
+  { sel: '.vx-spaces-overlay', close: '_vxClose' }, /* اتاق صوتی زنده */
 ];
 /* وضعیت فعلی صفحه برای ذخیره در history: کدام nav، کدام room و کدام صفحه */
 function navSnapshot() {
@@ -13909,7 +13917,7 @@ function navSnapshot() {
   return { vx: 1, nav: state.nav || 'chats', room: state.room || null, view: v || null };
 }
 /* بازگرداندن صفحه‌ای که کاربر قبل از این یکی باز کرده بود (چت قبلی، لیست چت یا /app) */
-const _NAV_IDS = ['ai', 'cloud', 'docs', 'tasks', 'calendar', 'contacts', 'settings', 'admin', 'profile'];
+const _NAV_IDS = ['ai', 'cloud', 'docs', 'tasks', 'calendar', 'contacts', 'settings', 'admin', 'profile', 'spaces'];
 function restoreNav(s) {
   if (!s || s.vx !== 1) return false;
   /* لایه‌های رویی (اطلاعات چت، پروفایل، منوها) سطحبندی بستن خودشان را دارند */
@@ -16459,7 +16467,11 @@ function handleWSCall(d) {
         break;
       case 'call:media':
       case 'call:media-error':
-        if (window.VXCallMedia && typeof window.VXCallMedia.onSignal === 'function') window.VXCallMedia.onSignal(d);
+        if (String(d.room || '').startsWith('space:')) {
+          if (window.VXSpaces && typeof window.VXSpaces.onSignal === 'function') window.VXSpaces.onSignal(d);
+        } else if (window.VXCallMedia && typeof window.VXCallMedia.onSignal === 'function') {
+          window.VXCallMedia.onSignal(d);
+        }
         break;
     }
   } catch (e) { console.error('handleWSCall error:', e); }
