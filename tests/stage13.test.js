@@ -24,3 +24,28 @@ test('stage 13 · item 2: empty folder badges stay hidden and labels/counts stay
     assert.ok(app.includes("label: '" + label + "'"), 'smart folder label present: ' + label);
   }
 });
+
+test('stage 13 · item 3: viewer top scrim, separated caption and clearer glass reply bar', () => {
+  const js = read('public/stories.js');
+  const css = read('public/tg/stories.css');
+  const tokens = read('public/tg/tokens.css');
+
+  // markup: the top bar is a gradient scrim, not a .vx-sg glass band; caption
+  // and reply bar no longer share the generic glass helper.
+  assert.ok(js.includes('<div class="vx-story-top">') && !js.includes('vx-story-top vx-sg'), 'top bar has its own scrim, not vx-sg');
+  assert.ok(js.includes('<div class="vx-story-caption hidden"') && !js.includes('vx-story-caption vx-sg'), 'caption separated from glass helper');
+  assert.ok(js.includes('<form class="vx-story-reply"') && !js.includes('vx-story-reply vx-sg'), 'reply bar styled on its own');
+
+  // CSS: token-driven gradient (no literal gradients in stories.css)
+  assert.match(css, /\.vx-story-top\s*\{[^}]*min-block-size:\s*132px[^}]*background:\s*var\(--tg-story-top-scrim\)/s, 'top scrim is 132px tall and token-driven');
+  assert.match(css, /\.vx-story-caption\s*\{[^}]*background:\s*var\(--tg-story-caption-bg\)/s, 'caption has its own surface');
+  assert.match(css, /\.vx-story-reply\s*\{[^}]*background:\s*var\(--tg-story-reply-bg\)/s, 'reply bar has a clearer glass surface');
+  assert.match(css, /\.vx-story-reply\s*\{[^}]*inset 0 0 0 1px var\(--tg-story-reply-edge\)/s, 'reply bar gets a clearer edge');
+
+  // tokens exist for dark, day and prefers-light
+  const topCount = (tokens.match(/--tg-story-top-scrim:/g) || []).length;
+  const replyCount = (tokens.match(/--tg-story-reply-bg:/g) || []).length;
+  assert.ok(topCount >= 3 && replyCount >= 3, 'scrim and reply tokens declared for all theme blocks');
+  assert.ok(/--tg-story-top-scrim:\s*linear-gradient\(180deg/.test(tokens), 'scrim token is a vertical gradient');
+  assert.ok(!/linear-gradient|radial-gradient|conic-gradient/.test(css), 'stories.css remains gradient-literal free');
+});

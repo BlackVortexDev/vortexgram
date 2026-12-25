@@ -467,7 +467,7 @@
           '<video class="vx-story-vid hidden" data-st="vid" playsinline preload="metadata"></video>' +
           '<div class="vx-story-broken hidden" data-st="broken"><span data-st="broken-txt">تصویر استوری بارگذاری نشد</span></div>' +
         '</div>' +
-        '<div class="vx-story-top vx-sg">' +
+        '<div class="vx-story-top">' +
           '<div class="vx-story-bars" data-st="bars" aria-hidden="true"></div>' +
           '<div class="vx-story-who">' +
             '<span class="vx-story-who-av" data-st="av"></span>' +
@@ -476,7 +476,7 @@
           '<button type="button" class="vx-story-iconbtn" data-st="close" aria-label="بستن استوری">' + icon('x') + '</button>' +
         '</div>' +
         '<div class="vx-story-bottom">' +
-          '<div class="vx-story-caption vx-sg hidden" data-st="caption" dir="auto"></div>' +
+          '<div class="vx-story-caption hidden" data-st="caption" dir="auto"></div>' +
           '<div class="vx-story-own hidden" data-st="own">' +
             '<button type="button" class="vx-story-glassbtn vx-sg" data-st="views-btn" aria-expanded="false">' + icon('eye') + '<span data-st="views-txt"></span></button>' +
             '<button type="button" class="vx-story-iconbtn vx-sg" data-st="add" aria-label="افزودن استوری تازه">' + icon('plus') + '</button>' +
@@ -484,7 +484,7 @@
           '</div>' +
           '<div class="vx-story-other hidden" data-st="other">' +
             '<div class="vx-story-reactions" data-st="reacts" role="toolbar" aria-label="واکنش سریع"></div>' +
-            '<form class="vx-story-reply vx-sg" data-st="reply-form" autocomplete="off">' +
+            '<form class="vx-story-reply" data-st="reply-form" autocomplete="off">' +
               '<input data-st="reply-input" type="text" maxlength="' + CAPTION_MAX + '" placeholder="پاسخ به استوری…" aria-label="پاسخ به استوری" autocomplete="off">' +
               '<button type="submit" class="vx-story-send" data-st="reply-send" aria-label="ارسال پاسخ" disabled>' + icon('send') + '</button>' +
             '</form>' +

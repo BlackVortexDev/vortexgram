@@ -369,7 +369,9 @@ body.vx-story-open { overscroll-behavior: none; }
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: calc(10px + env(safe-area-inset-top, 0px)) 10px 6px;
+  min-block-size: 132px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 10px 26px;
+  background: var(--tg-story-top-scrim);
   pointer-events: none;
 }
 .vx-story-top > * { pointer-events: auto; }
@@ -483,13 +485,17 @@ body.vx-story-open { overscroll-behavior: none; }
   margin-block-start: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
   min-inline-size: 0;
 }
 .vx-story-caption {
-  padding: 8px 12px;
+  padding: 9px 13px;
   border-radius: var(--tg-r-16);
+  background: var(--tg-story-caption-bg);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: var(--tg-glass-shadow), inset 0 0 0 1px var(--tg-story-caption-edge);
   font-size: var(--tg-fs-13);
   line-height: 1.7;
   color: var(--tg-lg-text);
@@ -505,7 +511,7 @@ body.vx-story-open { overscroll-behavior: none; }
   gap: 6px;
   min-inline-size: 0;
 }
-.vx-story-other { flex-direction: column; align-items: stretch; }
+.vx-story-other { flex-direction: column; align-items: stretch; gap: 8px; }
 .vx-story-own { justify-content: flex-end; flex-wrap: wrap; }
 
 .vx-story-glassbtn {
@@ -594,19 +600,19 @@ body.vx-story-open { overscroll-behavior: none; }
   display: flex;
   align-items: center;
   gap: 6px;
-  min-block-size: 50px;
-  padding: 3px 4px 3px 14px;
+  min-block-size: 54px;
+  padding: 4px 4px 4px 16px;
   border-radius: var(--tg-r-pill);
-  background: var(--tg-lg-bg);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
-  box-shadow: var(--tg-glass-shadow), inset 0 0 0 1px var(--tg-lg-edge);
+  background: var(--tg-story-reply-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  backdrop-filter: blur(24px) saturate(190%);
+  box-shadow: var(--tg-glass-shadow), inset 0 0 0 1px var(--tg-story-reply-edge);
   color: var(--tg-lg-text);
 }
 .vx-story-reply input {
   flex: 1 1 auto;
   min-inline-size: 0;
-  min-block-size: 42px;
+  min-block-size: 44px;
   border: 0;
   outline: none;
   background: transparent;
@@ -615,7 +621,7 @@ body.vx-story-open { overscroll-behavior: none; }
   line-height: 1.6;
   padding: 0 4px;
 }
-.vx-story-reply input::placeholder { color: var(--tg-lg-text2); opacity: 1; }
+.vx-story-reply input::placeholder { color: var(--tg-lg-text2); opacity: .92; }
 .vx-story-reply input:focus-visible { outline: none; }
 .vx-story-send {
   flex: none;
