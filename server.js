@@ -4520,8 +4520,19 @@ const STORY_CAPTION_MAX = 300;
 const STORY_REPLY_MAX = 300;
 const STORY_PER_USER_MAX = 20;
 const STORY_TOTAL_MAX = 2000;
-const STORY_PRIVACY = new Set(['everyone', 'contacts']);
+const STORY_PRIVACY = new Set(['everyone', 'contacts', 'selected']);
+const STORY_KINDS = new Set(['image', 'video']);
+const STORY_AUDIENCE_MAX = 100;
 const STORY_REACTIONS = new Set(['❤️', '🔥', '👏', '😂', '😮', '😢', '👍']);
+const STORY_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)(?:[?#]|$)/i;
+const STORY_VIDEO_EXT_RE = /\.(mp4|webm)(?:[?#]|$)/i;
+function storyMediaKind(media) {
+  return STORY_VIDEO_EXT_RE.test(String(media || '')) ? 'video' : 'image';
+}
+function storyMediaMatchesKind(media, kind) {
+  if (kind === 'video') return STORY_VIDEO_EXT_RE.test(String(media || ''));
+  return STORY_IMAGE_EXT_RE.test(String(media || ''));
+}
 
 function storyArr() {
   if (!Array.isArray(db.stories)) db.stories = [];
@@ -4551,14 +4562,16 @@ function storyBlocked(a, b) {
 }
 /* Visibility is strict: the author always sees their own story; everyone sees
    "everyone" stories unless either side blocked the other; "contacts" requires
-   the author or viewer to have the other in their address book. Admins do NOT
-   bypass story privacy. */
+   the author or viewer to have the other in their address book; "selected"
+   requires the viewer to be explicitly listed in the author-chosen audience.
+   Admins do NOT bypass story privacy. */
 function storyVisibleTo(st, viewer) {
   if (!st || !viewer) return false;
   if (st.author === viewer) return true;
   const author = feedUser(st.author);
   if (!author || author.banned) return false;
   if (storyBlocked(st.author, viewer)) return false;
+  if (st.privacy === 'selected') return Array.isArray(st.audience) && st.audience.includes(viewer);
   if (st.privacy === 'contacts') return storyIsContact(st.author, viewer);
   return st.privacy === 'everyone';
 }
@@ -4576,14 +4589,16 @@ function storyView(st, viewer) {
   const reacts = (st.reactions && typeof st.reactions === 'object') ? st.reactions : {};
   const names = Object.keys(viewers);
   const out = {
-    id: st.id, media: st.media, caption: st.caption || '',
+    id: st.id, media: st.media, kind: st.kind === 'video' ? 'video' : 'image',
+    caption: st.caption || '',
     createdAt: st.createdAt, expiresAt: st.expiresAt,
     own, viewed: own || !!viewers[viewer],
-    views: names.length,
     reactCounts: storyCounts(st),
     myReaction: reacts[viewer] || null,
   };
   if (own) {
+    out.views = names.length;
+    out.audience = Array.isArray(st.audience) ? st.audience.slice(0, STORY_AUDIENCE_MAX) : [];
     out.viewers = names
       .map((name) => ({ user: feedUserCard(name, viewer), at: Number(viewers[name]) || 0 }))
       .sort((a, b) => b.at - a.at).slice(0, 60);
@@ -4647,12 +4662,33 @@ app.post('/api/stories', auth, (req, res) => {
   if (caption.length > STORY_CAPTION_MAX) return res.status(413).json({ error: 'متن استوری بیش از حد طولانی است' });
   const privacy = body.privacy === undefined || body.privacy === null || body.privacy === '' ? 'contacts' : String(body.privacy);
   if (!STORY_PRIVACY.has(privacy)) return res.status(400).json({ error: 'محدودهٔ نمایش استوری نامعتبر است' });
+  const kindRaw = body.kind === undefined || body.kind === null || body.kind === '' ? storyMediaKind(media) : String(body.kind);
+  if (!STORY_KINDS.has(kindRaw)) return res.status(400).json({ error: 'نوع استوری نامعتبر است' });
+  if (!storyMediaMatchesKind(media, kindRaw)) {
+    return res.status(400).json({ error: kindRaw === 'video' ? 'ویدئوی استوری باید MP4 یا WebM باشد' : 'تصویر استوری نامعتبر است' });
+  }
+  let audience = [];
+  if (privacy === 'selected') {
+    if (!Array.isArray(body.audience)) return res.status(400).json({ error: 'مخاطبان استوری را انتخاب کن' });
+    const seen = new Set();
+    for (const raw of body.audience) {
+      if (typeof raw !== 'string') continue;
+      const uname = raw.replace(/^@/, '').trim();
+      if (!uname || uname === req.user.username || seen.has(uname)) continue;
+      const target = feedUser(uname);
+      if (!target || target.banned) continue;
+      seen.add(uname);
+      if (seen.size >= STORY_AUDIENCE_MAX) break;
+    }
+    audience = [...seen];
+    if (!audience.length) return res.status(400).json({ error: 'حداقل یک مخاطب انتخاب کن' });
+  }
   const now = Date.now();
   storyPrune(now);
   const mine = storyArr().filter((st) => st.author === req.user.username && st.expiresAt > now);
   if (mine.length >= STORY_PER_USER_MAX) return res.status(400).json({ error: 'حداکثر ' + STORY_PER_USER_MAX + ' استوری فعال داری' });
   const story = {
-    id: crypto.randomUUID(), author: req.user.username, media, caption, privacy,
+    id: crypto.randomUUID(), author: req.user.username, media, kind: kindRaw, caption, privacy, audience,
     createdAt: now, expiresAt: now + STORY_TTL_MS, viewers: {}, reactions: {},
   };
   const arr = storyArr();
@@ -4689,7 +4725,8 @@ app.post('/api/stories/:id/view', auth, (req, res) => {
     saveDB();
     notifyUser(st.author, { type: 'story:view', storyId: st.id, count: Object.keys(st.viewers).length });
   }
-  res.json({ ok: true, views: Object.keys(st.viewers).length, added });
+  /* Viewer counters are private to the story owner. */
+  res.json({ ok: true, added });
 });
 
 app.post('/api/stories/:id/react', auth, (req, res) => {

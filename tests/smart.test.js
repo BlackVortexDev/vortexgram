@@ -214,7 +214,7 @@ test('smart client version sync with index.html and service worker', () => {
     'tg/smart.css?v=1',
     'smart.js?v=1',
     'feed.js?v=3',
-    'stories.js?v=2',
+    'stories.js?v=3',
   ]) {
     assert.ok(html.includes(asset), 'index.html references ' + asset);
     assert.ok(sw.includes('"/' + asset + '"'), 'sw.js SHELL caches ' + asset);

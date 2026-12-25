@@ -1,8 +1,9 @@
 // Stories (stage 5) API + WS regression tests — spawned server.
 // Run: node --test tests/stories.test.js
-// Covers auth, media validation, 24h expiry pruning, contacts/everyone privacy,
-// blocks, views, viewers list, reactions, DM replies, delete ownership, rate
-// limit and WS events (stories-changed / story:view / story:react / message).
+// Covers auth, media validation, 24h expiry pruning, contacts/everyone/selected
+// privacy, video stories, blocks, owner-only views/viewers, reactions, DM
+// replies, delete ownership, rate limit and WS events (stories-changed /
+// story:view / story:react / message).
 
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -100,12 +101,54 @@ function waitFor(inbox, waiters, pred, ms) {
   });
 }
 
+test('stories client: gradient ring, video, audience picker, owner-only counters, version sync', () => {
+  const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+  const js = read('public/stories.js');
+  const css = read('public/tg/stories.css');
+  const html = read('public/index.html');
+  const sw = read('public/sw.js');
+  const server = read('server.js');
+
+  // backend enforcement
+  assert.ok(server.includes("new Set(['everyone', 'contacts', 'selected'])"), 'selected privacy accepted');
+  assert.ok(server.includes("st.privacy === 'selected'") && server.includes('st.audience.includes(viewer)'), 'audience enforced server-side');
+  assert.ok(server.includes("STORY_KINDS = new Set(['image', 'video'])") && server.includes('storyMediaMatchesKind'), 'video story kind validated');
+  assert.ok(server.includes('out.views = names.length') && !/out\.views:\s*names\.length/.test(server), 'viewer counters only in the owner branch');
+
+  // client features
+  assert.ok(js.includes('function gradientRingSvg') && js.includes('vx-story-ring-grad') && js.includes('linearGradient'), 'gradient ring for new stories');
+  assert.ok(js.includes('data-st-mode="video"') && js.includes('vx-story-vid') && js.includes("kind: modeSnapshot === 'video' ? 'video' : 'image'"), 'video story composer + viewer');
+  assert.ok(js.includes('data-st-priv="selected"') && js.includes('vx-story-audience-list') && js.includes("if (privacySnapshot === 'selected') body.audience"), 'audience selection UI wired to API');
+  assert.ok(js.includes('loadAudienceContacts') && js.includes("'/contacts'"), 'audience picker loads contacts');
+  assert.ok(js.includes('if (own) {') && js.includes("updateViewsText"), 'viewer count UI is covered by own-story branch');
+
+  // css constraints (token-only + touch + reduced motion)
+  assert.ok(css.includes('.vx-story-ring-grad') && css.includes('.vx-story-vid') && css.includes('.vx-story-audience'), 'new story styles present');
+  assert.ok(css.includes('44px') && css.includes('prefers-reduced-motion: reduce') && css.includes('inset-inline'), 'touch/motion/RTL rules kept');
+  assert.ok(!/linear-gradient|radial-gradient|conic-gradient/.test(css), 'no CSS gradients in stories.css');
+  assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i.test(css), 'no colour literals in stories.css');
+  for (const m of css.matchAll(/box-shadow\s*:\s*([^;]+);/gi)) {
+    const val = m[1].trim();
+    assert.ok(/^(var\(--tg-(glass|shadow)-|0\b|none\b|inset\b)/i.test(val), 'stories box-shadow token-only: ' + val);
+  }
+
+  // version sync
+  assert.ok(html.includes('stories.js?v=3'), 'index loads stories.js v3');
+  assert.ok(html.includes('tg/stories.css?v=3'), 'index links stories.css v3');
+  const cacheN = Number((sw.match(/vortex-v(\d+)/) || [])[1] || 0);
+  assert.ok(cacheN >= 494, 'SW cache bumped to at least 494');
+  assert.ok(sw.includes('/stories.js?v=3') && sw.includes('/tg/stories.css?v=3'), 'SHELL includes bumped story assets');
+});
+
 test('stories API + WS: privacy, views, reactions, replies, delete, rate limit', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-stories-'));
   const dbFile = seedDb(tmp);
   const uploadName = 'story-test-' + Date.now() + '.png';
   const uploadUrl = '/uploads/' + uploadName;
+  const videoName = 'story-test-' + Date.now() + '.mp4';
+  const videoUrl = '/uploads/' + videoName;
   fs.writeFileSync(path.join(UPLOAD_DIR, uploadName), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+  fs.writeFileSync(path.join(UPLOAD_DIR, videoName), Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]));
   const child = startServer({ DB_FILE: dbFile, PORT: String(PORT) });
   const sockets = [];
   try {
@@ -143,6 +186,15 @@ test('stories API + WS: privacy, views, reactions, replies, delete, rate limit',
     assert.strictEqual((await call('tokenAlice', 'POST', '/api/stories', { media: '/uploads/nope-' + Date.now() + '.png' })).status, 400, 'missing upload rejected');
     assert.strictEqual((await call('tokenAlice', 'POST', '/api/stories', { media: uploadUrl, privacy: 'friends' })).status, 400, 'bad privacy rejected');
     assert.strictEqual((await call('tokenAlice', 'POST', '/api/stories', { media: uploadUrl, caption: 'x'.repeat(301) })).status, 413, 'long caption rejected');
+    // selected privacy requires a non-empty audience (use dave's bucket; alice is
+    // kept below the 10/min post limit for the happy-path stories)
+    assert.strictEqual((await call('tokenDave', 'POST', '/api/stories', { media: uploadUrl, privacy: 'selected' })).status, 400, 'selected without audience rejected');
+    assert.strictEqual((await call('tokenDave', 'POST', '/api/stories', { media: uploadUrl, privacy: 'selected', audience: [] })).status, 400, 'selected with empty audience rejected');
+    assert.strictEqual((await call('tokenDave', 'POST', '/api/stories', { media: uploadUrl, privacy: 'selected', audience: ['nobody'] })).status, 400, 'selected with only unknown user rejected');
+    // kind/extension mismatch is rejected
+    assert.strictEqual((await call('tokenDave', 'POST', '/api/stories', { media: uploadUrl, kind: 'video' })).status, 400, 'image url cannot be a video story');
+    assert.strictEqual((await call('tokenDave', 'POST', '/api/stories', { media: videoUrl, kind: 'image' })).status, 400, 'video url cannot be an image story');
+    assert.strictEqual((await call('tokenDave', 'POST', '/api/stories', { media: videoUrl, kind: 'gif' })).status, 400, 'bad kind rejected');
 
     // 4) WS listeners
     const aliceWs = await wsConnect(PORT, 'tokenAlice'); sockets.push(aliceWs);
@@ -184,26 +236,54 @@ test('stories API + WS: privacy, views, reactions, replies, delete, rate limit',
     assert.strictEqual((await call('tokenBob', 'POST', '/api/stories/nope/view')).status, 404);
     assert.strictEqual((await call('tokenCarol', 'POST', '/api/stories/' + pubStory.id + '/view')).status, 404, 'blocked viewer gets 404');
 
-    // 7) views: bob views, dedup, alice notified, viewers shown to owner only
+    // 7) views: bob views, dedup, alice notified, counters shown to owner only
     r = await call('tokenBob', 'POST', '/api/stories/' + contactsStory.id + '/view');
     assert.strictEqual(r.status, 200);
     assert.strictEqual(r.d.added, true);
-    assert.strictEqual(r.d.views, 1);
+    assert.strictEqual(r.d.views, undefined, 'viewer response must not expose the view counter');
     const viewEvt = await aliceWs.wait((d) => d.type === 'story:view' && d.storyId === contactsStory.id);
     assert.ok(viewEvt, 'owner receives story:view');
     assert.strictEqual(viewEvt.count, 1);
     r = await call('tokenBob', 'POST', '/api/stories/' + contactsStory.id + '/view');
     assert.strictEqual(r.d.added, false, 'repeat view is deduplicated');
-    assert.strictEqual(r.d.views, 1);
+    assert.strictEqual(r.d.views, undefined, 'dedup response hides views too');
     r = await call('tokenBob', 'GET', '/api/stories');
     const bobSeen = r.d.groups[0].stories.find((s) => s.id === contactsStory.id);
     assert.strictEqual(bobSeen.viewed, true);
+    assert.strictEqual(bobSeen.views, undefined, 'view count hidden from non-owners');
     assert.strictEqual(bobSeen.viewers, undefined, 'viewers list hidden from viewers');
     r = await call('tokenAlice', 'GET', '/api/stories');
     const ownSeen = r.d.groups[0].stories.find((s) => s.id === contactsStory.id);
     assert.strictEqual(ownSeen.views, 1);
     assert.strictEqual(ownSeen.viewers.length, 1);
     assert.strictEqual(ownSeen.viewers[0].user.username, 'bob');
+    // self view keeps owner counters
+    r = await call('tokenAlice', 'POST', '/api/stories/' + contactsStory.id + '/view');
+    assert.strictEqual(r.d.self, true);
+    assert.strictEqual(r.d.views, 1);
+
+    // 7b) selected audience: only dave sees it (not bob, not blocked carol)
+    r = await call('tokenAlice', 'POST', '/api/stories', { media: uploadUrl, caption: 'فقط برای دیو', privacy: 'selected', audience: ['dave', 'nobody'] });
+    assert.strictEqual(r.status, 201);
+    const selectedStory = r.d.story;
+    assert.deepStrictEqual(selectedStory.audience, ['dave'], 'audience is sanitized');
+    r = await call('tokenDave', 'GET', '/api/stories');
+    assert.ok(r.d.groups.some((g) => g.username === 'alice' && g.stories.some((s) => s.id === selectedStory.id)), 'selected viewer sees story');
+    const daveSelected = r.d.groups.find((g) => g.username === 'alice').stories.find((s) => s.id === selectedStory.id);
+    assert.strictEqual(daveSelected.views, undefined);
+    assert.strictEqual(daveSelected.audience, undefined, 'audience list hidden from non-owners');
+    r = await call('tokenBob', 'GET', '/api/stories');
+    assert.ok(!r.d.groups.some((g) => g.username === 'alice' && g.stories.some((s) => s.id === selectedStory.id)), 'non-selected contact cannot see selected story');
+    assert.strictEqual((await call('tokenBob', 'POST', '/api/stories/' + selectedStory.id + '/view')).status, 404, 'non-selected view rejected');
+    assert.strictEqual((await call('tokenCarol', 'POST', '/api/stories/' + selectedStory.id + '/view')).status, 404, 'blocked user still cannot see selected story');
+
+    // 7c) short video story: stored with kind=video
+    assert.strictEqual((await call('tokenBob', 'POST', '/api/stories', { media: videoUrl, privacy: 'everyone' })).status, 201, 'video story accepted');
+    r = await call('tokenBob', 'GET', '/api/stories');
+    const videoStory = r.d.groups.find((g) => g.username === 'bob').stories[0];
+    assert.strictEqual(videoStory.kind, 'video');
+    assert.strictEqual(videoStory.media, videoUrl);
+    assert.strictEqual((await call('tokenBob', 'DELETE', '/api/stories/' + videoStory.id)).status, 200);
 
     // 8) reactions
     assert.strictEqual((await call('tokenBob', 'POST', '/api/stories/' + pubStory.id + '/react', { emoji: '💩' })).status, 400, 'unknown emoji rejected');
@@ -262,6 +342,7 @@ test('stories API + WS: privacy, views, reactions, replies, delete, rate limit',
     for (const s of sockets) { try { s.ws.close(); } catch (e) {} }
     try { child.kill(); } catch (e) {}
     try { fs.unlinkSync(path.join(UPLOAD_DIR, uploadName)); } catch (e) {}
+    try { fs.unlinkSync(path.join(UPLOAD_DIR, videoName)); } catch (e) {}
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
   }
 });
