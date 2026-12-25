@@ -7799,6 +7799,7 @@ function previewsFor(username) {
     out[rid] = {
       id: last.id, from: last.from, fromName: last.fromName, kind: last.kind,
       content: last.content, name: last.name, time: last.time, unread,
+      ...(last.storyReply ? { storyReply: true } : {}),
     };
   }
   return out;

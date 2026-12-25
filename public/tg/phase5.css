@@ -66,7 +66,9 @@
     height: auto !important;
     z-index: auto !important;
     transform: none !important;
-    display: block !important;
+    display: flex !important;
+    flex-direction: column !important;
+    min-height: 0 !important;
     border: 0 !important;
     border-inline-end: 1px solid var(--vx-hairline) !important;
     background: var(--tg-bg) !important;

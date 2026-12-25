@@ -262,6 +262,8 @@ html[data-theme="day"] #chat-list-column .cl-tab.active::after {
 #chat-list-column #cl-items {
   margin-top: 0 !important;
   padding-top: var(--cl-chrome-h, 152px) !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
 }
 
 /* ── view pages (settings, contacts, channels, communities…) ──────────────── */

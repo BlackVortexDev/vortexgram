@@ -2774,7 +2774,15 @@ function previewText(m) {
   if (m.kind === 'doc') return '📄 ' + ((m.doc && m.doc.title) || m.content || 'سند');
   if (m.kind === 'location') return '📍 ' + ((m.geo && m.geo.label) || (m.content || 'موقعیت')).slice(0, 50);
   if (m.kind === 'contact') return '👤 ' + (((m.contact && (m.contact.name || m.contact.username)) || m.content || 'مخاطب'));
-  const text = String(m.content || '');
+  let text = String(m.content || '');
+  // Story replies are stored as «reply to story <name>: «caption»\n<text>».
+  // The chat list shows a single-line preview of the actual reply text.
+  if (m.storyReply) {
+    const nl = text.indexOf('\n');
+    const reply = (nl >= 0 ? text.slice(nl + 1) : text).replace(/\s+/g, ' ').trim();
+    return ('↩ پاسخ به استوری' + (reply ? ': ' + reply : '')).slice(0, 80);
+  }
+  text = text.replace(/\s+/g, ' ').trim();
   // لینکهای دعوت طولانی در پیشنمایش لیست چت، کد دعوت را از چپ میبریدند.
   // نمایش برچسب کوتاه فارسی و جداسازی directional، هم خوانایی و هم ellipsis درست را حفظ میکند.
   if (/\/join\//i.test(text)) return 'پیوند دعوت';

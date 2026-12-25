@@ -75,7 +75,7 @@ function wsConnect(port, token) {
     const to = setTimeout(() => reject(new Error('ws auth timeout')), 8000);
     ws.addEventListener('message', (ev) => {
       let d; try { d = JSON.parse(ev.data); } catch { return; }
-      if (d.type === 'ready') { clearTimeout(to); resolve({ ws, inbox, wait: (pred, ms) => waitFor(inbox, waiters, pred, ms || 4000), send: (o) => ws.send(JSON.stringify(o)) }); return; }
+      if (d.type === 'ready') { clearTimeout(to); resolve({ ws, inbox, wait: (pred, ms) => waitFor(inbox, waiters, pred, ms || 4000), send: (o) => ws.send(JSON.stringify(o)), ready: d }); return; }
       if (d.type === 'auth-failed') { clearTimeout(to); reject(new Error('ws auth failed')); return; }
       const wi = waiters.findIndex((w) => w.pred(d));
       if (wi >= 0) {
@@ -124,6 +124,14 @@ test('stories client: gradient ring, video, audience picker, owner-only counters
 
   // css constraints (token-only + touch + reduced motion)
   assert.ok(css.includes('.vx-story-ring-grad') && css.includes('.vx-story-vid') && css.includes('.vx-story-audience'), 'new story styles present');
+  // Stage 13: story reply previews, list scrolling and ring scoping
+  const appJs = read('public/app.js');
+  assert.ok(appJs.includes('m.storyReply') && appJs.includes('پاسخ به استوری'), 'story reply preview uses the reply text');
+  assert.ok(server.includes('...(last.storyReply ? { storyReply: true } : {})'), 'server previews preserve storyReply');
+  const shellCss = read('public/tg/screenshell.css');
+  const phase5Css = read('public/tg/phase5.css');
+  assert.ok(css.includes('.vx-story-bubble .vx-story-ring {'), 'rail ring styles scoped away from chat rows');
+  assert.ok(/flex-direction:\s*column/.test(phase5Css) && shellCss.includes('flex: 1 1 auto !important'), 'chat list column fills the viewport on wide screens');
   assert.ok(css.includes('44px') && css.includes('prefers-reduced-motion: reduce') && css.includes('inset-inline'), 'touch/motion/RTL rules kept');
   assert.ok(!/linear-gradient|radial-gradient|conic-gradient/.test(css), 'no CSS gradients in stories.css');
   assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i.test(css), 'no colour literals in stories.css');
@@ -321,6 +329,12 @@ test('stories API + WS: privacy, views, reactions, replies, delete, rate limit',
     assert.ok(r.d.message.content.includes('برای همه'));
     const dmEvt = await aliceWs.wait((d) => d.type === 'message' && d.message && d.message.roomId === 'dm:alice|bob' && d.message.content.includes('چه عکس قشنگی'));
     assert.ok(dmEvt, 'reply delivered to owner as a normal DM message');
+    assert.strictEqual(r.d.message.storyReply, true, 'reply message carries storyReply flag');
+    // Chat-list previews must carry the flag too, otherwise the client renders
+    // the raw «پاسخ به استوری …» prefix and hides the actual reply text.
+    const aliceReload = await wsConnect(PORT, 'tokenAlice'); sockets.push(aliceReload);
+    assert.strictEqual(aliceReload.ready.previews['dm:alice|bob'].storyReply, true, 'preview keeps storyReply flag');
+    assert.ok(aliceReload.ready.previews['dm:alice|bob'].content.includes('چه عکس قشنگی'), 'preview content contains reply');
 
     // 10) delete ownership
     assert.strictEqual((await call('tokenBob', 'DELETE', '/api/stories/' + pubStory.id)).status, 403, 'non-owner cannot delete');
