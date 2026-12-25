@@ -6,6 +6,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -64,4 +65,76 @@ test('stage 13 · item 4: viewers sheet merges reactions per viewer and clears t
   assert.ok(panel.indexOf('vx-story-viewers-head') < panel.indexOf('vx-story-viewers-list'), 'summary header sits above the list');
   assert.ok(panel.indexOf('vx-story-viewers-reacts') < panel.indexOf('vx-story-viewers-list'), 'reaction summary chips sit above the list');
   assert.match(css, /\.vx-story-viewers\s*\{[^}]*padding:\s*10px 10px calc\(16px \+ env\(safe-area-inset-bottom, 0px\)\)/s, 'sheet keeps safe-area + 16px bottom padding');
+});
+
+test('stage 13 · item 5: on-device smart — local model, translation, unread summary and voice text', () => {
+  // 1) local model asset + worker ops (loadModel / translate / transcribe)
+  const modelText = read('public/models/on-device-v1.json');
+  const model = JSON.parse(modelText);
+  assert.strictEqual(model.name, 'vortex-ondevice-lite');
+  assert.ok(modelText.length > 1000 && modelText.length < 128000, 'model is small and bundled locally');
+  assert.ok(Object.keys(model.phrases['fa>en']).length >= 20 && Object.keys(model.words['en>fa']).length >= 20);
+
+  const workerCode = read('public/smart-worker.js');
+  const posted = [];
+  const ctx = { self: { postMessage: (m) => posted.push(m) } };
+  vm.createContext(ctx);
+  vm.runInContext(workerCode, ctx);
+  const call = (op, payload) => {
+    posted.length = 0;
+    ctx.self.onmessage({ data: Object.assign({ id: 9, op }, payload) });
+    assert.strictEqual(posted.length, 1, 'worker posts exactly one reply');
+    return posted[0];
+  };
+  assert.strictEqual(call('loadModel', { model, backend: 'wasm' }).result.loaded, true);
+  const fa2en = call('translate', { text: 'سلام' }).result;
+  assert.strictEqual(fa2en.sourceLang, 'fa');
+  assert.strictEqual(fa2en.targetLang, 'en');
+  assert.ok(/hello/i.test(fa2en.text), 'fa → en translation works');
+  const en2fa = call('translate', { text: 'Hello' }).result;
+  assert.strictEqual(en2fa.sourceLang, 'en');
+  assert.strictEqual(en2fa.targetLang, 'fa');
+  assert.ok(/سلام/.test(en2fa.text), 'en → fa translation works');
+  const longTr = call('translate', { text: 'فردا ساعت ۵ جلسه داریم؟' }).result;
+  assert.ok(/meeting tomorrow at 5/i.test(longTr.text), 'phrase translation covers full sentences');
+  const trCap = call('transcribe', { caption: 'فردا جلسه داریم', duration: 7 }).result;
+  assert.strictEqual(trCap.unavailable, false);
+  assert.ok(trCap.text.includes('جلسه'));
+  const trNone = call('transcribe', { duration: 7 }).result;
+  assert.strictEqual(trNone.unavailable, true);
+  assert.ok(trNone.reason.length > 0, 'missing local speech model explains itself');
+
+  // 2) client consent / model lifecycle + UI wiring
+  const client = read('public/smart.js');
+  const app = read('public/app.js');
+  const server = read('server.js');
+  const sw = read('public/sw.js');
+  const css = read('public/tg/smart.css');
+  for (const needle of [
+    'openConsentDialog', 'MODEL_URL', 'AbortController', 'cancelDownload', 'deleteModel',
+    'ensureOnDeviceReady', 'requestAdapter', 'WebAssembly', 'weakReasonText', 'ai.onDevice',
+    'translateMessage', 'transcribeMessage', 'openUnreadSummary', 'renderSettingsCard',
+    'نمایش متن اصلی', 'غیرفعال کردن هوش مصنوعی روی دستگاه'
+  ]) {
+    assert.ok(client.includes(needle), 'smart.js contains ' + needle);
+  }
+  assert.ok(client.includes('fetch(MODEL_URL'), 'model is fetched by the client on consent');
+  assert.ok(!sw.includes('/models/on-device-v1.json'), 'service worker does not preload the model without consent');
+  assert.ok(server.includes("'ai.onDevice'") && server.includes('ai: { enabled: true, onDevice: false }'), 'server stores ai.onDevice default off');
+  assert.ok(app.includes('ai: { enabled: true, onDevice: false }'), 'client settings default ai.onDevice off');
+  assert.ok(app.includes("setSwitchRow('ai-ondevice', 'هوش مصنوعی روی دستگاه'"), 'settings toggle present');
+  assert.ok(app.includes("mk('ترجمه', 'languages'") && app.includes('translateMessage(m, ctxBubble)'), 'long-press menu has ترجمه');
+  assert.ok(app.includes('hint.count > 20') && app.includes("rid.startsWith('group:')") && app.includes('unread-summary-btn'), 'group unread > 20 shows summary button');
+  assert.ok(app.includes('if (r.previewOnly && state.ws && state.ws.readyState === 1) return;'), 'preview-only render keeps the unread hint for full history');
+  assert.ok(app.includes('openUnreadSummary(rid, { mark: hint.mark, count: hint.count })'), 'summary button wires the local summary');
+  assert.ok(app.includes('voice-tr') && app.includes('transcribeMessage(m, d.closest'), 'voice note has on-device transcript action');
+  assert.ok(app.includes('decorateMessageBubble(m, bubble)'), 'cached local translations restore with messages');
+
+  // 3) CSS: token-only, touch targets, reduced motion
+  for (const cls of ['.msg-local-tr', '.unread-summary-btn', '.voice-tr', '.smart-progress', '.smart-consent-actions', '.smart-settings-card']) {
+    assert.ok(css.includes(cls), 'smart.css styles ' + cls);
+  }
+  assert.ok(css.includes('44px') && css.includes('prefers-reduced-motion: reduce'), 'touch targets and reduced motion kept');
+  assert.ok(!/linear-gradient|radial-gradient|conic-gradient/.test(css), 'smart.css stays gradient-literal free');
+  assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i.test(css), 'smart.css stays colour-literal free');
 });

@@ -1145,7 +1145,7 @@ const VX_SETTINGS_DEFAULTS = {
   language: { code: 'fa', translateEnabled: false },
   chat: { showTyping: true, enterToSend: true },
   security: { passcode: false, autoLock: 'off', twoFactor: false, twoFactorHint: '', twoFactorRecoveryEmail: '', deleteMessages: 'off', inactiveDelete: 'off', sessionLimit: 0 },
-  ai: { enabled: true },
+  ai: { enabled: true, onDevice: false },
 };
 function vxSetPath(obj, path, val) {
   const parts = path.split('.'); let o = obj;
@@ -3832,6 +3832,10 @@ function insertUnreadDivider(rid) {
   const r = state.rooms[rid];
   const box = $('messages');
   if (!r || !r.messages || !box) return;
+  /* A preview-only room renders just the last message and is replaced by the
+     full history milliseconds later; keep the captured hint for that render
+     so the unread divider and its group summary button survive. */
+  if (r.previewOnly && state.ws && state.ws.readyState === 1) return;
   const first = r.messages.find((m) => m.time > hint.mark && m.from !== state.me.username);
   if (!first) return;
   const old = box.querySelector('.unread-sep'); if (old) old.remove();
@@ -3843,6 +3847,26 @@ function insertUnreadDivider(rid) {
   sep.setAttribute('role', 'separator');
   sep.innerHTML = '<span>' + ic('mail') + 'پیام‌های نخوانده</span>';
   target.parentElement.insertBefore(sep, target);
+  /* Stage 13: group chats with more than 20 unread messages get a glass
+     «خلاصه‌ی پیام‌های خوانده‌نشده» button right above the divider. */
+  if (rid.startsWith('group:') && hint.count > 20) {
+    const oldBtn = box.querySelector('.unread-summary-btn'); if (oldBtn) oldBtn.remove();
+    const sb = document.createElement('button');
+    sb.type = 'button';
+    sb.className = 'unread-summary-btn';
+    sb.setAttribute('aria-label', 'خلاصه‌ی پیام‌های خوانده‌نشده');
+    sb.innerHTML = ic('sparkles') + '<span class="unread-summary-tx"></span><span class="unread-summary-count"></span>';
+    const tx = sb.querySelector('.unread-summary-tx');
+    if (tx) tx.textContent = 'خلاصه‌ی پیام‌های خوانده‌نشده';
+    const cnt = sb.querySelector('.unread-summary-count');
+    if (cnt) cnt.textContent = faNum(hint.count) + ' پیام';
+    sb.onclick = (e) => {
+      e.stopPropagation();
+      try { if (window.VXSmart && window.VXSmart.openUnreadSummary) window.VXSmart.openUnreadSummary(rid, { mark: hint.mark, count: hint.count }); } catch (err) {}
+    };
+    target.parentElement.insertBefore(sb, sep);
+    applyIcons(sb);
+  }
   delete state._unreadHint;
 }
 
@@ -3939,6 +3963,8 @@ function renderMessagesBatch(messages) {
     // ── فاز ۳: ترجمه/رونویسی همیشه «زیر» پیام اصلی می‌نشیند ──
     if (state.transcripts && state.transcripts[m.id]) bubble.appendChild(aiTranscriptEl(m.id));
     if (state.translations && state.translations[m.id]) bubble.appendChild(aiTranslationEl(m.id));
+    /* Stage 13: restore cached on-device translation / voice text under the bubble. */
+    try { if (window.VXSmart && window.VXSmart.decorateMessageBubble) window.VXSmart.decorateMessageBubble(m, bubble); } catch (e) {}
     if (BOOKMARK_IDLE.has((m.roomId || state.room) + '|' + m.id)) {
       const savedBadge = document.createElement('span');
       savedBadge.className = 'msg-saved';
@@ -4894,6 +4920,7 @@ function voiceEl(m) {
     + '<div class="voice-main">'
     +   '<div class="voice-wave" dir="ltr">' + waveHtml + '</div>'
     +   '<div class="voice-foot"><span class="voice-time">' + (dur ? fmtDur(dur) : '0:00') + '</span>'
+    +   '<button class="voice-tr" type="button" title="تبدیل به متن" aria-label="تبدیل به متن">' + ic('file-text') + '<span>متن</span></button>'
     +   '<button class="voice-speed" title="سرعت پخش" aria-label="سرعت پخش">1x</button></div>'
     + '</div>'
     + '<audio preload="metadata"></audio>';
@@ -4902,6 +4929,13 @@ function voiceEl(m) {
   const aud = d.querySelector('audio');
   const setVoiceBtn = (icon, label) => { btn.innerHTML = ic(icon); btn.setAttribute('aria-label', label); btn.title = label; };
   const speedBtn = d.querySelector('.voice-speed');
+  const trBtn = d.querySelector('.voice-tr');
+  if (trBtn) trBtn.onclick = (e) => {
+    e.stopPropagation();
+    try {
+      if (window.VXSmart && window.VXSmart.transcribeMessage) window.VXSmart.transcribeMessage(m, d.closest('.bubble') || d);
+    } catch (err) {}
+  };
   const timeEl = d.querySelector('.voice-time');
   const waveEl = d.querySelector('.voice-wave');
   const barEls = Array.from(d.querySelectorAll('.voice-wave > i'));
@@ -8732,6 +8766,14 @@ function openMsgCtx(m, anchor, pos) {
   mk('پاسخ', 'reply', function () { setReply(m); });
   mk('پاسخ در رشته', 'message-square', function () { try { if (window.VXThreads && window.VXThreads.open) window.VXThreads.open(m.roomId || state.room, m.id, document.querySelector('#messages .msg[data-id="' + m.id + '"]') || null); } catch (e) {} });
   mk('رونوشت', 'clipboard', function () { copyText(m.content || ''); });
+  /* Stage 13: instant on-device translation for text messages («ترجمه»). */
+  mk('ترجمه', 'languages', function () {
+    try { if (window.VXSmart && window.VXSmart.translateMessage) window.VXSmart.translateMessage(m, ctxBubble); } catch (e) {}
+  }, (!m.kind || m.kind === 'text') && !!String(m.content || '').trim());
+  /* Stage 13: on-device voice-message-to-text. */
+  mk('تبدیل به متن', 'mic', function () {
+    try { if (window.VXSmart && window.VXSmart.transcribeMessage) window.VXSmart.transcribeMessage(m, ctxBubble); } catch (e) {}
+  }, m.kind === 'voice');
   sep();
   mk('فوروارد', 'forward', function () { openForward(m.id); }, m.kind !== 'doc');
   /* ── فاز ۳: ذخیره (نشانک) — همیشه در دسترس و خصوصیِ کاربر ── */
@@ -13181,12 +13223,49 @@ function renderAiPage(body) {
   let h = '<div class="settings-sec"><h3>' + ic('sparkles') + ' URIDOX AI</h3>';
   h += setSwitchRow('ai-enabled', 'فعال‌سازی دستیار هوشمند', S.get('ai.enabled') !== false, 'امکان استفاده از ویژگی‌های هوشمند در گفتگوها');
   h += '</div>';
+  /* Stage 13 — on-device AI toggle (default off) + device/model card. */
+  h += '<div class="settings-sec"><h3>' + ic('cpu') + ' هوش مصنوعی روی دستگاه</h3>';
+  h += setSwitchRow('ai-ondevice', 'هوش مصنوعی روی دستگاه', S.get('ai.onDevice') === true, 'ترجمه، خلاصه‌سازی و پاسخ سریع کاملاً داخل همین دستگاه؛ متن پیام‌ها به سرور فرستاده نمی‌شود.');
+  h += '<div id="ai-ondevice-card"></div>';
+  h += '</div>';
   h += '<div class="set-rows">';
   h += setNavRow({ icon: 'languages', title: 'ترجمه و زبان', value: '', cat: 'general' });
   h += '</div>';
   body.innerHTML = h;
   const en = body.querySelector('#ai-enabled');
   if (en) en.onchange = () => { S.set('ai.enabled', en.checked); S.flush(); toast('ذخیره شد'); };
+  const od = body.querySelector('#ai-ondevice');
+  if (od) {
+    od.checked = S.get('ai.onDevice') === true;
+    od.onchange = () => {
+      if (!od.checked) {
+        S.set('ai.onDevice', false); S.flush();
+        try { if (window.VXSmart && window.VXSmart.onSettingChanged) window.VXSmart.onSettingChanged(); } catch (e) {}
+        toast('هوش مصنوعی روی دستگاه خاموش شد');
+        return;
+      }
+      if (window.VXSmart && window.VXSmart.openConsentDialog) {
+        od.disabled = true;
+        window.VXSmart.openConsentDialog().then((res) => {
+          od.disabled = false;
+          const ok = !!(res && res.ok);
+          od.checked = ok;
+          S.set('ai.onDevice', ok); S.flush();
+          try { if (window.VXSmart && window.VXSmart.onSettingChanged) window.VXSmart.onSettingChanged(); } catch (e) {}
+          toast(ok ? 'هوش مصنوعی روی دستگاه روشن شد' : 'هوش مصنوعی روی دستگاه غیرفعال ماند');
+        }).catch(() => {
+          od.disabled = false; od.checked = false;
+          S.set('ai.onDevice', false); S.flush();
+        });
+      } else {
+        S.set('ai.onDevice', true); S.flush(); toast('ذخیره شد');
+      }
+    };
+  }
+  try {
+    const card = body.querySelector('#ai-ondevice-card');
+    if (card && window.VXSmart && window.VXSmart.renderSettingsCard) window.VXSmart.renderSettingsCard(card);
+  } catch (e) {}
   body.querySelectorAll('[data-cat="general"]').forEach(b => b.onclick = () => settingsNavigate('general', null));
   luc(body);
 }

@@ -1871,7 +1871,7 @@ const SETTINGS_DEFAULTS = {
   security: { passcode: false, autoLock: 'off', twoFactor: false, twoFactorHint: '', twoFactorRecoveryEmail: '', deleteMessages: 'off', inactiveDelete: 'off', sessionLimit: 0 },
   calls: { micInput: 'auto', speaker: 'auto', camera: 'front', noiseSuppression: true, p2p: true, ringtone: 'default', quality: 'hd' },
   premium: { customStickers: false, customReactions: false, biggerFiles: false, customNameColor: false },
-  ai: { enabled: true },
+  ai: { enabled: true, onDevice: false },
 };
 const SETTINGS_ENUMS = {
   'privacy.lastSeen': ['everybody', 'contacts', 'nobody'],
@@ -1942,7 +1942,7 @@ const SETTINGS_BOOLS = [
   'security.passcode', 'security.twoFactor',
   'calls.noiseSuppression', 'calls.p2p',
   'premium.customStickers', 'premium.customReactions', 'premium.biggerFiles', 'premium.customNameColor',
-  'ai.enabled',
+  'ai.enabled', 'ai.onDevice',
 ];
 /*عددهای تنظیمات: [کمینه، بیشینه] — نوع هم بررسی می‌شود تا رشتهٔ آزاد ذخیره نشود. */
 const SETTINGS_NUMBERS = {

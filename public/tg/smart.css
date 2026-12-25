@@ -1057,3 +1057,420 @@
   .smart-tasks li,
   .smart-hero { border-color: var(--tg-text-2); }
 }
+
+/* ─────────────────── Stage 13: on-device consent & settings ───────────────── */
+
+.smart-dialog-sheet {
+  inline-size: min(480px, 100%);
+  max-block-size: min(90dvh, 760px);
+}
+.smart-consent-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px calc(14px + env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  min-block-size: 0;
+}
+.smart-consent-body .smart-privacy { margin: 0; }
+.smart-consent-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--tg-r-14);
+  background: var(--tg-surface-2);
+  border: 1px solid var(--tg-glass-border);
+}
+.smart-consent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--tg-fs-12);
+  color: var(--tg-text-2);
+  line-height: 1.6;
+}
+.smart-consent-row b {
+  color: var(--tg-text);
+  font-weight: var(--tg-fw-semibold);
+  text-align: end;
+  min-inline-size: 0;
+}
+.smart-consent-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.smart-consent-actions[hidden],
+.smart-consent-actions [hidden],
+.smart-consent-progress[hidden],
+.smart-consent-err[hidden],
+.smart-warn[hidden] { display: none !important; }
+.smart-consent-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--tg-r-14);
+  background: var(--tg-surface-2);
+  border: 1px solid var(--tg-glass-border);
+}
+.smart-progress {
+  display: block;
+  inline-size: 100%;
+  block-size: 8px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-surface-3);
+  overflow: hidden;
+}
+.smart-progress-fill {
+  display: block;
+  block-size: 100%;
+  inline-size: 0;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-accent);
+  transition: inline-size 180ms var(--tg-ease);
+}
+.smart-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--tg-fs-11);
+  color: var(--tg-text-2);
+}
+.smart-consent-err {
+  padding: 8px 10px;
+  border-radius: var(--tg-r-12);
+  background: var(--tg-surface-2);
+  border: 1px solid var(--tg-destructive);
+  color: var(--tg-destructive);
+  font-size: var(--tg-fs-12);
+  line-height: 1.7;
+}
+.smart-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--tg-r-12);
+  background: var(--tg-surface-2);
+  border: 1px solid var(--tg-divider);
+  color: var(--tg-text-2);
+  font-size: var(--tg-fs-12);
+  line-height: 1.7;
+}
+.smart-warn > .icon,
+.smart-warn > svg {
+  inline-size: 15px;
+  block-size: 15px;
+  flex: none;
+  margin-block-start: 3px;
+  color: var(--tg-destructive);
+}
+.smart-warn-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+.smart-danger-btn {
+  color: var(--tg-destructive);
+  border-color: var(--tg-destructive);
+}
+
+.smart-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-block-start: 8px;
+  min-inline-size: 0;
+}
+.smart-settings-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: var(--tg-r-12);
+  background: var(--tg-surface-2);
+  border: 1px solid var(--tg-glass-border);
+  font-size: var(--tg-fs-11);
+  line-height: 1.75;
+  color: var(--tg-text-2);
+}
+.smart-settings-note > .icon,
+.smart-settings-note > svg {
+  inline-size: 14px;
+  block-size: 14px;
+  flex: none;
+  margin-block-start: 3px;
+  color: var(--tg-success);
+}
+.smart-settings-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.smart-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--tg-r-14);
+  background: var(--tg-surface-2);
+  border: 1px solid var(--tg-glass-border);
+  min-inline-size: 0;
+}
+.smart-settings-ic {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  flex: none;
+  border-radius: var(--tg-r-12);
+  background: var(--tg-accent-soft);
+  color: var(--tg-accent);
+}
+.smart-settings-ic .icon,
+.smart-settings-ic svg { inline-size: 17px; block-size: 17px; }
+.smart-settings-lbl {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+.smart-settings-lbl b {
+  font-size: var(--tg-fs-13);
+  font-weight: var(--tg-fw-semibold);
+  color: var(--tg-text);
+}
+.smart-settings-sub {
+  font-size: var(--tg-fs-11);
+  color: var(--tg-text-2);
+  line-height: 1.6;
+}
+.smart-runtime-badge,
+.smart-model-status {
+  flex: none;
+  font-size: var(--tg-fs-10);
+  font-weight: var(--tg-fw-medium);
+  padding: 3px 8px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-surface-3);
+  color: var(--tg-text-2);
+  white-space: nowrap;
+}
+.smart-settings-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.smart-settings-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 160px;
+  min-inline-size: 0;
+}
+.smart-unread-summary-body { gap: 8px; }
+.smart-unread-meta {
+  font-size: var(--tg-fs-12);
+  color: var(--tg-text-2);
+  line-height: 1.6;
+}
+
+/* ─────────────────── Stage 13: under-message translation & voice text ────── */
+
+.msg-local-tr,
+.msg-transcript.is-local {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block-start: 8px;
+  padding: 8px 10px;
+  border-radius: var(--tg-r-12);
+  background: var(--tg-surface-2);
+  border: 1px solid var(--tg-glass-border);
+  text-align: start;
+  direction: rtl;
+  max-inline-size: 100%;
+  animation: smart-tr-in 260ms var(--tg-ease);
+}
+.msg-local-tr.is-loading { opacity: 0.9; }
+.msg-local-tr-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--tg-fs-11);
+  color: var(--tg-text-2);
+  line-height: 1.6;
+  min-inline-size: 0;
+}
+.msg-local-tr-ic {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--tg-accent);
+}
+.msg-local-tr-ic .icon,
+.msg-local-tr-ic svg { inline-size: 13px; block-size: 13px; }
+.msg-local-tr-lbl {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.msg-local-tr-badge {
+  flex: none;
+  font-size: var(--tg-fs-10);
+  padding: 1px 6px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-surface-3);
+  color: var(--tg-text-2);
+}
+.msg-local-tr-text {
+  font-size: var(--tg-fs-13);
+  line-height: 1.8;
+  color: var(--tg-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg-local-tr.is-original .msg-local-tr-text { color: var(--tg-text-2); }
+.msg-local-tr-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 44px;
+  padding: 6px 12px;
+  border-radius: var(--tg-r-pill);
+  border: 1px solid var(--tg-glass-border);
+  background: var(--tg-surface);
+  color: var(--tg-accent);
+  font-family: inherit;
+  font-size: var(--tg-fs-12);
+  font-weight: var(--tg-fw-medium);
+  cursor: pointer;
+  transition: transform 180ms var(--tg-ease), background-color 180ms var(--tg-ease);
+}
+.msg-local-tr-toggle:hover { background: var(--tg-hover); }
+.msg-local-tr-toggle:active { transform: scale(0.96); }
+.msg-local-tr-toggle:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+.msg-local-tr-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  block-size: 12px;
+}
+.msg-local-tr-dots i {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-accent);
+  animation: smart-dot 1s ease-in-out infinite;
+}
+.msg-local-tr-dots i:nth-child(2) { animation-delay: 140ms; }
+.msg-local-tr-dots i:nth-child(3) { animation-delay: 280ms; }
+.msg-transcript.is-local.is-unavailable .msg-translation-text { color: var(--tg-text-2); }
+
+/* Glass «خلاصه‌ی پیام‌های خوانده‌نشده» button above the unread divider. */
+.unread-summary-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: fit-content;
+  max-inline-size: calc(100% - 24px);
+  min-block-size: 44px;
+  margin: 8px auto 4px;
+  padding: 8px 14px;
+  border-radius: var(--tg-r-pill);
+  border: 1px solid var(--tg-glass-border);
+  background: var(--tg-glass-bg);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: var(--tg-glass-shadow);
+  color: var(--tg-text);
+  font-family: inherit;
+  font-size: var(--tg-fs-12);
+  font-weight: var(--tg-fw-semibold);
+  cursor: pointer;
+  animation: smart-tr-in 260ms var(--tg-ease);
+  transition: transform 180ms var(--tg-ease), background-color 180ms var(--tg-ease);
+}
+.unread-summary-btn > .icon,
+.unread-summary-btn > svg {
+  inline-size: 16px;
+  block-size: 16px;
+  flex: none;
+  color: var(--tg-accent);
+}
+.unread-summary-tx {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unread-summary-count {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-accent-soft);
+  color: var(--tg-accent);
+  font-size: var(--tg-fs-10);
+  font-weight: var(--tg-fw-semibold);
+}
+.unread-summary-btn:hover { background: var(--tg-hover); }
+.unread-summary-btn:active { transform: scale(0.97); }
+.unread-summary-btn:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+
+/* Voice note footer «متن» action. */
+.voice-tr {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-block-size: 28px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--tg-r-8);
+  background: transparent;
+  color: var(--tg-text-2);
+  font-family: inherit;
+  font-size: var(--tg-fs-11);
+  cursor: pointer;
+}
+.voice-tr .icon,
+.voice-tr svg { inline-size: 13px; block-size: 13px; }
+.voice-tr:hover { background: var(--tg-hover); color: var(--tg-accent); }
+.voice-tr:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+
+@keyframes smart-tr-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes smart-dot {
+  0%, 100% { opacity: 0.35; transform: translateY(0); }
+  50% { opacity: 1; transform: translateY(-2px); }
+}
+
+@media (pointer: coarse) {
+  .voice-tr { min-block-size: 44px; min-inline-size: 44px; justify-content: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-local-tr,
+  .msg-transcript.is-local,
+  .unread-summary-btn,
+  .msg-local-tr-toggle,
+  .unread-summary-btn,
+  .voice-tr,
+  .smart-progress-fill { animation: none !important; transition: none !important; }
+  .msg-local-tr-dots i { animation: none; opacity: 0.7; }
+}

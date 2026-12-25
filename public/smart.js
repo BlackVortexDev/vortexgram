@@ -1,15 +1,19 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   VortexGram — on-device smart chat (Stage 6, main-thread controller).
+   VortexGram — on-device smart chat (Stage 6 + Stage 13, main-thread controller).
 
    Privacy contract:
-     - Every suggestion, summary, rewrite, task list and answer is computed by
-       /smart-worker.js?v=1 inside a dedicated Web Worker on this device.
-     - This module NEVER sends conversation text to an API. The only network
-       request it ever causes is loading the versioned worker script itself
-       (cache-first via the service worker). Remote AI endpoints remain opt-in
-       in the «ابر (سرور)» tab / «خلاصهٔ ابری» link, untouched.
+     - Every suggestion, summary, rewrite, translation, voice transcript, task
+       list and answer is computed by /smart-worker.js?v=2 inside a dedicated
+       Web Worker on this device (WebGPU when available, WASM fallback).
+     - This module NEVER sends conversation text to an API. It only loads the
+       versioned worker script and — after explicit user consent in the consent
+       dialog — the same-origin model asset /models/on-device-v1.json?v=1.
+       Remote AI endpoints remain opt-in in the «ابر (سرور)» tab / «خلاصهٔ ابری»
+       link, untouched.
      - The worker is created lazily on first use, so opening a chat without
-       using the assistant starts no worker at all.
+       using the assistant starts no worker at all. The model is only fetched
+       after the user confirms the consent dialog, shows progress, can be
+       cancelled mid-download and deleted at any time.
 
    Public API (window.VXSmart):
      init() / destroy()
@@ -17,12 +21,21 @@
      openRoomSheet() / closeSheet() / close()
      renderView(wrap)                         — the «دستیار هوشمند» view
      polish(text) / summarizeText(text) / rewrite(text, mode)
+     probeRuntime() / ensureOnDeviceReady() / translate(text) /
+     transcribe(msg) / openUnreadSummary(rid) / openConsentDialog() /
+     renderSettingsCard(host) / onSettingChanged() / deleteModel()
      debugState()
    ═══════════════════════════════════════════════════════════════════════════ */
 (function () {
   'use strict';
 
-  var WORKER_URL = '/smart-worker.js?v=1';
+  var WORKER_URL = '/smart-worker.js?v=2';
+  var MODEL_URL = '/models/on-device-v1.json?v=1';
+  var MODEL_ID = 'vortex-ondevice-lite';
+  var MODEL_VERSION = 1;
+  var MODEL_BYTES = 9807;
+  var MODEL_STORE_KEY = 'vx_ondevice_model_v1';
+  var MODEL_META_KEY = 'vx_ondevice_meta_v1';
   var FA = '۰۱۲۳۴۵۶۷۸۹';
   var TONES = [
     { id: 'polish', label: 'ویرایش نگارشی', short: 'نگارشی', icon: 'sparkles' },
@@ -42,7 +55,22 @@
       dismissedFor: '', timer: null, seq: 0, error: '', bound: false
     },
     sheet: null,
-    view: null
+    view: null,
+    dialog: null,
+    consent: null,
+    settingsCard: null,
+    localTranslations: {},
+    localTranscripts: {},
+    _localLoaded: {},
+    model: {
+      loadedFromStorage: false, status: 'none', progress: 0, error: '',
+      data: null, bytes: MODEL_BYTES, meta: null, sentToWorker: false,
+      job: null, cancel: null
+    },
+    runtime: {
+      probed: false, hasWebGPU: false, wasm: false, weak: false, reasons: [],
+      backend: 'wasm', memory: 0, cores: 0, saveData: false, _promise: null
+    }
   };
 
   /* ────────────────────────────── tiny helpers ────────────────────────────── */
@@ -122,6 +150,575 @@
     var last = msgs[msgs.length - 1];
     if (!last) return '';
     return String(last.id || (last.time + ':' + last.text.slice(0, 24)));
+  }
+
+  /* ─────────────────── settings / on-device model lifecycle ──────────────── */
+
+  /* `VXSettings` is a top-level `const` in app.js, so it is reachable as a
+     global lexical binding, not as a property of window. */
+  function settingsApi() {
+    try {
+      if (typeof VXSettings !== 'undefined' && VXSettings) return VXSettings;
+    } catch (e) {}
+    try { return window.VXSettings || null; } catch (e) { return null; }
+  }
+  function settingsGet(path, def) {
+    try {
+      var api = settingsApi();
+      if (api && typeof api.get === 'function') {
+        var v = api.get(path);
+        return v === undefined || v === null ? def : v;
+      }
+    } catch (e) {}
+    try {
+      var raw = localStorage.getItem('vx_ondevice_enabled');
+      if (raw != null && path === 'ai.onDevice') return raw === '1';
+    } catch (e) {}
+    return def;
+  }
+
+  function settingsSet(path, value) {
+    try {
+      var api = settingsApi();
+      if (api && typeof api.set === 'function') {
+        api.set(path, value);
+        if (typeof api.flush === 'function') api.flush();
+      }
+    } catch (e) {}
+    try { if (path === 'ai.onDevice') localStorage.setItem('vx_ondevice_enabled', value ? '1' : '0'); } catch (e) {}
+  }
+
+  function isOnDeviceOn() { return settingsGet('ai.onDevice', false) === true; }
+
+  function syncSettingsToggle() {
+    try {
+      var cb = $('ai-ondevice');
+      if (cb) cb.checked = isOnDeviceOn();
+    } catch (e) {}
+  }
+
+  function formatBytes(n) {
+    n = +n || 0;
+    if (n >= 1024) return faNum(Math.round(n / 1024)) + ' کیلوبایت';
+    return faNum(n) + ' بایت';
+  }
+
+  function loadStoredModel() {
+    if (S.model.loadedFromStorage) return;
+    S.model.loadedFromStorage = true;
+    try {
+      var raw = localStorage.getItem(MODEL_STORE_KEY);
+      if (!raw) return;
+      var data = JSON.parse(raw);
+      if (!data || data.name !== MODEL_ID || !(data.phrases || data.words)) return;
+      var meta = null;
+      try { meta = JSON.parse(localStorage.getItem(MODEL_META_KEY) || 'null'); } catch (e) { meta = null; }
+      S.model.data = data;
+      S.model.status = 'ready';
+      S.model.progress = 100;
+      S.model.bytes = (meta && meta.bytes) || MODEL_BYTES;
+      S.model.meta = meta || { id: MODEL_ID, bytes: S.model.bytes, at: Date.now(), name: data.name, version: data.version || 1 };
+      S.model.error = '';
+    } catch (e) {}
+  }
+
+  function modelReady() {
+    loadStoredModel();
+    return !!(S.model.status === 'ready' && S.model.data);
+  }
+
+  function runtimeLabel(r) {
+    r = r || S.runtime;
+    if (!r || !r.probed) return 'در حال بررسی…';
+    if (r.backend === 'webgpu') return 'WebGPU (شتاب سخت‌افزاری)';
+    if (r.backend === 'wasm') return 'WASM (جایگزین)';
+    return 'JavaScript محلی';
+  }
+
+  function weakReasonText(reasons) {
+    var map = {
+      webgpu: 'WebGPU در دسترس نیست (پردازش با WASM انجام می‌شود)',
+      memory: 'حافظهٔ دستگاه کم است',
+      cores: 'هسته‌های پردازش کم است',
+      savedata: 'حالت صرفه‌جویی در داده روشن است',
+      wasm: 'WebAssembly در مرورگر در دسترس نیست'
+    };
+    return (reasons || []).map(function (k) { return map[k] || k; }).join('، ');
+  }
+
+  function probeRuntime() {
+    if (S.runtime.probed) return Promise.resolve(S.runtime);
+    if (S.runtime._promise) return S.runtime._promise;
+    var p = new Promise(function (resolve) {
+      var nav = (typeof navigator !== 'undefined') ? navigator : {};
+      var r = {
+        probed: true, hasWebGPU: false, wasm: false, weak: false, reasons: [],
+        backend: 'js', memory: +nav.deviceMemory || 0, cores: +nav.hardwareConcurrency || 0,
+        saveData: !!(nav.connection && nav.connection.saveData), _promise: null
+      };
+      try {
+        r.wasm = typeof WebAssembly !== 'undefined' && typeof WebAssembly.validate === 'function' &&
+          WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+      } catch (e) { r.wasm = false; }
+      var settled = false;
+      function finish() {
+        if (settled) return;
+        settled = true;
+        r.backend = r.hasWebGPU ? 'webgpu' : (r.wasm ? 'wasm' : 'js');
+        if (!r.hasWebGPU) r.reasons.push('webgpu');
+        if (r.memory && r.memory < 4) r.reasons.push('memory');
+        if (r.cores && r.cores < 4) r.reasons.push('cores');
+        if (r.saveData) r.reasons.push('savedata');
+        if (!r.wasm && !r.hasWebGPU) r.reasons.push('wasm');
+        r.weak = r.reasons.length > 0;
+        S.runtime = r;
+        notifyChange();
+        resolve(r);
+      }
+      if (nav.gpu && typeof nav.gpu.requestAdapter === 'function') {
+        try {
+          Promise.resolve(nav.gpu.requestAdapter()).then(function (adapter) {
+            r.hasWebGPU = !!adapter;
+            finish();
+          }, function () { r.hasWebGPU = false; finish(); });
+        } catch (e) { finish(); }
+      } else finish();
+    });
+    S.runtime._promise = p;
+    return p;
+  }
+
+  function notifyChange() {
+    try { window.dispatchEvent(new CustomEvent('vx-ondevice-change')); } catch (e) {}
+    if (S.settingsCard && S.settingsCard.isConnected) renderSettingsCard(S.settingsCard);
+    syncSettingsToggle();
+    if (S.inited) scheduleRefresh(120);
+  }
+
+  function updateProgressUI(pct, loaded, total) {
+    var value = Math.max(0, Math.min(100, Math.round(+pct || 0)));
+    var bars = document.querySelectorAll('.smart-progress');
+    for (var i = 0; i < bars.length; i++) {
+      bars[i].setAttribute('aria-valuenow', String(value));
+      var fill = bars[i].querySelector('.smart-progress-fill');
+      if (fill) fill.style.width = value + '%';
+    }
+    var txts = document.querySelectorAll('.smart-progress-txt');
+    for (var j = 0; j < txts.length; j++) txts[j].textContent = faNum(value) + '٪';
+    var sizes = document.querySelectorAll('.smart-progress-size');
+    var label = formatBytes(loaded || 0) + ' از ' + formatBytes(total || MODEL_BYTES);
+    for (var k = 0; k < sizes.length; k++) sizes[k].textContent = label;
+  }
+
+  function closeDialog() {
+    var d = S.dialog;
+    if (!d) return;
+    S.dialog = null;
+    try { if (d.onKey) document.removeEventListener('keydown', d.onKey, true); } catch (e) {}
+    try { document.body.style.overflow = d.prevOverflow || ''; } catch (e) {}
+    try { if (d.ov && d.ov.parentNode) d.ov.parentNode.removeChild(d.ov); } catch (e) {}
+    try {
+      if (d.prevFocus && d.prevFocus.isConnected && typeof d.prevFocus.focus === 'function') d.prevFocus.focus({ preventScroll: true });
+    } catch (e) {}
+  }
+
+  function openDialogShell(id, html, opts) {
+    opts = opts || {};
+    closeDialog();
+    var prevFocus = document.activeElement;
+    var prevOverflow = document.body.style.overflow || '';
+    var ov = document.createElement('div');
+    ov.className = 'smart-modal';
+    if (id) ov.id = id;
+    ov.innerHTML =
+      '<div class="smart-modal-scrim" data-dialog-close="1"></div>' +
+      '<div class="smart-sheet smart-dialog-sheet" role="dialog" aria-modal="true" tabindex="-1">' + html + '</div>';
+    var sheet = ov.querySelector('.smart-dialog-sheet');
+    if (opts.ariaLabel) sheet.setAttribute('aria-label', opts.ariaLabel);
+    document.body.appendChild(ov);
+    paint(ov);
+    var dialog = {
+      ov: ov, prevFocus: prevFocus, prevOverflow: prevOverflow,
+      dismiss: opts.onDismiss || closeDialog, onClose: opts.onClose || null
+    };
+    S.dialog = dialog;
+    ov._vxClose = closeDialog;
+    ov.addEventListener('click', function (e) {
+      if (e.target.closest && e.target.closest('[data-dialog-close]')) {
+        if (S.dialog === dialog) dialog.dismiss();
+      }
+    });
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault(); e.stopPropagation();
+        if (S.dialog === dialog) dialog.dismiss();
+        return;
+      }
+      if (e.key === 'Tab') trapTab(e, sheet);
+    }
+    dialog.onKey = onKey;
+    document.addEventListener('keydown', onKey, true);
+    document.body.style.overflow = 'hidden';
+    setTimeout(function () {
+      if (S.dialog !== dialog) return;
+      var focusTarget = sheet.querySelector('.smart-primary-btn, .smart-ghost-btn, .smart-icon-btn') || sheet;
+      if (focusTarget && focusTarget.focus) { try { focusTarget.focus({ preventScroll: true }); } catch (e) { try { focusTarget.focus(); } catch (err) {} } }
+    }, 40);
+    return dialog;
+  }
+
+  function finishConsent(result) {
+    var c = S.consent;
+    if (!c) return;
+    S.consent = null;
+    closeDialog();
+    if (c.resolve) c.resolve(result);
+    notifyChange();
+  }
+
+  function openConsentDialog() {
+    loadStoredModel();
+    if (modelReady()) return Promise.resolve({ ok: true, meta: S.model.meta });
+    if (S.consent) return S.consent.promise;
+    probeRuntime();
+    var resolveConsent;
+    var promise = new Promise(function (resolve) { resolveConsent = resolve; });
+    var html =
+      '<div class="smart-sheet-grab" aria-hidden="true"></div>' +
+      '<header class="smart-sheet-head">' +
+        '<span class="smart-sheet-mark" aria-hidden="true">' + icn('cpu') + '</span>' +
+        '<div class="smart-sheet-titles">' +
+          '<h2 class="smart-sheet-title">هوش مصنوعی روی دستگاه</h2>' +
+          '<span class="smart-sheet-sub">' + icn('shield-check') + '<span>پردازش کاملاً محلی</span></span>' +
+        '</div>' +
+        '<button type="button" class="smart-icon-btn" data-consent="cancel" aria-label="بستن">' + icn('x') + '</button>' +
+      '</header>' +
+      '<div class="smart-consent-body">' +
+        '<div class="smart-privacy" role="note">' + icn('lock') + '<span>متن پیام‌ها فقط داخل همین دستگاه پردازش می‌شود و هرگز به سرور فرستاده نمی‌شود. مدل هوش مصنوعی فقط پس از تأیید شما دانلود می‌شود و می‌توانید هر زمان آن را حذف کنید.</span></div>' +
+        '<div class="smart-consent-rows">' +
+          '<div class="smart-consent-row"><span>حجم دانلود مدل</span><b data-k="size"></b></div>' +
+          '<div class="smart-consent-row"><span>موتور پردازش</span><b data-k="engine"></b></div>' +
+          '<div class="smart-consent-row"><span>محل پردازش و ذخیره</span><b>همین مرورگر</b></div>' +
+        '</div>' +
+        '<div class="smart-warn" data-k="warn" role="status" hidden>' + icn('alert-triangle') + '<div class="smart-warn-copy"><span data-k="warnText"></span></div></div>' +
+        '<div class="smart-consent-err" data-k="err" role="alert" hidden></div>' +
+        '<div class="smart-consent-actions" data-k="actions">' +
+          '<button type="button" class="smart-ghost-btn" data-consent="cancel">لغو</button>' +
+          '<button type="button" class="smart-primary-btn" data-consent="accept">' + icn('download') + '<span>موافقم، دانلود کن</span></button>' +
+          '<button type="button" class="smart-ghost-btn smart-danger-btn" data-consent="disable" hidden>غیرفعال کردن هوش مصنوعی روی دستگاه</button>' +
+        '</div>' +
+        '<div class="smart-consent-progress" data-k="progress" hidden>' +
+          '<div class="smart-progress" role="progressbar" aria-label="پیشرفت دانلود مدل" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="smart-progress-fill"></span></div>' +
+          '<div class="smart-progress-meta"><span class="smart-progress-txt">۰٪</span><span class="smart-progress-size"></span></div>' +
+          '<button type="button" class="smart-ghost-btn" data-consent="cancel-dl">لغو دانلود</button>' +
+        '</div>' +
+      '</div>';
+    var dialog = openDialogShell('vx-ai-consent', html, {
+      ariaLabel: 'تأیید دانلود مدل هوش مصنوعی روی دستگاه',
+      onDismiss: function () { finishConsent({ ok: false, cancelled: true }); }
+    });
+    var ov = dialog.ov;
+    var c = { ov: ov, promise: promise, resolve: resolveConsent, busy: false };
+    S.consent = c;
+    var sizeEl = ov.querySelector('[data-k="size"]');
+    if (sizeEl) sizeEl.textContent = formatBytes(MODEL_BYTES);
+    var engEl = ov.querySelector('[data-k="engine"]');
+    if (engEl) engEl.textContent = runtimeLabel(S.runtime);
+    probeRuntime().then(function (r) {
+      if (S.consent !== c) return;
+      if (engEl) engEl.textContent = runtimeLabel(r);
+      if (r.weak) {
+        var warn = ov.querySelector('[data-k="warn"]');
+        var wt = ov.querySelector('[data-k="warnText"]');
+        var dis = ov.querySelector('[data-consent="disable"]');
+        if (wt) wt.textContent = 'این دستگاه ضعیف تشخیص داده شد: ' + weakReasonText(r.reasons) + '. می‌توانید این قابلیت را غیرفعال نگه دارید یا با آگاهی ادامه دهید.';
+        if (warn) warn.hidden = false;
+        if (dis) dis.hidden = false;
+      }
+    });
+    ov.addEventListener('click', function (e) {
+      if (!e.target.closest || S.consent !== c) return;
+      var b = e.target.closest('[data-consent]');
+      if (!b) return;
+      var act = b.dataset.consent;
+      if (act === 'cancel') finishConsent({ ok: false, cancelled: true });
+      else if (act === 'cancel-dl') { cancelDownload(); }
+      else if (act === 'disable') {
+        settingsSet('ai.onDevice', false);
+        syncSettingsToggle();
+        finishConsent({ ok: false, disabled: true });
+        say('هوش مصنوعی روی دستگاه غیرفعال شد', 'info');
+      } else if (act === 'accept') {
+        if (c.busy) return;
+        c.busy = true;
+        if (!isOnDeviceOn()) { settingsSet('ai.onDevice', true); syncSettingsToggle(); }
+        var actions = ov.querySelector('[data-k="actions"]');
+        var prog = ov.querySelector('[data-k="progress"]');
+        var err = ov.querySelector('[data-k="err"]');
+        if (actions) actions.hidden = true;
+        if (prog) prog.hidden = false;
+        if (err) err.hidden = true;
+        updateProgressUI(0, 0, MODEL_BYTES);
+        downloadModel().then(function (meta) {
+          if (S.consent !== c) return;
+          finishConsent({ ok: true, meta: meta });
+          say('مدل هوش مصنوعی روی دستگاه آماده شد', 'success');
+        }).catch(function (e) {
+          if (S.consent !== c) return;
+          c.busy = false;
+          if (e && (e.name === 'AbortError' || e.cancelled)) {
+            finishConsent({ ok: false, cancelled: true });
+            say('دانلود مدل لغو شد', 'info');
+            return;
+          }
+          if (actions) actions.hidden = false;
+          if (prog) prog.hidden = true;
+          if (err) { err.hidden = false; err.textContent = (e && e.message) || 'دانلود مدل ناموفق بود'; }
+        });
+      }
+    });
+    return promise;
+  }
+
+  function downloadModel() {
+    if (S.model.job) return S.model.job;
+    if (typeof fetch !== 'function') return Promise.reject(new Error('مرورگر از دانلود مدل پشتیبانی نمی‌کند'));
+    var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    S.model.status = 'downloading';
+    S.model.progress = 0;
+    S.model.error = '';
+    S.model._aborted = false;
+    if (ac) S.model.cancel = function () { S.model._aborted = true; try { ac.abort(); } catch (e) {} };
+    else S.model.cancel = function () { S.model._aborted = true; };
+    notifyChange();
+    var job = fetch(MODEL_URL, ac ? { signal: ac.signal, cache: 'force-cache' } : { cache: 'force-cache' }).then(function (res) {
+      if (!res.ok) throw new Error('دانلود مدل ناموفق بود (' + res.status + ')');
+      var total = Number(res.headers && res.headers.get ? res.headers.get('content-length') : 0) || MODEL_BYTES;
+      function report(loaded) {
+        var pct = total ? Math.min(99, Math.round(loaded / total * 100)) : 50;
+        S.model.progress = pct;
+        updateProgressUI(pct, loaded, total);
+      }
+      if (res.body && typeof res.body.getReader === 'function' && typeof TextDecoder !== 'undefined') {
+        var reader = res.body.getReader();
+        var dec = new TextDecoder('utf-8');
+        var loaded = 0;
+        var text = '';
+        function pump() {
+          return reader.read().then(function (step) {
+            if (step.done) return text + dec.decode();
+            if (step.value) {
+              loaded += step.value.byteLength;
+              text += dec.decode(step.value, { stream: true });
+              report(loaded);
+            }
+            return pump();
+          });
+        }
+        return pump();
+      }
+      return res.text().then(function (t) {
+        report(MODEL_BYTES);
+        return t;
+      });
+    }).then(function (text) {
+      var data;
+      try { data = JSON.parse(text); } catch (e) { throw new Error('فایل مدل روی دستگاه معتبر نیست'); }
+      if (!data || data.name !== MODEL_ID || !(data.phrases || data.words)) throw new Error('مدل روی دستگاه ناشناخته است');
+      var bytes = MODEL_BYTES;
+      try { bytes = (typeof TextEncoder !== 'undefined') ? new TextEncoder().encode(text).length : text.length; } catch (e) {}
+      S.model.data = data;
+      S.model.status = 'ready';
+      S.model.progress = 100;
+      S.model.bytes = bytes;
+      S.model.meta = { id: MODEL_ID, name: data.name, version: data.version || MODEL_VERSION, bytes: bytes, at: Date.now() };
+      S.model.sentToWorker = false;
+      try {
+        localStorage.setItem(MODEL_STORE_KEY, text);
+        localStorage.setItem(MODEL_META_KEY, JSON.stringify(S.model.meta));
+      } catch (e) {}
+      updateProgressUI(100, bytes, bytes);
+      notifyChange();
+      return S.model.meta;
+    }).catch(function (err) {
+      var aborted = !!(err && err.name === 'AbortError') || !!S.model._aborted;
+      S.model.status = S.model.data ? 'ready' : (aborted ? 'none' : 'error');
+      S.model.progress = 0;
+      S.model.error = aborted ? '' : ((err && err.message) || 'دانلود مدل ناموفق بود');
+      notifyChange();
+      if (aborted) { var e2 = new Error('دانلود مدل لغو شد'); e2.name = 'AbortError'; e2.cancelled = true; throw e2; }
+      throw err;
+    }).then(function (meta) {
+      S.model.job = null; S.model.cancel = null; S.model._aborted = false;
+      return meta;
+    }, function (err) {
+      S.model.job = null; S.model.cancel = null; S.model._aborted = false;
+      throw err;
+    });
+    S.model.job = job;
+    return job;
+  }
+
+  function cancelDownload() {
+    if (typeof S.model.cancel === 'function') { try { S.model.cancel(); } catch (e) {} }
+  }
+
+  function deleteModel() {
+    cancelDownload();
+    try {
+      localStorage.removeItem(MODEL_STORE_KEY);
+      localStorage.removeItem(MODEL_META_KEY);
+    } catch (e) {}
+    S.model.data = null;
+    S.model.meta = null;
+    S.model.status = 'none';
+    S.model.progress = 0;
+    S.model.error = '';
+    S.model.sentToWorker = false;
+    S.model.bytes = MODEL_BYTES;
+    if (S.worker) { try { callWorker('loadModel', { model: null }).catch(function () {}); } catch (e) {} }
+    notifyChange();
+    say('مدل هوش مصنوعی روی دستگاه حذف شد', 'success');
+  }
+
+  function ensureModelInWorker() {
+    loadStoredModel();
+    if (!S.model.data) return Promise.reject(new Error('مدل روی دستگاه دانلود نشده است'));
+    if (S.model.sentToWorker && S.worker) return Promise.resolve();
+    return callWorker('loadModel', { model: S.model.data, backend: S.runtime.backend }).then(function (res) {
+      if (res && res.loaded) S.model.sentToWorker = true;
+      return res;
+    });
+  }
+
+  function ensureOnDeviceReady(opts) {
+    loadStoredModel();
+    var interactive = !opts || opts.interactive !== false;
+    if (!isOnDeviceOn()) {
+      if (!interactive) return Promise.reject(new Error('هوش مصنوعی روی دستگاه خاموش است؛ از تنظیمات آن را روشن کنید.'));
+      /* The user explicitly tapped an on-device action: if the model is
+         already downloaded, turn the toggle on; otherwise the consent dialog
+         below asks before anything is downloaded. */
+      if (modelReady()) { settingsSet('ai.onDevice', true); syncSettingsToggle(); }
+    }
+    return probeRuntime().then(function () {
+      if (!isOnDeviceOn()) {
+        return openConsentDialog().then(function (res) {
+          if (!res || !res.ok) {
+            var msg = res && res.disabled ? 'هوش مصنوعی روی دستگاه غیرفعال شد' : 'برای استفاده، دانلود مدل روی دستگاه را تأیید کنید.';
+            throw new Error(msg);
+          }
+          settingsSet('ai.onDevice', true);
+          syncSettingsToggle();
+          return { ok: true, meta: S.model.meta };
+        });
+      }
+      if (modelReady()) return { ok: true, meta: S.model.meta };
+      return openConsentDialog().then(function (res) {
+        if (!res || !res.ok) {
+          var msg = res && res.disabled ? 'هوش مصنوعی روی دستگاه غیرفعال شد' : 'برای استفاده، دانلود مدل روی دستگاه را تأیید کنید.';
+          throw new Error(msg);
+        }
+        settingsSet('ai.onDevice', true);
+        syncSettingsToggle();
+        return { ok: true, meta: S.model.meta };
+      });
+    }).then(function () {
+      if (!isOnDeviceOn()) { settingsSet('ai.onDevice', true); syncSettingsToggle(); }
+      return ensureModelInWorker().then(function () { return { ok: true, meta: S.model.meta }; });
+    });
+  }
+
+  function onDeviceDisable() {
+    settingsSet('ai.onDevice', false);
+    syncSettingsToggle();
+    notifyChange();
+    say('هوش مصنوعی روی دستگاه غیرفعال شد', 'info');
+  }
+
+  function renderSettingsCard(host) {
+    if (!host) host = (S.settingsCard && S.settingsCard.isConnected) ? S.settingsCard : $('ai-ondevice-card');
+    if (!host) return;
+    S.settingsCard = host;
+    loadStoredModel();
+    if (!S.runtime.probed) probeRuntime();
+    var r = S.runtime;
+    var m = S.model;
+    host.innerHTML =
+      '<div class="smart-settings-card">' +
+        '<div class="smart-settings-note">' + icn('lock') + '<span>هوش مصنوعی روی دستگاه همه‌چیز را داخل همین مرورگر پردازش می‌کند؛ متن پیام‌ها هرگز به سرور فرستاده نمی‌شود. مدل فقط با تأیید صریح شما دانلود می‌شود و هر زمان می‌توانید آن را حذف کنید.</span></div>' +
+        '<div class="smart-settings-rows">' +
+          '<div class="smart-settings-row">' +
+            '<span class="smart-settings-ic" aria-hidden="true">' + icn('cpu') + '</span>' +
+            '<span class="smart-settings-lbl"><b>پردازشگر محلی</b><small class="smart-settings-sub" data-k="runtime"></small></span>' +
+            '<span class="smart-runtime-badge" data-k="backend"></span>' +
+          '</div>' +
+          '<div class="smart-settings-row">' +
+            '<span class="smart-settings-ic" aria-hidden="true">' + icn('hard-drive') + '</span>' +
+            '<span class="smart-settings-lbl"><b>مدل روی دستگاه</b><small class="smart-settings-sub" data-k="model"></small></span>' +
+            '<span class="smart-model-status" data-k="modelState"></span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="smart-warn" data-k="warn" role="status" hidden>' + icn('alert-triangle') + '<div class="smart-warn-copy"><span data-k="warnText"></span><button type="button" class="smart-ghost-btn" data-ondevice="disable">غیرفعال کردن هوش مصنوعی روی دستگاه</button></div></div>' +
+        '<div class="smart-settings-actions" data-k="actions"></div>' +
+      '</div>';
+    var q = function (sel) { return host.querySelector(sel); };
+    var rt = q('[data-k="runtime"]');
+    if (rt) rt.textContent = r.probed ? ('پردازش داخل مرورگر — ' + (r.wasm ? 'WebAssembly فعال' : 'JavaScript محلی')) : 'در حال بررسی توان دستگاه…';
+    var be = q('[data-k="backend"]');
+    if (be) be.textContent = runtimeLabel(r);
+    var ms = q('[data-k="modelState"]');
+    var stateText = m.status === 'ready' && m.data ? 'آماده' : m.status === 'downloading' ? 'در حال دانلود' : m.status === 'error' ? 'خطا' : 'دانلود نشده';
+    if (ms) ms.textContent = stateText;
+    var mm = q('[data-k="model"]');
+    if (mm) {
+      if (m.status === 'ready' && m.data) mm.textContent = 'حجم: ' + formatBytes(m.bytes) + (m.meta && m.meta.at ? ' — ذخیرهشده در همین مرورگر' : '');
+      else if (m.status === 'downloading') mm.textContent = 'در حال دانلود ' + faNum(m.progress) + '٪ از ' + formatBytes(m.bytes || MODEL_BYTES);
+      else if (m.status === 'error') mm.textContent = m.error || 'دانلود مدل ناموفق بود';
+      else mm.textContent = 'حجم دانلود: ' + formatBytes(MODEL_BYTES) + ' — فقط با تأیید شما';
+    }
+    var warn = q('[data-k="warn"]');
+    var wt = q('[data-k="warnText"]');
+    if (r.probed && r.weak) {
+      if (warn) warn.hidden = false;
+      if (wt) wt.textContent = 'این دستگاه برای اجرای محلی ضعیف تشخیص داده شد: ' + weakReasonText(r.reasons) + '. می‌توانید هوش مصنوعی روی دستگاه را غیرفعال کنید.';
+    } else if (warn) warn.hidden = true;
+    var actions = q('[data-k="actions"]');
+    if (actions) {
+      actions.innerHTML = '';
+      if (m.status === 'downloading') {
+        var wrap = document.createElement('div');
+        wrap.className = 'smart-settings-progress';
+        wrap.innerHTML =
+          '<div class="smart-progress" role="progressbar" aria-label="پیشرفت دانلود مدل" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + m.progress + '"><span class="smart-progress-fill" style="width:' + m.progress + '%"></span></div>' +
+          '<div class="smart-progress-meta"><span class="smart-progress-txt"></span><span class="smart-progress-size"></span></div>';
+        actions.appendChild(wrap);
+        actions.appendChild(actionBtn('x', 'لغو دانلود', 'is-ghost', function () { cancelDownload(); }));
+        updateProgressUI(m.progress, Math.round((m.bytes || MODEL_BYTES) * m.progress / 100), m.bytes || MODEL_BYTES);
+      } else if (m.status === 'ready' && m.data) {
+        actions.appendChild(actionBtn('trash-2', 'حذف مدل', 'is-ghost', function () { deleteModel(); }));
+      } else {
+        actions.appendChild(actionBtn('download', 'دانلود مدل', 'is-primary', function () { openConsentDialog(); }));
+      }
+    }
+    if (!host._vxOnDeviceBound) {
+      host._vxOnDeviceBound = true;
+      host.addEventListener('click', function (e) {
+        var b = e.target.closest ? e.target.closest('[data-ondevice]') : null;
+        if (!b) return;
+        var act = b.dataset.ondevice;
+        if (act === 'download') openConsentDialog();
+        else if (act === 'delete') deleteModel();
+        else if (act === 'cancel') cancelDownload();
+        else if (act === 'disable') onDeviceDisable();
+      });
+    }
+    paint(host);
+  }
+
+  function onSettingChanged() {
+    syncSettingsToggle();
+    notifyChange();
   }
 
   /* ─────────────────────────────── worker bridge ──────────────────────────── */
@@ -313,6 +910,10 @@
     if (!el) return Promise.resolve(null);
     var rid = st && st.room;
     if (!rid || !st.me) { S.chips.seq++; hideChips(); return Promise.resolve(null); }
+    /* Stage 13: on-device chips are gated by the explicit «هوش مصنوعی روی
+       دستگاه» toggle (default off) and require the consented local model. */
+    if (!isOnDeviceOn() || !modelReady()) { S.chips.seq++; hideChips(); return Promise.resolve(null); }
+    if (!S.model.sentToWorker) { try { ensureModelInWorker().catch(function () {}); } catch (e) {} }
     var msgs = messagesFor(rid, 14);
     var last = msgs[msgs.length - 1];
     if (!last || last.mine || !canPost(rid)) { S.chips.seq++; hideChips(); return Promise.resolve(null); }
@@ -1262,6 +1863,318 @@
     updateCloud();
   }
 
+  /* ─────────────────── local translation & voice transcript (Stage 13) ─────── */
+
+  function localStoreKey(kind) {
+    var st = appState();
+    var u = (st && st.me && st.me.username) ? st.me.username : 'anon';
+    return 'vx_local_' + kind + '_' + u;
+  }
+  function loadLocalCache(kind) {
+    if (S._localLoaded[kind]) return;
+    S._localLoaded[kind] = true;
+    var key = kind === 'tr' ? 'localTranslations' : 'localTranscripts';
+    try {
+      var raw = localStorage.getItem(localStoreKey(kind));
+      var obj = raw ? JSON.parse(raw) : {};
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) S[key] = obj;
+    } catch (e) {}
+  }
+  function saveLocalCache(kind) {
+    var key = kind === 'tr' ? 'localTranslations' : 'localTranscripts';
+    try {
+      var now = Date.now(); var keep = {};
+      var src = S[key] || {};
+      Object.keys(src).forEach(function (id) {
+        var v = src[id];
+        if (v && v.at && (now - v.at) < 30 * 24 * 3600 * 1000) keep[id] = v;
+      });
+      S[key] = keep;
+      localStorage.setItem(localStoreKey(kind), JSON.stringify(keep));
+    } catch (e) {}
+  }
+
+  function langNameOf(code) {
+    if (code === 'fa') return 'فارسی';
+    if (code === 'en') return 'انگلیسی';
+    return code || 'نامشخص';
+  }
+
+  function bubbleForMsg(msg, bubble) {
+    if (bubble) return bubble;
+    if (!msg || !msg.id) return null;
+    try {
+      var id = (window.CSS && CSS.escape) ? CSS.escape(msg.id) : String(msg.id).replace(/"/g, '\\"');
+      var b = document.querySelector('#messages .msg[data-id="' + id + '"] .bubble');
+      if (b) return b;
+    } catch (e) {}
+    return null;
+  }
+
+  function showLocalLoading(bubble, label, icon) {
+    if (!bubble) return;
+    removeLocalLoading(bubble);
+    var wrap = document.createElement('div');
+    wrap.className = 'msg-local-tr is-loading';
+    wrap.dataset.localTr = 'loading';
+    wrap.setAttribute('role', 'status');
+    var head = document.createElement('div');
+    head.className = 'msg-local-tr-head';
+    var icEl = document.createElement('span');
+    icEl.className = 'msg-local-tr-ic';
+    icEl.setAttribute('aria-hidden', 'true');
+    icEl.innerHTML = icn(icon || 'languages');
+    var lbl = document.createElement('span');
+    lbl.className = 'msg-local-tr-lbl';
+    lbl.textContent = label || 'در حال پردازش روی دستگاه…';
+    head.append(icEl, lbl);
+    var dots = document.createElement('div');
+    dots.className = 'msg-local-tr-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    dots.innerHTML = '<i></i><i></i><i></i>';
+    wrap.append(head, dots);
+    bubble.appendChild(wrap);
+    paint(wrap);
+  }
+  function removeLocalLoading(bubble) {
+    if (!bubble) return;
+    var nodes = bubble.querySelectorAll('.msg-local-tr.is-loading');
+    for (var i = 0; i < nodes.length; i++) nodes[i].remove();
+  }
+
+  function buildLocalTranslationEl(entry) {
+    var wrap = document.createElement('div');
+    wrap.className = 'msg-local-tr';
+    wrap.dataset.localTr = 'done';
+    wrap.setAttribute('role', 'note');
+    wrap.setAttribute('dir', 'rtl');
+    var head = document.createElement('div');
+    head.className = 'msg-local-tr-head';
+    var icEl = document.createElement('span');
+    icEl.className = 'msg-local-tr-ic';
+    icEl.setAttribute('aria-hidden', 'true');
+    icEl.innerHTML = icn('languages');
+    var lbl = document.createElement('span');
+    lbl.className = 'msg-local-tr-lbl';
+    lbl.textContent = 'ترجمه روی دستگاه — ' + langNameOf(entry.sourceLang) + ' به ' + langNameOf(entry.targetLang);
+    var badge = document.createElement('span');
+    badge.className = 'msg-local-tr-badge';
+    badge.textContent = entry.backend === 'webgpu' ? 'WebGPU' : 'WASM';
+    head.append(icEl, lbl, badge);
+    var p = document.createElement('div');
+    p.className = 'msg-local-tr-text';
+    p.setAttribute('dir', 'auto');
+    p.setAttribute('lang', entry.targetLang || '');
+    p.textContent = entry.text;
+    wrap.append(head, p);
+    var original = entry.original != null ? String(entry.original) : '';
+    if (original) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'msg-local-tr-toggle';
+      btn.setAttribute('aria-pressed', 'false');
+      btn.textContent = 'نمایش متن اصلی';
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var showingOrig = !entry._showOriginal;
+        entry._showOriginal = showingOrig;
+        p.textContent = showingOrig ? original : entry.text;
+        p.setAttribute('lang', showingOrig ? (entry.sourceLang || '') : (entry.targetLang || ''));
+        btn.textContent = showingOrig ? 'نمایش ترجمه' : 'نمایش متن اصلی';
+        btn.setAttribute('aria-pressed', showingOrig ? 'true' : 'false');
+        wrap.classList.toggle('is-original', showingOrig);
+      });
+      wrap.appendChild(btn);
+    }
+    if (entry.partial) wrap.classList.add('is-partial');
+    paint(wrap);
+    return wrap;
+  }
+
+  function buildLocalTranscriptEl(entry) {
+    var wrap = document.createElement('div');
+    wrap.className = 'msg-transcript is-local' + (entry.unavailable ? ' is-unavailable' : '');
+    wrap.dataset.localTranscript = '1';
+    wrap.setAttribute('role', 'note');
+    var head = document.createElement('div');
+    head.className = 'msg-translation-head';
+    head.innerHTML = icn('mic') + '<span></span>';
+    var span = head.querySelector('span');
+    if (span) span.textContent = 'متن پیام صوتی روی دستگاه';
+    wrap.appendChild(head);
+    var p = document.createElement('div');
+    p.className = 'msg-translation-text';
+    p.setAttribute('dir', 'auto');
+    p.textContent = entry.text;
+    wrap.appendChild(p);
+    paint(head);
+    return wrap;
+  }
+
+  /* Restores cached local translation / transcript after a room re-render. */
+  function decorateMessageBubble(msg, bubble) {
+    if (!msg || !msg.id || !bubble) return;
+    loadLocalCache('tr');
+    loadLocalCache('sr');
+    var id = msg.id;
+    if (S.localTranslations[id] && !bubble.querySelector('.msg-local-tr')) {
+      bubble.appendChild(buildLocalTranslationEl(S.localTranslations[id]));
+    }
+    if (S.localTranscripts[id] && !bubble.querySelector('.msg-transcript.is-local')) {
+      bubble.appendChild(buildLocalTranscriptEl(S.localTranscripts[id]));
+    }
+  }
+
+  function translateMessage(msg, bubble) {
+    if (!msg || !msg.id) return Promise.resolve(null);
+    var text = msg.content != null ? String(msg.content) : '';
+    if (msg.kind && msg.kind !== 'text' && !text.trim()) {
+      say('این پیام متنی برای ترجمه ندارد', 'info');
+      return Promise.resolve(null);
+    }
+    if (!text.trim()) { say('این پیام متنی برای ترجمه ندارد', 'info'); return Promise.resolve(null); }
+    var bub = bubbleForMsg(msg, bubble);
+    loadLocalCache('tr');
+    var seqKey = '_trSeq_' + msg.id;
+    S[seqKey] = (S[seqKey] || 0) + 1;
+    var mySeq = S[seqKey];
+    showLocalLoading(bub, 'در حال ترجمه روی دستگاه…', 'languages');
+    return ensureOnDeviceReady({ interactive: true }).then(function () {
+      return callWorker('translate', { text: text, backend: S.runtime.backend });
+    }).then(function (res) {
+      if (S[seqKey] !== mySeq) return null;
+      if (!res || !res.text) throw new Error('ترجمه‌ای پیدا نشد');
+      var entry = {
+        text: res.text, original: text, sourceLang: res.sourceLang, targetLang: res.targetLang,
+        backend: res.backend, engine: res.engine, changed: !!res.changed,
+        partial: !!res.partial, at: Date.now()
+      };
+      S.localTranslations[msg.id] = entry;
+      saveLocalCache('tr');
+      removeLocalLoading(bub);
+      if (bub) {
+        var old = bub.querySelectorAll('.msg-local-tr:not(.is-loading)');
+        for (var i = 0; i < old.length; i++) old[i].remove();
+        bub.appendChild(buildLocalTranslationEl(entry));
+      }
+      haptic(8);
+      say(res.changed ? 'ترجمه روی دستگاه انجام شد' : 'زبان این پیام برای ترجمهٔ خودکار شناسایی نشد',
+        res.changed ? 'success' : 'info');
+      return entry;
+    }).catch(function (err) {
+      if (S[seqKey] !== mySeq) return null;
+      removeLocalLoading(bub);
+      say((err && err.message) || 'ترجمه روی دستگاه انجام نشد', 'error');
+      return null;
+    });
+  }
+
+  function transcribeMessage(msg, bubble) {
+    if (!msg || !msg.id) return Promise.resolve(null);
+    var caption = (msg.content != null ? String(msg.content) : '') || (msg.transcript != null ? String(msg.transcript) : '');
+    var bub = bubbleForMsg(msg, bubble);
+    loadLocalCache('sr');
+    var seqKey = '_srSeq_' + msg.id;
+    S[seqKey] = (S[seqKey] || 0) + 1;
+    var mySeq = S[seqKey];
+    showLocalLoading(bub, 'در حال تبدیل صوت به متن روی دستگاه…', 'mic');
+    return ensureOnDeviceReady({ interactive: true }).then(function () {
+      return callWorker('transcribe', { caption: caption, duration: +msg.duration || 0, backend: S.runtime.backend });
+    }).then(function (res) {
+      if (S[seqKey] !== mySeq) return null;
+      removeLocalLoading(bub);
+      var entry = {
+        text: (res && res.text) || 'متن محلی برای این پیام صوتی در دسترس نیست.',
+        unavailable: !!(res && res.unavailable),
+        reason: (res && res.reason) || '',
+        duration: (res && res.duration) || 0,
+        backend: res && res.backend, engine: res && res.engine, at: Date.now()
+      };
+      S.localTranscripts[msg.id] = entry;
+      saveLocalCache('sr');
+      if (bub) {
+        var old = bub.querySelectorAll('.msg-transcript.is-local');
+        for (var i = 0; i < old.length; i++) old[i].remove();
+        bub.appendChild(buildLocalTranscriptEl(entry));
+      }
+      if (entry.unavailable) say(entry.reason || 'متن محلی برای این پیام صوتی موجود نیست', 'info');
+      else { haptic(8); say('متن پیام صوتی روی دستگاه آماده شد', 'success'); }
+      return entry;
+    }).catch(function (err) {
+      if (S[seqKey] !== mySeq) return null;
+      removeLocalLoading(bub);
+      say((err && err.message) || 'تبدیل صوت روی دستگاه انجام نشد', 'error');
+      return null;
+    });
+  }
+
+  function openUnreadSummary(rid, opts) {
+    opts = opts || {};
+    var st = appState();
+    var id = rid || (st && st.room);
+    var room = st && st.rooms ? st.rooms[id] : null;
+    var mark = typeof opts.mark === 'number' ? opts.mark : 0;
+    var list = (room && Array.isArray(room.messages)) ? room.messages : [];
+    var unread = list.filter(function (m) { return m && !m.deleted && (!mark || (+m.time || 0) > mark); });
+    if (!unread.length) unread = list.slice(-40);
+    var units = [];
+    unread.forEach(function (m) {
+      if (!m || m.deleted) return;
+      var text = msgText(m);
+      if (!text.trim()) return;
+      units.push({
+        id: m.id || '',
+        from: m.from || '',
+        name: displayName(m.from, id),
+        mine: !!(st && st.me && m.from === st.me.username),
+        time: +m.time || 0,
+        text: text.slice(0, 6000)
+      });
+    });
+    if (!units.length) { say('پیام متنی نخوانده‌ای برای خلاصه‌سازی نیست', 'info'); return Promise.resolve(null); }
+    var count = opts.count && opts.count > 0 ? opts.count : units.length;
+    return ensureOnDeviceReady({ interactive: true }).then(function () {
+      return callWorker('summarize', { messages: units, maxBullets: 5 });
+    }).then(function (data) {
+      var html =
+        '<div class="smart-sheet-grab" aria-hidden="true"></div>' +
+        '<header class="smart-sheet-head">' +
+          '<span class="smart-sheet-mark" aria-hidden="true">' + icn('sparkles') + '</span>' +
+          '<div class="smart-sheet-titles">' +
+            '<h2 class="smart-sheet-title">خلاصهٔ پیام‌های خوانده‌نشده</h2>' +
+            '<span class="smart-sheet-sub">' + icn('shield-check') + '<span>پردازش روی دستگاه</span></span>' +
+          '</div>' +
+          '<button type="button" class="smart-icon-btn" data-summary-close="1" aria-label="بستن">' + icn('x') + '</button>' +
+        '</header>' +
+        '<div class="smart-sheet-body smart-unread-summary-body" data-k="body"></div>' +
+        '<footer class="smart-sheet-foot">' +
+          '<span class="smart-foot-note">' + icn('lock') + '<span>متن پیام‌ها از این دستگاه خارج نشد.</span></span>' +
+          '<button type="button" class="smart-ghost-btn" data-summary-close="1">بستن</button>' +
+        '</footer>';
+      var dialog = openDialogShell('vx-unread-summary', html, { ariaLabel: 'خلاصهٔ پیام‌های خوانده‌نشده' });
+      var ov = dialog.ov;
+      var body = ov.querySelector('[data-k="body"]');
+      var metaLine = document.createElement('div');
+      metaLine.className = 'smart-unread-meta';
+      metaLine.textContent = faNum(count) + ' پیام خوانده‌نشده در این گروه';
+      body.appendChild(metaLine);
+      var resultHost = document.createElement('div');
+      resultHost.className = 'smart-result';
+      body.appendChild(resultHost);
+      renderSummaryInto(resultHost, data, {
+        showSpeakers: true,
+        onUse: function (txt) { closeDialog(); insertComposer(txt); }
+      });
+      ov.addEventListener('click', function (e) {
+        if (e.target.closest && e.target.closest('[data-summary-close]')) closeDialog();
+      });
+      return data;
+    }).catch(function (err) {
+      say((err && err.message) || 'خلاصه‌سازی روی دستگاه انجام نشد', 'error');
+      return null;
+    });
+  }
+
   /* ──────────────────────────────── public ops ────────────────────────────── */
 
   function polish(text) {
@@ -1293,6 +2206,8 @@
   function init() {
     if (S.inited) { ensureChipsEl(); scheduleRefresh(160); return; }
     S.inited = true;
+    loadStoredModel();
+    try { probeRuntime(); } catch (e) {}
     ensureChipsEl();
     try {
       if (typeof VX_FULL_OVERLAYS !== 'undefined' && !VX_FULL_OVERLAYS.some(function (k) { return k.sel === '.smart-modal'; })) {
@@ -1354,6 +2269,25 @@
     suggestRoom: suggestRoom,
     tasksRoom: tasksRoom,
     askRoom: askRoom,
+    /* Stage 13 — on-device translation, voice text, unread summary & consent */
+    translate: function (text) {
+      return ensureOnDeviceReady({ interactive: true }).then(function () {
+        return callWorker('translate', { text: String(text == null ? '' : text), backend: S.runtime.backend });
+      });
+    },
+    translateMessage: translateMessage,
+    transcribeMessage: transcribeMessage,
+    decorateMessageBubble: decorateMessageBubble,
+    openUnreadSummary: openUnreadSummary,
+    openConsentDialog: openConsentDialog,
+    ensureOnDeviceReady: ensureOnDeviceReady,
+    probeRuntime: probeRuntime,
+    renderSettingsCard: renderSettingsCard,
+    onSettingChanged: onSettingChanged,
+    deleteModel: deleteModel,
+    cancelDownload: cancelDownload,
+    isOnDeviceOn: isOnDeviceOn,
+    modelReady: modelReady,
     debugState: debugState
   };
 })();
