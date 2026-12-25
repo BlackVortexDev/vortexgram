@@ -310,6 +310,11 @@ test('identity REST: private default, validation, unicode sanitization, unified 
     assert.ok(rr.text.includes('og:title') && rr.text.includes('og:description') && rr.text.includes('og:type') && rr.text.includes('og:url'), 'OpenGraph meta tags');
     assert.ok(rr.text.includes('og:image') && rr.text.includes('twitter:card') && rr.text.includes('twitter:title') && rr.text.includes('twitter:description') && rr.text.includes('twitter:image'), 'Twitter meta tags');
     assert.ok(rr.text.includes('/id/bob'), 'canonical card URL present');
+    assert.ok(rr.text.includes('vx-pub-username') && rr.text.includes('@bob'), '@username is always shown under the name');
+    assert.ok(rr.text.includes('/id/bob/og.png'), 'og:image points to the server-generated PNG');
+    assert.ok(rr.text.includes('og:image:width') && rr.text.includes('content="1200"') && rr.text.includes('og:image:height') && rr.text.includes('content="630"'), 'OG image dimensions present');
+    assert.ok(rr.text.includes('class="vx-pub-stage"') && rr.text.includes('class="vx-pub-card"') && rr.text.includes('vx-pub-sheen') && rr.text.includes('vx-pub-avatar'), 'glass card markup layers present');
+
     // Only public fields: no private fields / avatar / bio / location / website / script
     for (const secret of ['SECRET_LOC_MARKER', 'secret-site.example', 'BIO_SECRET_MARKER', '/uploads/', 'Alice bio here', '0912']) {
       assert.ok(!rr.text.includes(secret), 'SSR page must not leak ' + secret);
@@ -330,6 +335,59 @@ test('identity REST: private default, validation, unicode sanitization, unified 
     assert.strictEqual(idBad.text, idMissing.text, 'invalid and missing SSR responses are identical');
     assert.ok(idMissing.text.includes('کارت هویت پیدا نشد'), '404 page carries generic message');
     assert.ok(!idPrivate.text.includes('Alice'), '404 page does not leak private user name');
+  } finally {
+    try { child.kill(); } catch (e) {}
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  }
+});
+
+test('GET /id/:username/og.png: 1200x630 PNG, ETag/cache, generic cover for private + missing', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-identity-og-'));
+  const dbFile = seedDb(tmp);
+  const child = startServer({ DB_FILE: dbFile, PORT: String(PORT + 4) });
+  try {
+    await waitForBanner(child, PORT + 4);
+    const base = 'http://127.0.0.1:' + (PORT + 4);
+    const put = await fetch(base + '/api/identity', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer tokenBob', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true, headline: 'عنوان کارت عمومی', accent: 'pink' }),
+    });
+    assert.strictEqual(put.status, 200);
+    await put.text();
+    // Public card: personalised PNG + caching headers + ETag revalidation
+    const ogRes = await fetch(base + '/id/bob/og.png');
+    assert.strictEqual(ogRes.status, 200, 'OG PNG served for a public card');
+    assert.strictEqual(ogRes.headers.get('content-type'), 'image/png');
+    assert.strictEqual(ogRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok((ogRes.headers.get('cache-control') || '').includes('public'), 'OG PNG is publicly cacheable');
+    assert.ok((ogRes.headers.get('cache-control') || '').includes('max-age=300'), 'OG PNG cache TTL');
+    const ogEtag = ogRes.headers.get('etag');
+    assert.ok(ogEtag, 'OG PNG carries an ETag');
+    const ogBuf = Buffer.from(await ogRes.arrayBuffer());
+    assert.ok(ogBuf.length > 2000, 'OG PNG has real image data');
+    assert.deepStrictEqual([...ogBuf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'valid PNG magic');
+    assert.strictEqual(ogBuf.readUInt32BE(16), 1200, 'OG PNG width is 1200');
+    assert.strictEqual(ogBuf.readUInt32BE(20), 630, 'OG PNG height is 630');
+    const og304 = await fetch(base + '/id/bob/og.png', { headers: { 'If-None-Match': ogEtag } });
+    assert.strictEqual(og304.status, 304, 'OG PNG revalidates with ETag');
+    assert.strictEqual(await og304.text(), '', '304 has no body');
+    // Cached second request returns the exact same bytes
+    const ogRes2 = await fetch(base + '/id/bob/og.png');
+    const ogBuf2 = Buffer.from(await ogRes2.arrayBuffer());
+    assert.ok(ogBuf2.equals(ogBuf), 'cached OG PNG is stable');
+    // Private (alice has no enabled card) + missing get one identical generic cover
+    const ogPriv = await fetch(base + '/id/alice/og.png');
+    assert.strictEqual(ogPriv.status, 200, 'private card gets the generic OG cover');
+    assert.ok((ogPriv.headers.get('cache-control') || '').includes('max-age=60'), 'generic cover has a short cache TTL');
+    const privBuf = Buffer.from(await ogPriv.arrayBuffer());
+    const ogMissing = await fetch(base + '/id/nosuchuser/og.png');
+    assert.strictEqual(ogMissing.status, 200, 'missing card gets the generic OG cover');
+    assert.strictEqual(ogMissing.headers.get('content-type'), 'image/png');
+    const missBuf = Buffer.from(await ogMissing.arrayBuffer());
+    assert.deepStrictEqual(privBuf, missBuf, 'generic OG cover is identical for private and missing users');
+    assert.ok(!privBuf.equals(ogBuf), 'generic cover differs from the personalised card');
+    assert.deepStrictEqual([...privBuf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'generic cover is a PNG');
   } finally {
     try { child.kill(); } catch (e) {}
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
@@ -363,6 +421,32 @@ test('GET /api/identity/:username is rate limited to 60/min per user and IP', as
     res = await hit('tokenCarol', 'carol', ipA);
     assert.strictEqual(res.status, 200, 'another user on the same IP still allowed');
     await res.text();
+  } finally {
+    try { child.kill(); } catch (e) {}
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  }
+});
+
+test('GET /id/:username/og.png is rate limited to 120/min per IP', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-identity-og-rl-'));
+  const dbFile = seedDb(tmp);
+  const child = startServer({ DB_FILE: dbFile, PORT: String(PORT + 3), TRUST_PROXY: '1' });
+  try {
+    await waitForBanner(child, PORT + 3);
+    const base = 'http://127.0.0.1:' + (PORT + 3);
+    const ip = '203.0.113.55';
+    let last = 0;
+    for (let i = 0; i < 121; i++) {
+      const res = await fetch(base + '/id/nosuchuser/og.png', { headers: { 'CF-Connecting-IP': ip } });
+      last = res.status;
+      if (i < 120) assert.strictEqual(res.status, 200, 'OG request ' + (i + 1) + ' allowed');
+      await res.arrayBuffer();
+      if (last === 429 && i < 120) break;
+    }
+    assert.strictEqual(last, 429, '121st OG request in a minute is rate limited');
+    const other = await fetch(base + '/id/nosuchuser/og.png', { headers: { 'CF-Connecting-IP': '203.0.113.56' } });
+    assert.strictEqual(other.status, 200, 'another IP has a separate OG bucket');
+    await other.arrayBuffer();
   } finally {
     try { child.kill(); } catch (e) {}
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
@@ -431,12 +515,22 @@ test('identity + theme builder client wiring, version sync, CSS constraints and 
   assert.ok(server.includes('og:title') && server.includes('twitter:card') && server.includes('og:url'), 'OG/Twitter meta tags');
   assert.ok(server.includes('identityQrMarkup') && server.includes('vxQr.encode'), 'server-side QR generation');
   assert.ok(typeof qrMod.encode === 'function' && typeof qrMod.svg === 'function', 'qr.js exports CommonJS API for SSR');
+  // stage 12: OG PNG, production card links, editor pills/bottom bar, SSR username
+  assert.ok(server.includes("app.get('/id/:username/og.png'") && server.includes('@napi-rs/canvas') && server.includes('identityOgCache') && server.includes('IDENTITY_OG_MAX'), 'OG PNG route with cache and rate limit');
+  assert.ok(server.includes('function identityGenericOgPng') && server.includes('function identityOgPngFor'), 'personalised + generic OG generators');
+  assert.ok(server.includes('vx-public-base') && server.includes('PUBLIC_BASE_URL'), 'production public base meta injection');
+  assert.ok(id.includes('function publicBase') && id.includes('function cardLink') && id.includes('https://vortexgram.onrender.com'), 'client card link uses production base');
+  assert.ok(/localhost/.test(id) && /127\.0\.0\.1/.test(id), 'client base rejects localhost origins');
+  assert.ok(!id.includes("location.origin + '/id/'"), 'card links never built directly from location.origin');
+  assert.ok(id.includes('vx-id-pill') && id.includes('id-bottombar') && id.includes('id-cancel') && id.includes('vx-id-save-primary'), 'editor has 3-pill header and sticky bottom bar');
+  assert.ok(id.includes("'ذخیره شد ✓'") && !/setStatus\(o,\s*'کارت هویت ذخیره شد/.test(id), 'save status is not duplicated with the toast text');
 
   // css constraints (overlay/builder + SSR page)
   assert.ok(css.includes('.vx-id-overlay') && css.includes('.vx-id-card') && css.includes('.tb-page') && css.includes('.tb-preview'), 'styles present');
   assert.ok(css.includes('44px'), '44px targets');
   assert.ok(css.includes('prefers-reduced-motion: reduce'), 'reduced motion in CSS');
   assert.ok(css.includes('inset-inline-start') || css.includes('inset-inline'), 'RTL logical properties');
+  assert.ok(css.includes('.vx-id-pill') && css.includes('.vx-id-bottombar') && css.includes('--keyboard-h'), 'editor glass pills + keyboard-aware bottom bar styles');
   assert.ok(!/linear-gradient|radial-gradient|conic-gradient/.test(css), 'no gradients in identity.css');
   assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i.test(css), 'no colour literals in identity.css');
   for (const m of css.matchAll(/box-shadow\s*:\s*([^;]+);/gi)) {
@@ -444,6 +538,9 @@ test('identity + theme builder client wiring, version sync, CSS constraints and 
     assert.ok(/^(var\(--tg-(glass|shadow)-|0\b|none\b|inset\b)/i.test(val), 'box-shadow token-only: ' + val);
   }
   assert.ok(pubCss.includes('.vx-pub-card') && pubCss.includes('.vx-pub-btn') && pubCss.includes('.vx-pub-qr'), 'SSR page styles present');
+  assert.ok(pubCss.includes('.vx-pub-username') && pubCss.includes('.vx-pub-sheen') && pubCss.includes('.vx-pub-stage') && pubCss.includes('.vx-pub-avatar'), 'SSR glass card layers + avatar + @username');
+  assert.ok(pubCss.includes('@keyframes') && pubCss.includes('animation:'), 'SSR card has an entrance animation');
+  assert.ok(pubCss.includes(':root') || pubCss.includes('prefers-color-scheme') || pubCss.includes('@media'), 'SSR card adapts to dark/light and breakpoints');
   assert.ok(pubCss.includes('44px') && pubCss.includes('prefers-reduced-motion: reduce'), 'SSR page touch/motion rules');
   assert.ok(pubCss.includes('inset-inline') && pubCss.includes('min-block-size'), 'SSR page RTL logical properties');
   assert.ok(!/linear-gradient|radial-gradient|conic-gradient/.test(pubCss), 'no gradients in identity-public.css');
@@ -454,21 +551,21 @@ test('identity + theme builder client wiring, version sync, CSS constraints and 
   }
 
   // version sync
-  assert.ok(html.includes('identity.js?v=2'), 'index loads identity.js v2');
+  assert.ok(html.includes('identity.js?v=3'), 'index loads identity.js v3');
   assert.ok(html.includes('qr.js?v=7'), 'index loads qr.js v7');
-  assert.ok(html.includes('tg/identity.css?v=1'), 'index links identity.css');
+  assert.ok(html.includes('tg/identity.css?v=2'), 'index links identity.css v2');
   const appNum = Number((html.match(/app\.js\?v=(\d+)/) || [])[1] || 0);
-  assert.ok(appNum >= 329, 'app.js bumped to at least 329');
+  assert.ok(appNum >= 331, 'app.js bumped to at least 331');
   const cacheN = Number((sw.match(/vortex-v(\d+)/) || [])[1] || 0);
-  assert.ok(cacheN >= 493, 'SW cache bumped to at least 493');
-  for (const entry of ['/tg/identity.css?v=1', '/tg/identity-public.css?v=1', '/identity.js?v=2', '/qr.js?v=7', '/app.js?v=' + appNum]) {
+  assert.ok(cacheN >= 494, 'SW cache bumped to at least 494');
+  for (const entry of ['/tg/identity.css?v=2', '/tg/identity-public.css?v=2', '/identity.js?v=3', '/qr.js?v=7', '/app.js?v=' + appNum]) {
     assert.ok(sw.includes(entry), 'SHELL includes ' + entry);
   }
 
   // served page CSP untouched + new assets served + /id headers/CSP
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-identity-csp-'));
   const dbFile = seedDb(tmp);
-  const child = startServer({ DB_FILE: dbFile, PORT: String(PORT + 1) });
+  const child = startServer({ DB_FILE: dbFile, PORT: String(PORT + 1), PUBLIC_BASE_URL: 'https://vortexgram.onrender.com' });
   try {
     await waitForBanner(child, PORT + 1);
     const base = 'http://127.0.0.1:' + (PORT + 1);
@@ -478,14 +575,15 @@ test('identity + theme builder client wiring, version sync, CSS constraints and 
     assert.ok(!csp.includes("script-src 'self' 'unsafe-inline'"), 'no unsafe-inline added');
     assert.ok(csp.includes("worker-src 'self' blob:"), 'worker-src kept');
     const body = await r.text();
-    assert.ok(body.includes('identity.js?v=2') && body.includes('tg/identity.css?v=1') && body.includes('qr.js?v=7'), 'served app references bumped assets');
-    const js = await fetch(base + '/identity.js?v=2', { headers: { 'Sec-Fetch-Dest': 'script' } });
+    assert.ok(body.includes('identity.js?v=3') && body.includes('tg/identity.css?v=2') && body.includes('qr.js?v=7'), 'served app references bumped assets');
+    assert.ok(body.includes('name="vx-public-base" content="https://vortexgram.onrender.com"'), 'app exposes production public base');
+    const js = await fetch(base + '/identity.js?v=3', { headers: { 'Sec-Fetch-Dest': 'script' } });
     assert.strictEqual(js.status, 200);
     assert.ok((js.headers.get('content-type') || '').includes('javascript'), 'identity.js served as JS');
-    const cssRes = await fetch(base + '/tg/identity.css?v=1');
+    const cssRes = await fetch(base + '/tg/identity.css?v=2');
     assert.strictEqual(cssRes.status, 200);
     assert.ok((cssRes.headers.get('content-type') || '').includes('text/css'), 'identity.css served as CSS');
-    const pubCssRes = await fetch(base + '/tg/identity-public.css?v=1');
+    const pubCssRes = await fetch(base + '/tg/identity-public.css?v=2');
     assert.strictEqual(pubCssRes.status, 200);
     assert.ok((pubCssRes.headers.get('content-type') || '').includes('text/css'), 'identity-public.css served as CSS');
 
@@ -504,7 +602,13 @@ test('identity + theme builder client wiring, version sync, CSS constraints and 
     assert.ok(idCsp.includes("connect-src 'self' blob:"), 'id page keeps connect-src self/blob');
     assert.strictEqual(idRes.headers.get('x-frame-options'), 'DENY');
     assert.strictEqual(idRes.headers.get('x-content-type-options'), 'nosniff');
-    await idRes.text();
+    const idBody = await idRes.text();
+    assert.ok(idBody.includes('https://vortexgram.onrender.com/id/bob/og.png'), 'SSR OG PNG uses the production base URL');
+    assert.ok(idBody.includes('https://vortexgram.onrender.com/id/bob'), 'SSR canonical URL uses the production base URL');
+    const prodOg = await fetch(base + '/id/bob/og.png');
+    assert.strictEqual(prodOg.status, 200);
+    assert.strictEqual(prodOg.headers.get('content-type'), 'image/png');
+    await prodOg.arrayBuffer();
   } finally {
     try { child.kill(); } catch (e) {}
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}

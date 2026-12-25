@@ -1422,7 +1422,14 @@ app.get('/', (req, res) => {
 });
 app.get('/app', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  let html = '';
+  try { html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8'); } catch (e) {}
+  const base = identityPublicBaseUrl(req);
+  if (html && base) {
+    html = html.replace(/<head>/i, '<head>\n  <meta name="vx-public-base" content="' + escapeHtml(base) + '">');
+  }
+  if (!html) return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  res.type('html').send(html);
 });
 // لینک دعوت گروه/کانال: به /app?join=<token> هدایت می‌شود. قبلاً index.html را
 // مستقیم زیر /join/ می‌داد و چون دارایی‌های index.html نسبی‌اند، مرورگر آن‌ها را
@@ -1451,6 +1458,51 @@ app.get('/user/:username', (req, res) => {
 // لینک کارت هویت /id/username — صفحهٔ سبک SSR (Liquid Glass) بدون نیاز به ورود.
 // فقط فیلدهای عمومی (نام، عنوان، رنگ تأکیدی، QR، دکمهٔ باز کردن در اپ) رندر می‌شوند.
 // کاربر ناموجود و کارت خصوصی هر دو پاسخ ۴۰۴ کاملاً یکسان می‌گیرند.
+// Server-generated 1200x630 OG image for a public card (cache + rate limit).
+// Private/missing users get the generic public cover instead of a card image.
+const IDENTITY_OG_MAX = 120;
+const IDENTITY_OG_WINDOW_MS = 60 * 1000;
+const identityOgCache = new Map();
+app.get('/id/:username/og.png', (req, res) => {
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  if (!authRateOk('identity-og:' + clientIp(req), IDENTITY_OG_MAX, IDENTITY_OG_WINDOW_MS)) {
+    res.setHeader('Retry-After', '60');
+    return res.status(429).type('text/plain').send('Too many requests');
+  }
+  const u = String(req.params.username || '');
+  const target = /^[A-Za-z0-9_]{1,64}$/.test(u) ? db.users.find((x) => x.username === u) : null;
+  const ident = target ? identityView(target) : null;
+  const generic = identityGenericOgPng();
+  if (!target || !ident || !ident.enabled) {
+    if (!generic) return res.status(404).type('text/plain').send('Not found');
+    const gtag = '"' + crypto.createHash('sha1').update(generic).digest('hex').slice(0, 20) + '"';
+    res.setHeader('ETag', gtag);
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    if (String(req.headers['if-none-match'] || '') === gtag) return res.status(304).end();
+    return res.type('png').send(generic);
+  }
+  const origin = identityPublicBaseUrl(req);
+  const name = sanitizeUserLine(target.displayName || target.username) || target.username;
+  const headline = sanitizeUserLine(ident.headline);
+  const accentHex = identityAccentFor(ident);
+  const profileUrl = origin + '/id/' + encodeURIComponent(target.username);
+  const cacheKey = [target.username, target.displayName || '', ident.headline || '', accentHex, profileUrl].join('\u0001');
+  let buf = identityOgCache.get(cacheKey);
+  if (!buf) {
+    buf = identityOgPngFor(target.username, name, headline, accentHex, profileUrl, generic);
+    if (!buf) return res.status(404).type('text/plain').send('Not found');
+    if (identityOgCache.size >= 200) identityOgCache.delete(identityOgCache.keys().next().value);
+    identityOgCache.set(cacheKey, buf);
+  }
+  const etag = '"' + crypto.createHash('sha1').update(buf).digest('hex').slice(0, 20) + '"';
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+  if (String(req.headers['if-none-match'] || '') === etag) return res.status(304).end();
+  res.type('png').send(buf);
+});
 app.get('/id/:username', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1461,7 +1513,7 @@ app.get('/id/:username', (req, res) => {
   const target = /^[A-Za-z0-9_]{1,64}$/.test(u) ? db.users.find((x) => x.username === u) : null;
   const ident = target ? identityView(target) : null;
   if (!target || !ident || !ident.enabled) {
-    res.status(404).type('html').send(identityMissingPage());
+    res.status(404).type('html').send(identityMissingPage(req, u));
     return;
   }
   res.type('html').send(identityPublicPage(req, target, ident));
@@ -2220,10 +2272,12 @@ app.get('/api/identity/:username', auth, (req, res) => {
    one identical 404 page. No client-side script is emitted.
    ═══════════════════════════════════════════════════════════════ */
 function identityPublicBaseUrl(req) {
+  const envBase = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
   const envOrigin = String(process.env.PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
-  if (envOrigin) return envOrigin;
-  const proto = (req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') ? 'https' : 'http';
-  const rawHost = String(req.headers.host || 'localhost').trim();
+  const pick = [envBase, envOrigin].find((x) => x && /^https?:\/\/[^\s"'<>]+$/i.test(x));
+  if (pick) return pick;
+  const proto = (req && (req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https')) ? 'https' : 'http';
+  const rawHost = String((req && req.headers.host) || 'localhost').trim();
   const host = /^[A-Za-z0-9.\-:\[\]]{1,120}$/.test(rawHost) ? rawHost : 'localhost';
   return proto + '://' + host;
 }
@@ -2270,19 +2324,27 @@ function identityPublicHead(title, desc, url, image) {
     '<meta property="og:title" content="' + e(title) + '">' +
     '<meta property="og:description" content="' + e(desc) + '">' +
     '<meta property="og:type" content="profile">' +
-    '<meta property="og:url" content="' + e(url) + '">' +
+    (url ? '<meta property="og:url" content="' + e(url) + '">' : '') +
     '<meta property="og:site_name" content="VortexGram">' +
-    '<meta property="og:image" content="' + e(image) + '">' +
-    '<meta name="twitter:card" content="summary_large_image">' +
+    (image ? '<meta property="og:image" content="' + e(image) + '">' +
+      '<meta property="og:image:width" content="1200">' +
+      '<meta property="og:image:height" content="630">' +
+      '<meta property="og:image:type" content="image/png">' +
+      '<meta property="og:image:alt" content="' + e(title) + '">' : '') +
+    '<meta name="twitter:card" content="' + (image ? 'summary_large_image' : 'summary') + '">' +
     '<meta name="twitter:title" content="' + e(title) + '">' +
     '<meta name="twitter:description" content="' + e(desc) + '">' +
-    '<meta name="twitter:image" content="' + e(image) + '">' +
+    (image ? '<meta name="twitter:image" content="' + e(image) + '">' : '') +
     '<meta name="color-scheme" content="dark light">' +
     '<meta name="robots" content="noindex, nofollow">' +
     '<link rel="stylesheet" href="/font-face.css?v=3">' +
     '<link rel="stylesheet" href="/tg/tokens.css?v=9">' +
-    '<link rel="stylesheet" href="/tg/identity-public.css?v=1">' +
+    '<link rel="stylesheet" href="/tg/identity-public.css?v=2">' +
     '</head>';
+}
+function identityInitialOf(name) {
+  const s = String(name || '?').trim();
+  return s ? Array.from(s)[0] : '?';
 }
 function identityPublicPage(req, target, ident) {
   const origin = identityPublicBaseUrl(req);
@@ -2294,34 +2356,300 @@ function identityPublicPage(req, target, ident) {
   const accentText = identityAccentTextColor(accentHex);
   const title = name + ' — کارت هویت VortexGram';
   const desc = headline || ('کارت هویت ' + name + ' در VortexGram');
-  const ogImage = origin + '/img/og-cover.png';
+  const ogImage = profileUrl + '/og.png';
   const qr = identityQrMarkup(profileUrl);
   const e = escapeHtml;
   return identityPublicHead(title, desc, profileUrl, ogImage) +
-    '<body class="vx-pub">' +
-    '<main class="vx-pub-card" style="--vx-pub-accent:' + e(accentHex) + ';--vx-pub-accent-text:' + e(accentText) + '">' +
-    '<span class="vx-pub-orb" aria-hidden="true"></span>' +
-    '<div class="vx-pub-brand">URIDOX <span>· کارت هویت</span></div>' +
+    '<body class="vx-pub" style="--vx-pub-accent:' + e(accentHex) + ';--vx-pub-accent-text:' + e(accentText) + '">' +
+    '<main class="vx-pub-stage">' +
+    '<article class="vx-pub-card">' +
+    '<span class="vx-pub-orb o1" aria-hidden="true"></span>' +
+    '<span class="vx-pub-orb o2" aria-hidden="true"></span>' +
+    '<span class="vx-pub-sheen" aria-hidden="true"></span>' +
+    '<header class="vx-pub-card-head">' +
+    '<span class="vx-pub-brand">URIDOX <span>· کارت هویت</span></span>' +
+    '<span class="vx-pub-tag">عمومی</span>' +
+    '</header>' +
+    '<div class="vx-pub-avatar" aria-hidden="true"><span>' + e(identityInitialOf(name)) + '</span></div>' +
     '<h1 class="vx-pub-name">' + e(name) + '</h1>' +
+    '<p class="vx-pub-username" dir="ltr">@' + e(target.username) + '</p>' +
     (headline ? '<p class="vx-pub-headline">' + e(headline) + '</p>' : '') +
     '<div class="vx-pub-qr">' + qr + '</div>' +
     '<a class="vx-pub-btn" href="' + e(appUrl) + '">باز کردن در Vortexgram</a>' +
+    '<p class="vx-pub-foot">URIDOX ID <span>· کارت هویت عمومی</span></p>' +
+    '</article>' +
     '</main></body></html>';
 }
-function identityMissingPage() {
+function identityMissingPage(req, username) {
+  /* Anti-enumeration: the page must be identical for missing, private and
+     invalid usernames, so nothing here may depend on `username`. */
+  const origin = identityPublicBaseUrl(req);
+  const ogImage = origin + '/id/-/og.png';
+  const qr = identityQrMarkup(origin + '/app');
   return identityPublicHead(
     'کارت هویت پیدا نشد — VortexGram',
     'این کارت هویت عمومی نیست یا وجود ندارد.',
     '',
-    ''
+    ogImage
   ) +
     '<body class="vx-pub">' +
-    '<main class="vx-pub-card vx-pub-missing">' +
-    '<div class="vx-pub-brand">URIDOX <span>· کارت هویت</span></div>' +
+    '<main class="vx-pub-stage">' +
+    '<article class="vx-pub-card vx-pub-missing">' +
+    '<span class="vx-pub-orb o1" aria-hidden="true"></span>' +
+    '<span class="vx-pub-sheen" aria-hidden="true"></span>' +
+    '<header class="vx-pub-card-head">' +
+    '<span class="vx-pub-brand">URIDOX <span>· کارت هویت</span></span>' +
+    '<span class="vx-pub-tag">خصوصی</span>' +
+    '</header>' +
+    '<div class="vx-pub-lock" aria-hidden="true">' +
+    '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>' +
+    '</div>' +
     '<h1 class="vx-pub-name">کارت هویت پیدا نشد</h1>' +
     '<p class="vx-pub-headline">این کارت هویت عمومی نیست یا وجود ندارد.</p>' +
+    '<div class="vx-pub-qr">' + qr + '</div>' +
     '<a class="vx-pub-btn" href="/app">باز کردن در Vortexgram</a>' +
+    '<p class="vx-pub-foot">URIDOX ID <span>· کارت هویت عمومی</span></p>' +
+    '</article>' +
     '</main></body></html>';
+}
+
+/* ── Server-side OG PNG (1200×630) ──────────────────────────────────────
+   Generated with @napi-rs/canvas and the bundled Vazirmatn font. Private /
+   unknown cards get one generic cover instead of a personalised card image. */
+const IDENTITY_OG_W = 1200;
+const IDENTITY_OG_H = 630;
+let _vxOgCanvas = null;
+function identityOgCanvas() {
+  if (_vxOgCanvas !== null) return _vxOgCanvas;
+  try {
+    const mod = require('@napi-rs/canvas');
+    const { createCanvas, GlobalFonts } = mod;
+    if (!GlobalFonts.has('Vazirmatn')) {
+      try { GlobalFonts.registerFromPath(path.join(__dirname, 'public', 'fonts', 'Vazirmatn-var.woff2'), 'Vazirmatn'); } catch (e) {}
+    }
+    _vxOgCanvas = { createCanvas, font: GlobalFonts.has('Vazirmatn') };
+  } catch (e) {
+    _vxOgCanvas = false;
+  }
+  return _vxOgCanvas;
+}
+function identityOgHexRgb(hex) {
+  let h = String(hex || '').replace('#', '');
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  const n = parseInt(h, 16);
+  if (!/^[0-9a-fA-F]{6}$/.test(h) || !Number.isFinite(n)) return { r: 62, g: 136, b: 247 };
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+function identityOgRoundRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+function identityOgWrap(ctx, text, maxWidth, maxLines) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const next = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(next).width <= maxWidth || !cur) {
+      cur = next;
+    } else {
+      lines.push(cur);
+      cur = w;
+      if (lines.length >= maxLines) break;
+    }
+  }
+  if (cur && lines.length < maxLines) lines.push(cur);
+  /* Ellipsis when the text did not fit into maxLines. */
+  if (lines.length === maxLines && words.length) {
+    const last = lines[maxLines - 1];
+    if (ctx.measureText(last).width > maxWidth) {
+      let t = last;
+      while (t.length > 1 && ctx.measureText(t + '…').width > maxWidth) t = t.slice(0, -1);
+      lines[maxLines - 1] = t + '…';
+    }
+  }
+  return lines;
+}
+function identityOgDrawQr(ctx, x, y, size, url) {
+  /* White tile + crisp dark modules. */
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  identityOgRoundRect(ctx, x, y, size, size, 30);
+  ctx.fill();
+  try {
+    const qr = vxQr.encode(url);
+    const n = qr.modules.length;
+    const quiet = 4;
+    const total = n + quiet * 2;
+    const pad = 28;
+    const cell = (size - pad * 2) / total;
+    ctx.fillStyle = '#0B1226';
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (!qr.modules[r][c]) continue;
+        const px = x + pad + (c + quiet) * cell;
+        const py = y + pad + (r + quiet) * cell;
+        ctx.fillRect(Math.floor(px), Math.floor(py), Math.ceil(cell), Math.ceil(cell));
+      }
+    }
+  } catch (e) {}
+  ctx.restore();
+}
+function identityOgFrame(ctx, accent, mode, name, headline, username, url) {
+  const fontOk = _vxOgCanvas && _vxOgCanvas.font;
+  const accentRgb = identityOgHexRgb(accent);
+  const accentRgba = (a) => 'rgba(' + accentRgb.r + ',' + accentRgb.g + ',' + accentRgb.b + ',' + a + ')';
+  const family = fontOk ? 'Vazirmatn, sans-serif' : 'sans-serif';
+
+  /* Base surface */
+  ctx.fillStyle = '#070B16';
+  ctx.fillRect(0, 0, IDENTITY_OG_W, IDENTITY_OG_H);
+
+  /* Accent glows */
+  let g = ctx.createRadialGradient(980, 60, 20, 980, 60, 560);
+  g.addColorStop(0, accentRgba(0.52));
+  g.addColorStop(0.55, accentRgba(0.16));
+  g.addColorStop(1, accentRgba(0));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, IDENTITY_OG_W, IDENTITY_OG_H);
+  g = ctx.createRadialGradient(120, 620, 10, 120, 620, 420);
+  g.addColorStop(0, accentRgba(0.3));
+  g.addColorStop(1, accentRgba(0));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, IDENTITY_OG_W, IDENTITY_OG_H);
+
+  /* Glass card: translucent fill + light edge + specular highlight */
+  ctx.save();
+  identityOgRoundRect(ctx, 52, 48, 1096, 534, 46);
+  ctx.fillStyle = 'rgba(255,255,255,0.065)';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+  ctx.stroke();
+  identityOgRoundRect(ctx, 53, 49, 1094, 532, 45);
+  ctx.clip();
+  const sheen = ctx.createLinearGradient(0, 48, 0, 300);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.16)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(52, 48, 1096, 250);
+  /* Accent light strip */
+  const strip = ctx.createLinearGradient(900, 48, 1148, 48);
+  strip.addColorStop(0, accentRgba(0));
+  strip.addColorStop(1, accentRgba(0.9));
+  ctx.fillStyle = strip;
+  ctx.fillRect(700, 48, 448, 5);
+  ctx.restore();
+
+  /* Brand row (top-right, RTL) */
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.font = '700 26px ' + family;
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  if (fontOk) ctx.fillText('کارت هویت', 1084, 118);
+  ctx.direction = 'ltr';
+  ctx.font = '800 26px ' + family;
+  ctx.fillStyle = accentRgba(0.98);
+  ctx.fillText('URIDOX', 956, 118);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.beginPath();
+  ctx.arc(944, 118, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  /* QR tile on the left */
+  identityOgDrawQr(ctx, 104, 186, 258, url);
+
+  /* Text column on the right (RTL) */
+  const colRight = 1078;
+  const colWidth = 664;
+  ctx.save();
+  ctx.textBaseline = 'alphabetic';
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+
+  let y = 248;
+  const displayName = String(name || '').trim() || 'VortexGram';
+  ctx.font = '800 62px ' + family;
+  ctx.fillStyle = '#F7FAFF';
+  const nameLines = identityOgWrap(ctx, displayName, colWidth, 2);
+  for (const line of nameLines) {
+    ctx.fillText(line, colRight, y);
+    y += 72;
+  }
+
+  /* @username is always shown right under the name */
+  if (username) {
+    ctx.direction = 'ltr';
+    ctx.textAlign = 'right';
+    ctx.font = '600 32px ' + family;
+    ctx.fillStyle = accentRgba(0.98);
+    ctx.fillText('@' + String(username || ''), colRight, y - 8);
+    y += 40;
+  }
+
+  const hl = String(headline || '').trim();
+  if (hl) {
+    ctx.direction = 'rtl';
+    ctx.font = '500 32px ' + family;
+    ctx.fillStyle = 'rgba(215,224,240,0.94)';
+    const hlLines = identityOgWrap(ctx, hl, colWidth, 3);
+    for (const line of hlLines) {
+      ctx.fillText(line, colRight, y + 24);
+      y += 46;
+    }
+  } else if (mode === 'missing') {
+    /* handled by caller via headline text */
+  }
+  ctx.restore();
+
+  /* Footer */
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.font = '500 21px ' + family;
+  ctx.fillStyle = 'rgba(200,212,232,0.62)';
+  if (fontOk) ctx.fillText('کارت هویت عمومی در VortexGram', 1084, 534);
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(200,212,232,0.48)';
+  ctx.fillText('vortexgram.onrender.com', 100, 534);
+  ctx.restore();
+}
+function identityOgPngFor(username, name, headline, accentHex, profileUrl, generic) {
+  if (!identityOgCanvas()) return generic || null;
+  try {
+    const ctx = identityOgCanvas().createCanvas(IDENTITY_OG_W, IDENTITY_OG_H).getContext('2d');
+    identityOgFrame(ctx, accentHex, 'card', name, headline, username, profileUrl);
+    return ctx.canvas.toBuffer('image/png');
+  } catch (e) {
+    log.warn('identity', 'og png failed: ' + (e && e.message));
+    return generic || null;
+  }
+}
+let _identityGenericOg = null;
+function identityGenericOgPng() {
+  if (_identityGenericOg) return _identityGenericOg;
+  if (!identityOgCanvas()) return null;
+  try {
+    const ctx = identityOgCanvas().createCanvas(IDENTITY_OG_W, IDENTITY_OG_H).getContext('2d');
+    const siteBase = String(process.env.PUBLIC_BASE_URL || process.env.PUBLIC_ORIGIN || 'https://vortexgram.onrender.com').trim().replace(/\/+$/, '');
+    identityOgFrame(ctx, '#4F7CFF', 'missing', 'کارت هویت خصوصی است', 'این کارت هویت عمومی نیست یا وجود ندارد.', '', siteBase);
+    _identityGenericOg = ctx.canvas.toBuffer('image/png');
+    return _identityGenericOg;
+  } catch (e) {
+    log.warn('identity', 'generic og png failed: ' + (e && e.message));
+    return null;
+  }
 }
 
 /* ── LiveKit token endpoint ──
