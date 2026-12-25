@@ -12,9 +12,14 @@
      rewrite   — polish / formal / friendly / short rewriting
      tasks     — action items, topics and date/time mentions
      ask       — local keyword search over the conversation (grounded excerpts)
+     loadModel — loads the consented on-device model passed by the page
+     translate — local fa ↔ en translation with automatic language detection
+     transcribe — local voice-note text extraction (caption/transcript sidecar)
 
    The worker is loaded lazily on first use by public/smart.js as
-   /smart-worker.js?v=1 so the service worker can cache it cache-first.
+   /smart-worker.js?v=2 so the service worker can cache it cache-first.
+   The model itself is never fetched from here: the page downloads it only
+   after explicit user consent and posts the parsed JSON in via loadModel.
    ═══════════════════════════════════════════════════════════════════════════ */
 (function () {
   'use strict';
@@ -736,6 +741,217 @@
     };
   }
 
+  /* ───────────────── on-device model / translation (Stage 13) ─────────────── */
+
+  var MODEL = null;
+  var MODEL_BACKEND = 'wasm';
+
+  /* Small built-in fallback so the engine stays useful before the consented
+     model arrives (unit tests and the instant fallback path use this). */
+  var BUILTIN_MODEL = {
+    name: 'builtin-lite',
+    version: 1,
+    phrases: {
+      'fa>en': { 'سلام': 'Hello', 'خوبی': 'How are you?', 'ممنون': 'Thank you', 'فردا جلسه داریم': 'We have a meeting tomorrow' },
+      'en>fa': { 'hello': 'سلام', 'how are you?': 'چطوری؟', 'thank you': 'ممنون', 'we have a meeting tomorrow': 'فردا جلسه داریم' }
+    },
+    words: {
+      'fa>en': { 'سلام': 'hello', 'ممنون': 'thank you', 'فردا': 'tomorrow', 'جلسه': 'meeting', 'فایل': 'file', 'گزارش': 'report', 'بفرست': 'send' },
+      'en>fa': { 'hello': 'سلام', 'thank': 'ممنون', 'tomorrow': 'فردا', 'meeting': 'جلسه', 'file': 'فایل', 'report': 'گزارش', 'send': 'بفرست' }
+    }
+  };
+
+  function normalizeBackend(b) {
+    var s = String(b || '').toLowerCase();
+    return (s === 'webgpu' || s === 'wasm' || s === 'js') ? s : 'wasm';
+  }
+
+  function activeModel() {
+    return (MODEL && (MODEL.phrases || MODEL.words)) ? MODEL : BUILTIN_MODEL;
+  }
+
+  function opLoadModel(d) {
+    if (!d.model) {
+      MODEL = null;
+      return { loaded: false, cleared: true };
+    }
+    var m = d.model;
+    if (typeof m !== 'object' || (!m.phrases && !m.words)) throw new Error('ساختار مدل روی دستگاه معتبر نیست');
+    MODEL = m;
+    if (d.backend) MODEL_BACKEND = normalizeBackend(d.backend);
+    var n = 0;
+    try {
+      n = Object.keys(m.phrases || {}).reduce(function (acc, k) {
+        return acc + Object.keys(m.phrases[k] || {}).length;
+      }, 0) + Object.keys(m.words || {}).reduce(function (acc, k) {
+        return acc + Object.keys(m.words[k] || {}).length;
+      }, 0);
+    } catch (e) { n = 0; }
+    return { loaded: true, name: m.name || 'local-model', version: m.version || 1, entries: n, backend: MODEL_BACKEND };
+  }
+
+  function normalizeModelKey(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u064A\u0649]/g, 'ی')
+      .replace(/\u0643/g, 'ک')
+      .replace(/[\u0629]/g, 'ه')
+      .replace(/\u200c/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[.!؟?…،,;:؛]+$/g, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  function buildNormMap(map, srcLang) {
+    var out = {};
+    if (!map || typeof map !== 'object') return out;
+    var keys = Object.keys(map);
+    for (var i = 0; i < keys.length; i++) {
+      var nk = normalizeModelKey(keys[i]);
+      if (!nk) continue;
+      if (srcLang === 'en') nk = nk.toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(out, nk)) out[nk] = String(map[keys[i]]);
+    }
+    return out;
+  }
+
+  function mapGet(map, key) {
+    if (!map) return '';
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : '';
+  }
+
+  var EDGE_FA = '\\s\\u060C\\u061B,.!\\u061F?:;\\u2026)»"\\]\\[\\{\\}()\\-';
+  function replacePhrases(text, phraseMap, srcLang) {
+    var out = text;
+    var count = 0;
+    var keys = Object.keys(phraseMap).filter(function (k) { return k; }).sort(function (a, b) { return b.length - a.length; });
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var v = phraseMap[k];
+      if (!k || !v) continue;
+      if (srcLang === 'fa') {
+        var reFa = new RegExp('(^|[' + EDGE_FA + '])' + escapeRe(k) + '(?=$|[' + EDGE_FA + '])', 'g');
+        out = out.replace(reFa, function (m, pre) { count++; return pre + v; });
+      } else {
+        var reEn = new RegExp('(^|[^A-Za-z])' + escapeRe(k) + '(?=$|[^A-Za-z])', 'gi');
+        out = out.replace(reEn, function (m, pre) { count++; return pre + v; });
+      }
+    }
+    return { text: out, count: count };
+  }
+
+  function replaceWordsModel(text, wordMap, srcLang) {
+    var out = text;
+    var count = 0;
+    var unknown = 0;
+    if (srcLang === 'fa') {
+      out = text.replace(/[\u0621-\u06D3\u200c]+/g, function (w) {
+        var k = normalizeModelKey(w);
+        var direct = mapGet(wordMap, k);
+        if (direct) { count++; return direct; }
+        if (k.length >= 2) unknown++;
+        return w;
+      });
+    } else {
+      out = text.replace(/[A-Za-z][A-Za-z']*/g, function (w) {
+        var k = w.toLowerCase();
+        var direct = mapGet(wordMap, k);
+        if (direct) { count++; return direct; }
+        if (k.length >= 2) unknown++;
+        return w;
+      });
+    }
+    return { text: out, count: count, unknown: unknown };
+  }
+
+  function translateWithModel(raw, requestedBackend) {
+    var source = String(raw == null ? '' : raw);
+    var srcLang = detectLang(source);
+    var tgtLang = srcLang === 'fa' ? 'en' : 'fa';
+    var model = activeModel();
+    var dir = srcLang + '>' + tgtLang;
+    var phraseMap = buildNormMap((model.phrases && model.phrases[dir]) || {}, srcLang);
+    var wordMap = buildNormMap((model.words && model.words[dir]) || {}, srcLang);
+    var base = normalizeLetters(source).replace(/\r\n?/g, '\n');
+    if (srcLang === 'fa') base = base.replace(/\u200c/g, ' ');
+    base = base.replace(/[ \t]+/g, ' ').trim();
+    var backend = normalizeBackend(requestedBackend || MODEL_BACKEND);
+    if (!base) {
+      return { text: '', sourceLang: srcLang, targetLang: tgtLang, translated: 0, unknown: 0, partial: false, changed: false, backend: backend, engine: MODEL ? 'model' : 'builtin' };
+    }
+    var normFull = normalizeModelKey(base);
+    var exact = mapGet(phraseMap, normFull) || mapGet(wordMap, normFull);
+    var out = exact;
+    var translated = exact ? 1 : 0;
+    var unknown = 0;
+    if (!out) {
+      var lines = base.split('\n');
+      var kept = [];
+      for (var li = 0; li < lines.length; li++) {
+        var line = lines[li].trim();
+        if (!line) { kept.push(''); continue; }
+        var ph = replacePhrases(line, phraseMap, srcLang);
+        var wd = replaceWordsModel(ph.text, wordMap, srcLang);
+        translated += ph.count + wd.count;
+        unknown += wd.unknown;
+        kept.push(wd.text);
+      }
+      out = kept.join('\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    }
+    if (translated > 0) {
+      if (tgtLang === 'en') {
+        out = out.replace(/؟/g, '?').replace(/،/g, ',').replace(/؛/g, ';').replace(/[۰-۹]/g, function (d) { return String(FA_DIGITS.indexOf(d)); });
+        if (/^[a-z]/.test(out)) out = out.charAt(0).toUpperCase() + out.slice(1);
+      } else {
+        out = out.replace(/\?/g, '؟').replace(/,/g, '،').replace(/;/g, '؛').replace(/[0-9]/g, function (d) { return FA_DIGITS[+d]; });
+      }
+      out = cleanText(out);
+    } else {
+      unknown = 0;
+    }
+    return {
+      text: out,
+      sourceLang: srcLang,
+      targetLang: tgtLang,
+      translated: translated,
+      unknown: unknown,
+      partial: unknown > 0,
+      changed: out !== source.trim(),
+      backend: backend,
+      engine: MODEL ? 'model' : 'builtin'
+    };
+  }
+
+  function opTranslate(d) {
+    return translateWithModel(d.text, d.backend);
+  }
+
+  function opTranscribe(d) {
+    var raw = d.transcript != null ? d.transcript : (d.caption != null ? d.caption : (d.text != null ? d.text : ''));
+    var txt = cleanText(raw);
+    var duration = +d.duration || 0;
+    var backend = normalizeBackend(d.backend || MODEL_BACKEND);
+    if (!txt) {
+      return {
+        text: '',
+        unavailable: true,
+        reason: 'برای این پیام صوتی متن یا زیرنویس محلی وجود ندارد؛ مدل گفتار روی دستگاه در این نسخه فعال نیست.',
+        duration: duration,
+        backend: backend,
+        engine: MODEL ? 'model' : 'builtin'
+      };
+    }
+    return {
+      text: txt,
+      unavailable: false,
+      source: 'caption',
+      duration: duration,
+      backend: backend,
+      engine: MODEL ? 'model' : 'builtin'
+    };
+  }
+
   /* ───────────────────────────────── dispatch ─────────────────────────────── */
 
   var OPS = {
@@ -743,7 +959,10 @@
     summarize: opSummarize,
     rewrite: function (d) { return rewrite(d.text, d.mode); },
     tasks: opTasks,
-    ask: opAsk
+    ask: opAsk,
+    loadModel: opLoadModel,
+    translate: opTranslate,
+    transcribe: opTranscribe
   };
 
   function handle(d) {
@@ -773,6 +992,7 @@
     cleanText: cleanText,
     summarizeUnits: summarizeUnits,
     collectUnits: collectUnits,
+    translate: translateWithModel,
     faNum: faNum
   };
 })();

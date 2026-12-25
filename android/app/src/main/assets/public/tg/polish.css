@@ -145,6 +145,11 @@ html[data-theme][data-theme] body #chat-list-column .cl-tabs .vx-folder .cnt {
   font-weight: 700 !important;
   line-height: 1 !important;
 }
+/* Zero unread means no badge at all — the base [hidden] rule loses against
+   the !important display above, which left empty 18px circles on tabs. */
+html[data-theme][data-theme] body #chat-list-column .cl-tabs .vx-folder .cnt[hidden] {
+  display: none !important;
+}
 html[data-theme][data-theme] body #chat-list-column .cl-tabs .vx-folder[aria-selected="true"] .cnt {
   background: color-mix(in srgb, var(--tg-accent-text) 26%, transparent) !important;
   color: var(--tg-accent-text) !important;
