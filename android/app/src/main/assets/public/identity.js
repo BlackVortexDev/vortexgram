@@ -172,10 +172,32 @@
     try { return new Intl.DateTimeFormat('fa-IR', { year: 'numeric', month: 'long', day: 'numeric' }).format(new Date(ts)); }
     catch (e) { return ''; }
   }
+  /* Public card links must always point at the production domain. The server
+     injects <meta name="vx-public-base"> into /app from PUBLIC_BASE_URL /
+     PUBLIC_ORIGIN; if the page was opened on localhost/LAN dev or the meta is
+     missing, fall back to the canonical production host instead of emitting a
+     localhost URL that nobody outside this machine can open. */
+  var PROD_BASE = 'https://vortexgram.onrender.com';
+  function publicBase() {
+    var base = '';
+    try {
+      var meta = document.querySelector('meta[name="vx-public-base"]');
+      if (meta) base = String(meta.getAttribute('content') || '').trim();
+    } catch (e) {}
+    if (!base) {
+      try { base = String(location.origin || (location.protocol + '//' + location.host) || ''); } catch (e2) {}
+    }
+    base = base.replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(base)) return PROD_BASE;
+    try {
+      var u = new URL(base);
+      var host = String(u.hostname || '').toLowerCase();
+      if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '0.0.0.0' || host.slice(-10) === '.localhost') return PROD_BASE;
+    } catch (e3) { return PROD_BASE; }
+    return base;
+  }
   function cardLink(username) {
-    var origin = '';
-    try { origin = location.origin || (location.protocol + '//' + location.host); } catch (e) {}
-    return origin + '/id/' + encodeURIComponent(username || '');
+    return publicBase() + '/id/' + encodeURIComponent(username || '');
   }
   function copyText(text) {
     try {
@@ -403,19 +425,27 @@
     o.root.textContent = '';
     var shell = E('div', 'vx-id-shell');
     var top = E('header', 'vx-id-top');
-    var closeB = BTN('vx-id-circle', 'chevron-right', null, 'بستن کارت هویت');
+    /* Three independent glass pills: back, title, share (matches the other
+       full-screen pages instead of one long bar). */
+    var closeB = BTN('vx-id-pill vx-id-circle', 'chevron-right', null, 'بستن کارت هویت');
     closeB.dataset.a = 'close';
     closeB.onclick = function () { closeCard(); };
-    var title = E('div', 'vx-id-top-title', 'کارت هویت');
+    var title = E('div', 'vx-id-pill vx-id-top-title', 'کارت هویت');
     title.id = 'vx-id-title';
-    var right = E('div', 'vx-id-top-act');
+    var right = E('div', 'vx-id-pill vx-id-top-act');
+    var shareTop = BTN('vx-id-top-share', 'share-2', null, 'کپی لینک کارت');
+    shareTop.id = 'id-share-top';
+    shareTop.onclick = function () { if (overlay === o) doCopyLink(o); };
+    right.appendChild(shareTop);
     top.appendChild(closeB); top.appendChild(title); top.appendChild(right);
     var scroll = E('div', 'vx-id-scroll');
     scroll.id = 'vx-id-scroll';
     scroll.tabIndex = 0;
-    shell.appendChild(top); shell.appendChild(scroll);
+    var bottombar = E('div', 'vx-id-bottombar');
+    bottombar.id = 'id-bottombar';
+    shell.appendChild(top); shell.appendChild(scroll); shell.appendChild(bottombar);
     o.root.appendChild(shell);
-    o.refs = { title: title, right: right, scroll: scroll };
+    o.refs = { title: title, right: right, scroll: scroll, bottombar: bottombar };
   }
   function showLoading(o) {
     if (!overlay || overlay !== o || o.closed) return;
@@ -469,10 +499,8 @@
     var c = o.card;
     var d = previewData(o);
     o.refs.title.textContent = o.self ? 'کارت هویت من' : 'کارت هویت';
-    o.refs.right.textContent = '';
-    var shareTop = BTN('vx-id-circle', 'share-2', null, 'کپی لینک کارت');
-    shareTop.onclick = function () { doCopyLink(o); };
-    o.refs.right.appendChild(shareTop);
+    try { o.root.classList.toggle('has-bottombar', !!o.self); } catch (e) {}
+    if (o.refs.bottombar) { o.refs.bottombar.textContent = ''; o.refs.bottombar.classList.remove('on'); }
 
     var scroll = o.refs.scroll;
     scroll.textContent = '';
@@ -574,10 +602,6 @@
 
     var head = E('div', 'vx-id-ed-head');
     head.appendChild(E('h3', 'vx-id-ed-title', 'ویرایش کارت'));
-    var save = BTN('vx-id-save', 'save', 'ذخیره');
-    save.id = 'id-save';
-    save.onclick = function () { saveIdentity(o); };
-    head.appendChild(save);
     sec.appendChild(head);
 
     var status = E('div', 'vx-id-ed-status', '');
@@ -711,9 +735,23 @@
     sinceSw.control.id = 'id-since';
     sec.appendChild(sinceSw.row);
 
-    var saveBottom = BTN('vx-id-save vx-id-save-wide', 'save', 'ذخیرهٔ کارت هویت');
-    saveBottom.onclick = function () { saveIdentity(o); };
-    sec.appendChild(saveBottom);
+    /* Sticky bottom glass bar: «ذخیره» + «انصراف» (lifts with the mobile keyboard). */
+    var save = BTN('vx-id-save vx-id-save-primary', 'save', 'ذخیره');
+    save.id = 'id-save';
+    save.onclick = function () { saveIdentity(o); };
+    var cancel = BTN('vx-id-save vx-id-cancel', 'x', 'انصراف');
+    cancel.id = 'id-cancel';
+    cancel.onclick = function () {
+      vibrate(8);
+      closeCard();
+    };
+    var bar = o.refs.bottombar;
+    if (bar) {
+      bar.textContent = '';
+      bar.appendChild(save);
+      bar.appendChild(cancel);
+      bar.classList.add('on');
+    }
 
     o.refs.ed = {
       status: status,
@@ -721,7 +759,7 @@
       color: colorInp, colorHex: colorHex,
       styleBtns: styleBtns, swBtns: swBtns,
       enabled: enabledSw.control, since: sinceSw.control,
-      saves: [save, saveBottom]
+      saves: [save]
     };
     syncEditorUI(o);
     return sec;
@@ -815,7 +853,7 @@
       o.card.enabled = o.draft.enabled;
       syncEditorUI(o);
       renderCardPreview(o);
-      setStatus(o, 'کارت هویت ذخیره شد ✓', true);
+      setStatus(o, 'ذخیره شد ✓', true);
       say('کارت هویت ذخیره شد');
       vibrate(12);
     }).catch(function () {

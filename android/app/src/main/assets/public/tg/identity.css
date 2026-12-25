@@ -35,14 +35,19 @@
   overflow: hidden;
 }
 
+/* Three independent glass pills (back / title / share), same language as the
+   other full-screen pages. The header itself is a transparent flex row. */
 .vx-id-top {
   flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
   margin: calc(env(safe-area-inset-top, 0px) + 8px) 10px 6px;
-  padding: 6px 8px;
-  border-radius: var(--tg-r-24);
+  color: var(--tg-lg-text);
+}
+.vx-id-pill {
+  min-block-size: 44px;
+  border-radius: var(--tg-r-pill);
   border: 1px solid var(--tg-lg-edge);
   background: var(--tg-lg-bg);
   -webkit-backdrop-filter: blur(18px) saturate(180%);
@@ -57,9 +62,7 @@
   min-inline-size: 44px;
   min-block-size: 44px;
   padding: 0;
-  border: 0;
   border-radius: 50%;
-  background: var(--tg-lg-control);
   color: var(--tg-lg-text);
   display: grid;
   place-items: center;
@@ -87,6 +90,11 @@
 .vx-id-top-title {
   flex: 1 1 auto;
   min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   font-size: var(--tg-fs-15);
   font-weight: var(--tg-fw-semibold);
@@ -95,7 +103,33 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.vx-id-top-act { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; min-inline-size: 44px; justify-content: flex-end; }
+.vx-id-top-act {
+  flex: 0 0 44px;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.vx-id-top-share {
+  inline-size: 44px;
+  block-size: 44px;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--tg-lg-text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform .18s cubic-bezier(.2, .9, .3, 1), background-color .18s ease;
+}
+.vx-id-top-share:active { transform: scale(.94); }
+.vx-id-top-share .icon, .vx-id-top-share svg { inline-size: 20px; block-size: 20px; }
 
 .vx-id-scroll {
   flex: 1 1 auto;
@@ -108,6 +142,55 @@
   flex-direction: column;
   gap: 14px;
   outline: none;
+}
+.vx-id-overlay.has-bottombar .vx-id-scroll {
+  padding-block-end: calc(96px + env(safe-area-inset-bottom, 0px) + var(--keyboard-h, 0px));
+}
+
+/* Sticky bottom glass bar (only while the editor is open). It is positioned
+   with --keyboard-h, which app.js updates from visualViewport, so the bar
+   rides above the mobile keyboard instead of hiding behind it. */
+.vx-id-bottombar { display: none; }
+.vx-id-bottombar.on {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: fixed;
+  z-index: 3;
+  inset-inline: 12px;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px) + var(--keyboard-h, 0px));
+  inline-size: auto;
+  max-inline-size: 616px;
+  margin-inline: auto;
+  padding: 8px;
+  border-radius: var(--tg-r-24);
+  border: 1px solid var(--tg-lg-edge);
+  background: var(--tg-lg-bg);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(180%);
+  box-shadow: var(--tg-glass-shadow);
+  color: var(--tg-lg-text);
+  animation: vxIdBarIn .22s ease-out;
+}
+.vx-id-bottombar .vx-id-save {
+  flex: 1 1 0;
+  min-block-size: 46px;
+  min-inline-size: 44px;
+  inline-size: auto;
+}
+.vx-id-bottombar .vx-id-save-primary {
+  background: var(--tg-accent);
+  color: var(--tg-accent-text);
+  border-color: transparent;
+}
+.vx-id-bottombar .vx-id-cancel {
+  background: var(--tg-lg-control);
+  color: var(--tg-lg-text);
+  border-color: var(--tg-lg-divider);
+}
+@keyframes vxIdBarIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .vx-id-lead {
   font-size: var(--tg-fs-12);
@@ -916,7 +999,11 @@ html[data-theme] #view-host > .view-body:has(.tb-page) {
   .vx-id-spinner {
     animation: none !important;
   }
+  .vx-id-bottombar.on {
+    animation: none !important;
+  }
   .vx-id-circle,
+  .vx-id-top-share,
   .vx-id-btn,
   .vx-id-save,
   .vx-id-swatch-dot,
@@ -936,7 +1023,8 @@ html[data-theme] #view-host > .view-body:has(.tb-page) {
 }
 
 /* ── lit glass fallback ─────────────────────────────────────────────────── */
-html.vx-liq-off .vx-id-top,
+html.vx-liq-off .vx-id-pill,
+html.vx-liq-off .vx-id-bottombar.on,
 html.vx-liq-off .vx-id-card,
 html.vx-liq-off .tb-hero,
 html.vx-liq-off .tb-preview {

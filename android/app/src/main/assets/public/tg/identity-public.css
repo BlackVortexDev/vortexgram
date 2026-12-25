@@ -1,10 +1,10 @@
-/* ═══════════════════════════════════════════════════════════════════════════
+/* ───────────────────────────────────────────────────────────────────────
    VortexGram — Public identity card page (Stage 11, /id/:username)
    SSR Liquid Glass page. Colour, blur, radius and shadow come only from
-   tokens.css (--tg-*, --tg-lg-*); the card accent arrives via the inline
-   --vx-pub-accent / --vx-pub-accent-text custom properties.
+   tokens.css (--tg-*, --vx-p-*); the card accent arrives via the inline
+   --vx-pub-accent / --vx-pub-accent-text custom properties on <body>.
    No literals, no gradients. Mobile-first, RTL logical properties.
-   ═══════════════════════════════════════════════════════════════════════════ */
+   ─────────────────────────────────────────────────────────────────────── */
 
 *,
 *::before,
@@ -24,7 +24,7 @@ body.vx-pub {
   display: grid;
   place-items: center;
   padding: 24px 16px calc(24px + env(safe-area-inset-bottom, 0px));
-  background: var(--tg-bg);
+  background: color-mix(in srgb, var(--tg-bg) 84%, var(--vx-pub-accent, var(--tg-accent)) 16%);
   color: var(--tg-text);
   font-family: var(--tg-font);
   line-height: 1.6;
@@ -32,68 +32,177 @@ body.vx-pub {
   -webkit-tap-highlight-color: transparent;
 }
 
+.vx-pub-stage {
+  inline-size: 100%;
+  display: grid;
+  place-items: center;
+}
+
+/* Multi-layer Liquid Glass card: accent-tinted translucent fill, light edge,
+   specular highlight layer, soft glass shadow. */
 .vx-pub-card {
   position: relative;
   isolation: isolate;
   inline-size: 100%;
   max-inline-size: 420px;
   overflow: hidden;
-  padding: 28px 22px 24px;
+  padding: 24px 22px 20px;
   border: 1px solid var(--tg-lg-edge);
   border-radius: var(--tg-r-24);
-  background: var(--tg-lg-bg);
+  background: color-mix(in srgb, var(--tg-sheet-bg) 80%, var(--vx-pub-accent, var(--tg-accent)) 20%);
   -webkit-backdrop-filter: blur(var(--tg-glass-blur)) saturate(var(--tg-glass-sat));
   backdrop-filter: blur(var(--tg-glass-blur)) saturate(var(--tg-glass-sat));
   box-shadow: var(--tg-glass-shadow);
   color: var(--tg-lg-text);
   text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  animation: vxPubCardIn .52s cubic-bezier(.22, .9, .28, 1) both;
 }
 
+/* Inner light edge (keeps the outer glass shadow intact). */
+.vx-pub-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--tg-glass-highlight);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Accent rim at the top of the card. */
 .vx-pub-card::before {
   content: '';
   position: absolute;
   inset-block-start: 0;
   inset-inline: 0;
-  block-size: 4px;
-  background: var(--vx-pub-accent);
+  block-size: 3px;
+  background: var(--vx-pub-accent, var(--tg-accent));
+  opacity: .9;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.vx-pub-sheen {
+  position: absolute;
+  z-index: -1;
+  inset-block-start: -64px;
+  inset-inline-start: 14%;
+  inline-size: 72%;
+  block-size: 120px;
+  border-radius: 50%;
+  background: var(--tg-glass-highlight);
+  filter: blur(22px);
+  opacity: .85;
   pointer-events: none;
 }
 
 .vx-pub-orb {
   position: absolute;
-  z-index: -1;
+  z-index: -2;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(46px);
+  background: var(--vx-pub-accent, var(--tg-accent));
+}
+
+.vx-pub-orb.o1 {
   inset-block-start: -70px;
-  inset-inline-end: -50px;
+  inset-inline-end: -56px;
   inline-size: 220px;
   block-size: 220px;
-  border-radius: 50%;
-  background: var(--vx-pub-accent);
-  opacity: .26;
-  filter: blur(46px);
-  pointer-events: none;
+  opacity: .32;
+}
+
+.vx-pub-orb.o2 {
+  inset-block-end: -80px;
+  inset-inline-start: -60px;
+  inline-size: 190px;
+  block-size: 190px;
+  opacity: .2;
+}
+
+.vx-pub-card-head {
+  inline-size: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 10px;
 }
 
 .vx-pub-brand {
-  font-size: var(--tg-fs-12);
+  font-size: var(--tg-fs-11);
   font-weight: 700;
-  letter-spacing: .04em;
+  letter-spacing: .08em;
   color: var(--tg-lg-text2);
+  direction: ltr;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .vx-pub-brand span {
   font-weight: 500;
+  direction: rtl;
+  letter-spacing: 0;
+}
+
+.vx-pub-tag {
+  font-size: var(--tg-fs-10);
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: var(--tg-r-pill);
+  background: color-mix(in srgb, var(--vx-pub-accent, var(--tg-accent)) 22%, transparent);
+  color: var(--tg-lg-text);
+  border: 1px solid var(--tg-lg-edge);
+}
+
+.vx-pub-avatar {
+  position: relative;
+  inline-size: 88px;
+  block-size: 88px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  margin-block: 2px 8px;
+  background: var(--vx-pub-accent, var(--tg-accent));
+  border: 3px solid var(--tg-lg-edge);
+  box-shadow: var(--tg-glass-shadow);
+  color: var(--vx-pub-accent-text, var(--tg-accent-text));
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.vx-pub-avatar span {
+  transform: translateY(1px);
 }
 
 .vx-pub-name {
-  margin: 14px 0 6px;
+  margin: 4px 0 0;
   font-size: clamp(24px, 7vw, 32px);
   font-weight: 800;
   line-height: 1.3;
+  color: var(--tg-lg-text);
+  overflow-wrap: anywhere;
+}
+
+.vx-pub-username {
+  margin: 0;
+  font-size: var(--tg-fs-14);
+  font-weight: 600;
+  color: var(--vx-pub-accent, var(--tg-accent));
+  direction: ltr;
   overflow-wrap: anywhere;
 }
 
 .vx-pub-headline {
-  margin: 0 auto 18px;
+  margin: 8px auto 14px;
   max-inline-size: 34ch;
   font-size: var(--tg-fs-15);
   line-height: 1.85;
@@ -102,14 +211,14 @@ body.vx-pub {
 }
 
 .vx-pub-qr {
-  inline-size: 196px;
+  inline-size: 188px;
   max-inline-size: 100%;
   aspect-ratio: 1;
-  margin: 20px auto 22px;
+  margin: 16px auto 18px;
   padding: 12px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--vx-pub-accent);
+  border: 1px solid color-mix(in srgb, var(--vx-pub-accent, var(--tg-accent)) 60%, transparent);
   border-radius: var(--tg-r-22);
   background: var(--tg-surface);
   box-shadow: var(--tg-glass-shadow);
@@ -132,7 +241,7 @@ body.vx-pub {
   padding: 12px 20px;
   border: 1px solid transparent;
   border-radius: var(--tg-r-pill);
-  background: var(--vx-pub-accent);
+  background: var(--vx-pub-accent, var(--tg-accent));
   color: var(--vx-pub-accent-text, var(--tg-accent-text));
   font: inherit;
   font-size: var(--tg-fs-15);
@@ -152,12 +261,52 @@ body.vx-pub {
 }
 
 .vx-pub-btn:focus-visible {
-  outline: 2px solid var(--vx-pub-accent);
+  outline: 2px solid var(--vx-pub-accent, var(--tg-accent));
   outline-offset: 3px;
 }
 
+.vx-pub-foot {
+  margin: 12px 0 0;
+  font-size: var(--tg-fs-10);
+  letter-spacing: .06em;
+  color: var(--tg-hint);
+  direction: ltr;
+}
+
+.vx-pub-foot span {
+  direction: rtl;
+  letter-spacing: 0;
+}
+
+.vx-pub-lock {
+  inline-size: 76px;
+  block-size: 76px;
+  margin-block: 6px 4px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--tg-accent-soft);
+  color: var(--tg-accent);
+  border: 1px solid var(--tg-lg-edge);
+}
+
 .vx-pub-missing .vx-pub-headline {
-  margin-block-end: 22px;
+  margin-block-end: 12px;
+}
+
+.vx-pub-missing .vx-pub-qr {
+  margin-block-start: 12px;
+}
+
+@keyframes vxPubCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 @media (min-width: 600px) {
@@ -166,11 +315,11 @@ body.vx-pub {
   }
 
   .vx-pub-card {
-    padding: 34px 30px 30px;
+    padding: 30px 30px 26px;
   }
 
   .vx-pub-qr {
-    inline-size: 220px;
+    inline-size: 208px;
   }
 }
 
@@ -184,11 +333,15 @@ body.vx-pub {
   }
 
   .vx-pub-qr {
-    inline-size: 168px;
+    inline-size: 164px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .vx-pub-card {
+    animation: none;
+  }
+
   .vx-pub-btn {
     transition: none;
   }
@@ -198,4 +351,11 @@ body.vx-pub {
 html.vx-liq-off .vx-pub-card {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .vx-pub-card {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }

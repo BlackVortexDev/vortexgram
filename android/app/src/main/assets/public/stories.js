@@ -6,8 +6,9 @@
    - A full-screen glass viewer with auto-advancing progress bars, hold-to-pause,
      tap/swipe/keyboard navigation, dynamic accent from the current image,
      quick reactions, DM replies, view counts and two-step delete for own items.
-   - A composer that turns either a photo or a text card (rendered on a canvas
-     with an original palette) into an uploaded image + story.
+   - A composer that turns a photo, a short video or a text card (rendered on
+     a canvas with an original palette) into an uploaded story, with audience
+     selection (everyone / contacts / specific people).
    - Live updates arrive through app.js -> VXStories.onWS(d).
    ═══════════════════════════════════════════════════════════════════════════ */
 (function () {
@@ -15,6 +16,7 @@
 
   var STORY_MS = 5000;
   var MAX_FILE = 12 * 1024 * 1024;
+  var MAX_VIDEO_FILE = 30 * 1024 * 1024;
   var CAPTION_MAX = 300;
   var TEXT_MAX = 200;
   var REACTIONS = ['❤️', '🔥', '👏', '😂', '😮', '😢', '👍'];
@@ -162,6 +164,37 @@
   }
 
   /* ───────────────────────────── rail ───────────────────────────── */
+  var ringSeq = 0;
+  function gradientRingSvg() {
+    var NS = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'vx-story-ring-grad');
+    svg.setAttribute('viewBox', '0 0 62 62');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    var gid = 'vxStRing' + (++ringSeq);
+    var defs = document.createElementNS(NS, 'defs');
+    var lg = document.createElementNS(NS, 'linearGradient');
+    lg.setAttribute('id', gid);
+    lg.setAttribute('x1', '0'); lg.setAttribute('y1', '0');
+    lg.setAttribute('x2', '1'); lg.setAttribute('y2', '1');
+    [['0%', 'var(--tg-accent)'], ['52%', 'var(--tg-destructive)'], ['100%', 'var(--tg-success)']].forEach(function (pair) {
+      var st = document.createElementNS(NS, 'stop');
+      st.setAttribute('offset', pair[0]);
+      st.setAttribute('stop-color', pair[1]);
+      lg.appendChild(st);
+    });
+    defs.appendChild(lg);
+    svg.appendChild(defs);
+    var circle = document.createElementNS(NS, 'circle');
+    circle.setAttribute('cx', '31'); circle.setAttribute('cy', '31'); circle.setAttribute('r', '29');
+    circle.setAttribute('fill', 'none');
+    circle.setAttribute('stroke', 'url(#' + gid + ')');
+    circle.setAttribute('stroke-width', '3');
+    circle.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(circle);
+    return svg;
+  }
   function bubbleFor(user, opts) {
     opts = opts || {};
     var btn = el('button', 'vx-story-bubble' + (opts.ring ? (opts.isNew ? ' is-new' : ' is-seen') : ' is-add'));
@@ -169,6 +202,7 @@
     if (opts.attr) btn.setAttribute(opts.attr, opts.attrVal || '');
     if (opts.label) btn.setAttribute('aria-label', opts.label);
     var ring = el('span', 'vx-story-ring');
+    if (opts.ring && opts.isNew) ring.appendChild(gradientRingSvg());
     ring.appendChild(avatarNode(user || { displayName: '؟' }, 'md'));
     if (opts.count > 0) {
       var badge = el('span', 'vx-story-count', faDigits(opts.count));
@@ -430,7 +464,8 @@
         '<div class="vx-story-media" data-st="media" aria-label="برای استوری بعدی یا قبلی بزن">' +
           '<img class="vx-story-bg" data-st="bg" alt="" aria-hidden="true">' +
           '<img class="vx-story-img" data-st="img" alt="">' +
-          '<div class="vx-story-broken hidden" data-st="broken"><span>تصویر استوری بارگذاری نشد</span></div>' +
+          '<video class="vx-story-vid hidden" data-st="vid" playsinline preload="metadata"></video>' +
+          '<div class="vx-story-broken hidden" data-st="broken"><span data-st="broken-txt">تصویر استوری بارگذاری نشد</span></div>' +
         '</div>' +
         '<div class="vx-story-top vx-sg">' +
           '<div class="vx-story-bars" data-st="bars" aria-hidden="true"></div>' +
@@ -466,9 +501,10 @@
       originEl: null, lastFocus: null, prevOverflow: '', sending: false,
       delArmed: false, delTimer: 0, panelOpen: false, panelStoryId: '',
       ptr: null, holdTimer: 0, downX: 0, downY: 0, downT: 0,
+      mediaMs: STORY_MS,
       refs: {}, barFills: [],
     };
-    ['stage', 'media', 'bg', 'img', 'broken', 'bars', 'av', 'name', 'verified', 'time', 'close',
+    ['stage', 'media', 'bg', 'img', 'vid', 'broken', 'broken-txt', 'bars', 'av', 'name', 'verified', 'time', 'close',
       'caption', 'own', 'views-btn', 'views-txt', 'add', 'del', 'del-txt', 'other', 'reacts',
       'reply-form', 'reply-input', 'reply-send', 'viewers', 'top'].forEach(function (k) { V.refs[k] = q(k); });
     S.viewer = V;
@@ -633,6 +669,7 @@
     clearTimeout(V.holdTimer);
     clearTimeout(V.delTimer);
     V.ptr = null; V.hold = false; V.paused = false; V.panelOpen = false;
+    try { if (V.refs && V.refs.vid) { V.refs.vid.pause(); V.refs.vid.removeAttribute('src'); V.refs.vid.load(); } } catch (e) {}
     V.root.classList.add('hidden');
     document.body.classList.remove('vx-story-open');
     document.body.style.overflow = V.prevOverflow || '';
@@ -698,28 +735,75 @@
       V.barFills.push(fill);
     }
 
-    // Media
-    var media = g.stories[V.si].media || '';
+    // Media (image or short video story)
+    var media = st.media || '';
+    var isVideo = st.kind === 'video' || /\.(mp4|webm)(?:[?#]|$)/i.test(media);
+    V.mediaMs = STORY_MS;
     r.broken.classList.add('hidden');
+    r['broken-txt'].textContent = isVideo ? 'ویدئوی استوری بارگذاری نشد' : 'تصویر استوری بارگذاری نشد';
     r.img.classList.remove('is-loaded');
-    r.img.onload = function () {
-      r.img.classList.add('is-loaded');
-      r.broken.classList.add('hidden');
-      if (V.currentId === st.id) {
-        accentFor(st.media, function (out) {
-          if (!V.open || V.currentId !== st.id) return;
-          if (out) { r.stage.style.setProperty('--vx-story-accent', out.rgb); r.stage.style.setProperty('--vx-story-accent-ink', out.ink); }
-          else { r.stage.style.removeProperty('--vx-story-accent'); r.stage.style.removeProperty('--vx-story-accent-ink'); }
+    try { r.vid.pause(); } catch (e) {}
+    if (isVideo) {
+      r.stage.style.removeProperty('--vx-story-accent');
+      r.stage.style.removeProperty('--vx-story-accent-ink');
+      r.img.classList.add('hidden');
+      r.bg.classList.add('hidden');
+      r.img.removeAttribute('src');
+      r.bg.removeAttribute('src');
+      r.img.onload = null; r.img.onerror = null;
+      r.vid.classList.remove('hidden');
+      r.vid.onloadedmetadata = function () {
+        if (V.currentId !== st.id) return;
+        var d = Number(r.vid.duration);
+        if (isFinite(d) && d > 0.4) {
+          V.mediaMs = Math.max(1000, Math.min(60000, d * 1000));
+          if (V.paused) updateCurrentBar(Math.min(1, V.elapsed / V.mediaMs));
+        }
+      };
+      r.vid.onerror = function () {
+        if (V.currentId !== st.id) return;
+        r.vid.classList.add('hidden');
+        r.broken.classList.remove('hidden');
+      };
+      r.vid.onended = function () { if (V.open && V.currentId === st.id) nextStory(); };
+      r.vid.muted = false;
+      r.vid.src = media;
+      var playP = null;
+      try { playP = r.vid.play(); } catch (e) {}
+      if (playP && playP.catch) {
+        playP.catch(function () {
+          try {
+            r.vid.muted = true;
+            var p2 = r.vid.play();
+            if (p2 && p2.catch) p2.catch(function () {});
+          } catch (e) {}
         });
       }
-    };
-    r.img.onerror = function () { r.img.classList.remove('is-loaded'); r.broken.classList.remove('hidden'); };
-    r.bg.onerror = function () { r.bg.style.visibility = 'hidden'; };
-    r.bg.onload = function () { r.bg.style.visibility = ''; };
-    r.bg.style.visibility = '';
-    r.img.alt = 'استوری ' + ((g.user && (g.user.displayName || g.username)) || g.username);
-    r.img.src = media;
-    r.bg.src = media;
+    } else {
+      try { r.vid.removeAttribute('src'); r.vid.load(); } catch (e) {}
+      r.vid.classList.add('hidden');
+      r.vid.onloadedmetadata = null; r.vid.onerror = null; r.vid.onended = null;
+      r.bg.classList.remove('hidden');
+      r.img.classList.remove('hidden');
+      r.img.onload = function () {
+        r.img.classList.add('is-loaded');
+        r.broken.classList.add('hidden');
+        if (V.currentId === st.id) {
+          accentFor(st.media, function (out) {
+            if (!V.open || V.currentId !== st.id) return;
+            if (out) { r.stage.style.setProperty('--vx-story-accent', out.rgb); r.stage.style.setProperty('--vx-story-accent-ink', out.ink); }
+            else { r.stage.style.removeProperty('--vx-story-accent'); r.stage.style.removeProperty('--vx-story-accent-ink'); }
+          });
+        }
+      };
+      r.img.onerror = function () { r.img.classList.remove('is-loaded'); r.broken.classList.remove('hidden'); };
+      r.bg.onerror = function () { r.bg.style.visibility = 'hidden'; };
+      r.bg.onload = function () { r.bg.style.visibility = ''; };
+      r.bg.style.visibility = '';
+      r.img.alt = 'استوری ' + ((g.user && (g.user.displayName || g.username)) || g.username);
+      r.img.src = media;
+      r.bg.src = media;
+    }
 
     // Caption
     r.caption.textContent = st.caption || '';
@@ -743,12 +827,13 @@
     // Mark viewed (fire-and-forget)
     if (!own && !st.viewed) markViewed(g, st);
 
-    // Preload next image
+    // Preload next image (video stories load on demand)
     try {
       var np = nextPair();
-      if (np && V.groups[np.gi] && V.groups[np.gi].stories[np.si]) {
+      var nextSt = np && V.groups[np.gi] && V.groups[np.gi].stories[np.si];
+      if (nextSt && nextSt.kind !== 'video' && !/\.(mp4|webm)(?:[?#]|$)/i.test(nextSt.media || '')) {
         var nx = new Image();
-        nx.src = V.groups[np.gi].stories[np.si].media;
+        nx.src = nextSt.media;
       }
     } catch (e) {}
 
@@ -1029,10 +1114,11 @@
   function tick(now) {
     var V = S.viewer;
     if (!V || !V.open) return;
+    var dur = Math.max(500, Number(V.mediaMs) || STORY_MS);
     var total = V.paused ? V.elapsed : V.elapsed + (now - V.startedAt);
-    var p = Math.max(0, Math.min(1, total / STORY_MS));
+    var p = Math.max(0, Math.min(1, total / dur));
     updateCurrentBar(p);
-    if (total >= STORY_MS) { V.elapsed = 0; nextStory(); return; }
+    if (total >= dur) { V.elapsed = 0; nextStory(); return; }
     V.raf = requestAnimationFrame(tick);
   }
   function pauseTimer() {
@@ -1041,7 +1127,8 @@
     V.elapsed += Math.max(0, performance.now() - V.startedAt);
     V.paused = true;
     stopRaf();
-    updateCurrentBar(Math.min(1, V.elapsed / STORY_MS));
+    try { if (V.refs && V.refs.vid && !V.refs.vid.classList.contains('hidden')) V.refs.vid.pause(); } catch (e) {}
+    updateCurrentBar(Math.min(1, V.elapsed / Math.max(500, Number(V.mediaMs) || STORY_MS)));
   }
   function resumeTimer() {
     var V = S.viewer;
@@ -1049,6 +1136,12 @@
     V.paused = false;
     V.startedAt = performance.now();
     stopRaf();
+    try {
+      if (V.refs && V.refs.vid && !V.refs.vid.classList.contains('hidden')) {
+        var pp = V.refs.vid.play();
+        if (pp && pp.catch) pp.catch(function () {});
+      }
+    } catch (e) {}
     V.raf = requestAnimationFrame(tick);
   }
   function updateCurrentBar(p) {
@@ -1111,6 +1204,7 @@
         '<div class="vx-story-modes" role="tablist" aria-label="نوع استوری">' +
           '<button type="button" role="tab" data-st-mode="text" aria-selected="true">' + icon('type') + '<span>متن</span></button>' +
           '<button type="button" role="tab" data-st-mode="photo" aria-selected="false">' + icon('image') + '<span>عکس</span></button>' +
+          '<button type="button" role="tab" data-st-mode="video" aria-selected="false">' + icon('film') + '<span>ویدئو</span></button>' +
         '</div>' +
         '<div class="vx-story-preview" data-st="preview">' +
           '<canvas data-st="canvas" width="540" height="960" aria-label="پیش‌نمایش کارت متنی"></canvas>' +
@@ -1123,6 +1217,16 @@
           '<div class="vx-story-photo-wrap hidden" data-st="photo-wrap">' +
             '<img data-st="photo-img" alt="پیش‌نمایش عکس استوری">' +
             '<button type="button" class="vx-story-glassbtn vx-sg" data-st="pick-again">' + icon('camera') + '<span>تغییر عکس</span></button>' +
+          '</div>' +
+          '<div class="vx-story-photo-empty hidden" data-st="video-empty">' +
+            '<span class="vx-story-photo-ic">' + icon('film') + '</span>' +
+            '<b>یک ویدئوی کوتاه انتخاب کن</b>' +
+            '<small>MP4 یا WebM تا ۳۰ مگابایت</small>' +
+            '<button type="button" class="vx-story-primary sm" data-st="pick-video">' + icon('video') + '<span>انتخاب ویدئو</span></button>' +
+          '</div>' +
+          '<div class="vx-story-photo-wrap hidden" data-st="video-wrap">' +
+            '<video data-st="video-prev" controls playsinline muted preload="metadata" aria-label="پیش‌نمایش ویدئوی استوری"></video>' +
+            '<button type="button" class="vx-story-glassbtn vx-sg" data-st="pick-video-again">' + icon('video') + '<span>تغییر ویدئو</span></button>' +
           '</div>' +
         '</div>' +
         '<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-st="file" class="vx-story-file" tabindex="-1" aria-hidden="true">' +
@@ -1141,7 +1245,15 @@
           '<div class="vx-story-privseg" data-st="privacy" role="group" aria-label="محدودهٔ نمایش استوری">' +
             '<button type="button" data-st-priv="contacts" aria-pressed="true">' + icon('users') + '<span>مخاطبین</span></button>' +
             '<button type="button" data-st-priv="everyone" aria-pressed="false">' + icon('globe') + '<span>همه</span></button>' +
+            '<button type="button" data-st-priv="selected" aria-pressed="false">' + icon('user-check') + '<span>افراد</span></button>' +
           '</div>' +
+        '</div>' +
+        '<div class="vx-story-audience hidden" data-st="audience-box">' +
+          '<div class="vx-story-audience-head">' +
+            '<b>چه کسانی این استوری را ببینند؟</b>' +
+            '<span data-st="audience-count">۰ نفر انتخاب شده</span>' +
+          '</div>' +
+          '<div class="vx-story-audience-list" data-st="audience-list"></div>' +
         '</div>' +
         '<div class="vx-story-sheet-foot">' +
           '<span class="vx-story-hint">' + icon('sparkles') + '<span>با کیفیت اصلی منتشر می‌شود</span></span>' +
@@ -1152,12 +1264,15 @@
 
     function q(name) { return root.querySelector('[data-st="' + name + '"]'); }
     var C = {
-      root: root, open: false, mode: 'text', palette: 0, file: null, previewUrl: '',
-      privacy: 'contacts', submitting: false, lastFocus: null, drawRaf: 0, initialCaption: '',
+      root: root, open: false, mode: 'text', palette: 0, file: null, fileKind: '', previewUrl: '',
+      privacy: 'contacts', audience: [], contacts: null, contactsLoading: false, contactsError: false,
+      submitting: false, lastFocus: null, drawRaf: 0, initialCaption: '',
       refs: {},
     };
     ['scrim', 'close', 'canvas', 'photo-empty', 'photo-wrap', 'photo-img', 'pick', 'pick-again', 'file',
-      'text-field', 'text', 'swatches', 'text-count', 'caption-field', 'caption', 'privacy', 'publish'].forEach(function (k) { C.refs[k] = q(k); });
+      'video-empty', 'video-wrap', 'video-prev', 'pick-video', 'pick-video-again',
+      'text-field', 'text', 'swatches', 'text-count', 'caption-field', 'caption', 'privacy',
+      'audience-box', 'audience-count', 'audience-list', 'publish'].forEach(function (k) { C.refs[k] = q(k); });
     C.refs.modeBtns = root.querySelectorAll('[data-st-mode]');
     C.refs.privBtns = root.querySelectorAll('[data-st-priv]');
     C.refs.palBtns = root.querySelectorAll('[data-st-pal]');
@@ -1175,6 +1290,8 @@
     });
     C.refs.pick.onclick = function () { try { C.refs.file.click(); } catch (e) {} };
     C.refs['pick-again'].onclick = function () { try { C.refs.file.click(); } catch (e) {} };
+    C.refs['pick-video'].onclick = function () { try { C.refs.file.click(); } catch (e) {} };
+    C.refs['pick-video-again'].onclick = function () { try { C.refs.file.click(); } catch (e) {} };
     C.refs.file.onchange = function () {
       var f = C.refs.file.files && C.refs.file.files[0];
       C.refs.file.value = '';
@@ -1195,8 +1312,11 @@
     });
     Array.prototype.forEach.call(C.refs.privBtns, function (b) {
       b.onclick = function () {
-        C.privacy = b.getAttribute('data-st-priv') === 'everyone' ? 'everyone' : 'contacts';
+        var p = b.getAttribute('data-st-priv');
+        C.privacy = p === 'everyone' || p === 'selected' ? p : 'contacts';
         updatePrivacyState(C);
+        updatePublishButton(C);
+        if (C.privacy === 'selected') loadAudienceContacts(C);
       };
     });
     C.refs.publish.onclick = publishComposer;
@@ -1212,6 +1332,81 @@
     });
   }
 
+  function loadAudienceContacts(C) {
+    if (!C || C.contactsLoading) return;
+    if (Array.isArray(C.contacts)) { renderAudience(C); return; }
+    var uname = myName();
+    if (!uname) return;
+    C.contactsLoading = true;
+    C.contactsError = false;
+    renderAudience(C);
+    apiCall('/api/user/' + encodeURIComponent(uname) + '/contacts').then(function (res) {
+      C.contactsLoading = false;
+      if (!res.ok) throw new Error('contacts failed');
+      C.contacts = Array.isArray(res.data) ? res.data.filter(function (x) { return x && x.username; }) : [];
+      if (C.open) renderAudience(C);
+    }).catch(function () {
+      C.contactsLoading = false;
+      C.contactsError = true;
+      if (C.open) renderAudience(C);
+    });
+  }
+  function updateAudienceCount(C) {
+    if (!C || !C.refs['audience-count']) return;
+    C.refs['audience-count'].textContent = C.audience.length ? faDigits(C.audience.length) + ' نفر انتخاب شده' : 'کسی انتخاب نشده';
+  }
+  function renderAudience(C) {
+    if (!C || !C.refs['audience-list']) return;
+    var list = C.refs['audience-list'];
+    list.innerHTML = '';
+    updateAudienceCount(C);
+    if (C.contactsLoading) {
+      var ld = el('div', 'vx-story-audience-empty', 'در حال بارگذاری مخاطبین…');
+      list.appendChild(ld);
+      return;
+    }
+    if (C.contactsError) {
+      var er = el('div', 'vx-story-audience-empty', 'فهرست مخاطبین بارگذاری نشد.');
+      var rt = el('button', 'vx-story-primary sm', 'تلاش دوباره');
+      rt.type = 'button';
+      rt.onclick = function () { C.contacts = null; C.contactsError = false; loadAudienceContacts(C); };
+      list.appendChild(er); list.appendChild(rt);
+      return;
+    }
+    var contacts = Array.isArray(C.contacts) ? C.contacts : [];
+    if (!contacts.length) {
+      list.appendChild(el('div', 'vx-story-audience-empty', 'هنوز مخاطبی نداری — از بخش مخاطبین اضافه کن یا «مخاطبین» یا «همه» را انتخاب کن.'));
+      return;
+    }
+    contacts.forEach(function (u) {
+      var on = C.audience.indexOf(u.username) >= 0;
+      var b = el('button', 'vx-story-audience-item' + (on ? ' is-on' : ''));
+      b.type = 'button';
+      b.setAttribute('data-st-aud', u.username);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.appendChild(avatarNode(u, 'sm'));
+      var meta = el('span', 'vx-story-audience-meta');
+      meta.appendChild(el('b', '', u.displayName || u.username));
+      meta.appendChild(el('small', '', '@' + u.username));
+      b.appendChild(meta);
+      var check = el('span', 'vx-story-audience-check');
+      check.innerHTML = icon('check');
+      b.appendChild(check);
+      b.onclick = function () {
+        var i = C.audience.indexOf(u.username);
+        if (i >= 0) C.audience.splice(i, 1); else C.audience.push(u.username);
+        var nowOn = C.audience.indexOf(u.username) >= 0;
+        b.classList.toggle('is-on', nowOn);
+        b.setAttribute('aria-pressed', nowOn ? 'true' : 'false');
+        updateAudienceCount(C);
+        updatePublishButton(C);
+        haptic(5);
+      };
+      list.appendChild(b);
+    });
+    paint(list);
+  }
+
   function openComposer(opts) {
     opts = opts || {};
     var u = me();
@@ -1220,8 +1415,8 @@
     var C = S.composer || (ensureComposer(), S.composer);
     if (C.open) return;
     clearTimeout(C.drawRaf); C.drawRaf = 0;
-    C.open = true; C.mode = opts.mode === 'photo' ? 'photo' : 'text';
-    C.palette = 0; C.file = null; C.privacy = 'contacts'; C.submitting = false;
+    C.open = true; C.mode = opts.mode === 'photo' || opts.mode === 'video' ? opts.mode : 'text';
+    C.palette = 0; C.file = null; C.fileKind = ''; C.privacy = 'contacts'; C.audience = []; C.submitting = false;
     C.text = String(opts.text || '').slice(0, TEXT_MAX);
     C.caption = String(opts.caption || '').slice(0, CAPTION_MAX);
     C.initialCaption = C.caption;
@@ -1231,10 +1426,13 @@
     C.refs.caption.value = C.caption;
     C.refs.file.value = '';
     C.refs['photo-img'].removeAttribute('src');
+    try { C.refs['video-prev'].pause(); C.refs['video-prev'].removeAttribute('src'); } catch (e) {}
     C.refs['text-count'].textContent = faDigits(C.text.length) + '/' + faDigits(TEXT_MAX);
     setComposerMode(C, C.mode);
     updateSwatchState(C);
     updatePrivacyState(C);
+    updateAudienceCount(C);
+    renderAudience(C);
     updatePublishButton(C);
     C.root.classList.remove('hidden');
     document.body.classList.add('vx-story-composer-open');
@@ -1251,27 +1449,36 @@
     C.open = false;
     clearTimeout(C.drawRaf); C.drawRaf = 0;
     if (C.previewUrl) { try { URL.revokeObjectURL(C.previewUrl); } catch (e) {} C.previewUrl = ''; }
-    C.file = null; C.submitting = false;
+    try { C.refs['video-prev'].pause(); C.refs['video-prev'].removeAttribute('src'); } catch (e) {}
+    C.file = null; C.fileKind = ''; C.submitting = false;
     C.root.classList.add('hidden');
     document.body.classList.remove('vx-story-composer-open');
     try { if (C.lastFocus && C.lastFocus.focus && document.contains(C.lastFocus)) C.lastFocus.focus({ preventScroll: true }); } catch (e) {}
   }
 
   function setComposerMode(C, mode) {
-    C.mode = mode === 'photo' ? 'photo' : 'text';
+    C.mode = mode === 'photo' || mode === 'video' ? mode : 'text';
     Array.prototype.forEach.call(C.refs.modeBtns, function (b) {
       var on = b.getAttribute('data-st-mode') === C.mode;
       b.setAttribute('aria-selected', on ? 'true' : 'false');
       b.classList.toggle('is-on', on);
     });
     var isText = C.mode === 'text';
+    var isPhoto = C.mode === 'photo';
+    var isVideo = C.mode === 'video';
     C.refs.canvas.classList.toggle('hidden', !isText);
     C.refs['text-field'].classList.toggle('hidden', !isText);
     C.refs['caption-field'].classList.toggle('hidden', isText);
-    var hasFile = !!C.file;
-    C.refs['photo-empty'].classList.toggle('hidden', isText || hasFile);
-    C.refs['photo-wrap'].classList.toggle('hidden', isText || !hasFile);
+    var hasPhoto = isPhoto && C.fileKind === 'image' && !!C.file;
+    var hasVideo = isVideo && C.fileKind === 'video' && !!C.file;
+    C.refs['photo-empty'].classList.toggle('hidden', !isPhoto || hasPhoto);
+    C.refs['photo-wrap'].classList.toggle('hidden', !hasPhoto);
+    C.refs['video-empty'].classList.toggle('hidden', !isVideo || hasVideo);
+    C.refs['video-wrap'].classList.toggle('hidden', !hasVideo);
+    try { C.refs.file.setAttribute('accept', isVideo ? 'video/mp4,video/webm' : 'image/jpeg,image/png,image/webp,image/gif'); } catch (e) {}
+    if (!hasVideo) { try { C.refs['video-prev'].pause(); } catch (e) {} }
     if (isText) drawTextCard(C);
+    updatePublishButton(C);
   }
 
   function updateSwatchState(C) {
@@ -1283,10 +1490,14 @@
   }
   function updatePrivacyState(C) {
     Array.prototype.forEach.call(C.refs.privBtns, function (b) {
-      var on = (b.getAttribute('data-st-priv') === 'everyone' ? 'everyone' : 'contacts') === C.privacy;
+      var raw = b.getAttribute('data-st-priv');
+      var val = raw === 'everyone' || raw === 'selected' ? raw : 'contacts';
+      var on = val === C.privacy;
       b.classList.toggle('is-on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    if (C.refs['audience-box']) C.refs['audience-box'].classList.toggle('hidden', C.privacy !== 'selected');
+    updateAudienceCount(C);
   }
   function updatePublishButton(C) {
     var b = C.refs.publish;
@@ -1296,22 +1507,35 @@
       b.innerHTML = icon('loader') + '<span>در حال انتشار…</span>';
       b.classList.add('is-busy');
     } else {
-      b.disabled = false;
+      var needAudience = C.privacy === 'selected' && !(C.audience && C.audience.length);
+      b.disabled = needAudience;
       b.innerHTML = icon('send') + '<span>انتشار استوری</span>';
       b.classList.remove('is-busy');
     }
   }
 
   function handleComposerFile(C, file) {
-    var allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    var allowedImage = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    var allowedVideo = ['video/mp4', 'video/webm'];
     if (!file) return;
-    if (allowed.indexOf(file.type) < 0) { say('فقط عکس JPG، PNG یا WebP مجاز است', 'error'); return; }
-    if (file.size > MAX_FILE) { say('حجم عکس بیشتر از ۱۲ مگابایت است', 'error'); return; }
+    var isVideo = allowedVideo.indexOf(file.type) >= 0;
+    if (!isVideo && allowedImage.indexOf(file.type) < 0) {
+      say(C.mode === 'video' ? 'فقط ویدئوی MP4 یا WebM مجاز است' : 'فقط عکس JPG، PNG یا WebP مجاز است', 'error');
+      return;
+    }
+    if (isVideo && file.size > MAX_VIDEO_FILE) { say('حجم ویدئو بیشتر از ۳۰ مگابایت است', 'error'); return; }
+    if (!isVideo && file.size > MAX_FILE) { say('حجم عکس بیشتر از ۱۲ مگابایت است', 'error'); return; }
     if (C.previewUrl) { try { URL.revokeObjectURL(C.previewUrl); } catch (e) {} }
     C.file = file;
+    C.fileKind = isVideo ? 'video' : 'image';
     try { C.previewUrl = URL.createObjectURL(file); } catch (e) { C.previewUrl = ''; }
-    if (C.previewUrl) C.refs['photo-img'].src = C.previewUrl;
-    setComposerMode(C, 'photo');
+    if (isVideo) {
+      if (C.previewUrl) C.refs['video-prev'].src = C.previewUrl;
+      setComposerMode(C, 'video');
+    } else {
+      if (C.previewUrl) C.refs['photo-img'].src = C.previewUrl;
+      setComposerMode(C, 'photo');
+    }
     try { C.refs.caption.focus(); } catch (e) {}
   }
 
@@ -1433,21 +1657,34 @@
     var text = String(C.text || '').trim();
     var caption = String(C.caption || '').trim();
     if (C.mode === 'text' && !text) { say('متن استوری را بنویس', 'error'); try { C.refs.text.focus(); } catch (e) {} return; }
-    if (C.mode === 'photo' && !C.file) { say('اول یک عکس انتخاب کن', 'error'); return; }
-    if (C.mode === 'photo' && caption.length > CAPTION_MAX) { say('توضیح استوری بیش از حد طولانی است', 'error'); return; }
+    if (C.mode === 'photo' && !(C.file && C.fileKind === 'image')) { say('اول یک عکس انتخاب کن', 'error'); return; }
+    if (C.mode === 'video' && !(C.file && C.fileKind === 'video')) { say('اول یک ویدئوی کوتاه انتخاب کن', 'error'); return; }
+    if ((C.mode === 'photo' || C.mode === 'video') && caption.length > CAPTION_MAX) { say('توضیح استوری بیش از حد طولانی است', 'error'); return; }
+    if (C.privacy === 'selected' && !(C.audience && C.audience.length)) {
+      say('حداقل یک مخاطب برای استوری انتخاب کن', 'error');
+      try { C.refs['audience-box'].scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      return;
+    }
     C.submitting = true;
     updatePublishButton(C);
     var fileP = C.mode === 'text' ? canvasFile(C) : Promise.resolve(C.file);
+    var modeSnapshot = C.mode;
+    var privacySnapshot = C.privacy;
+    var audienceSnapshot = C.audience.slice();
     fileP.then(function (file) {
       return uploadFile(file);
     }).then(function (res) {
-      if (!res.ok) throw new Error((res.data && res.data.error) || 'آپلود عکس ناموفق بود');
+      if (!res.ok) throw new Error((res.data && res.data.error) || 'آپلود فایل ناموفق بود');
       var url = res.data && res.data.url;
-      if (!url) throw new Error('نشانی عکس دریافت نشد');
-      return apiCall('/api/stories', {
-        method: 'POST',
-        body: { media: url, caption: C.mode === 'photo' ? caption : '', privacy: C.privacy },
-      });
+      if (!url) throw new Error('نشانی فایل دریافت نشد');
+      var body = {
+        media: url,
+        kind: modeSnapshot === 'video' ? 'video' : 'image',
+        caption: modeSnapshot === 'text' ? '' : caption,
+        privacy: privacySnapshot,
+      };
+      if (privacySnapshot === 'selected') body.audience = audienceSnapshot;
+      return apiCall('/api/stories', { method: 'POST', body: body });
     }).then(function (res) {
       if (!res.ok) throw new Error((res.data && res.data.error) || 'انتشار استوری ناموفق بود');
       var sid = res.data && res.data.story && res.data.story.id;
@@ -1589,7 +1826,7 @@
         loaded: S.loaded, loading: S.loading, error: S.error,
         groups: S.groups.map(function (g) { return { username: g.username, count: g.stories.length, unviewed: g.unviewed || 0 }; }),
         viewer: S.viewer && S.viewer.open ? { gi: S.viewer.gi, si: S.viewer.si, id: S.viewer.currentId, paused: S.viewer.paused, panel: S.viewer.panelOpen } : null,
-        composer: S.composer && S.composer.open ? { mode: S.composer.mode, privacy: S.composer.privacy, hasFile: !!S.composer.file } : null,
+        composer: S.composer && S.composer.open ? { mode: S.composer.mode, privacy: S.composer.privacy, hasFile: !!S.composer.file, fileKind: S.composer.fileKind, audience: (S.composer.audience || []).slice() } : null,
       };
     },
   };
