@@ -219,14 +219,14 @@
       style: c.style || 'glass',
       showSince: c.showSince !== false,
       memberSince: c.memberSince || null,
-      enabled: c.enabled !== false
+      enabled: c.enabled === true
     };
   }
   function draftFromCard(c) {
     return {
       headline: c.headline, location: c.location, website: c.website,
       accent: c.accent, accentCustom: c.accentCustom || '',
-      style: c.style, showSince: c.showSince !== false, enabled: c.enabled !== false
+      style: c.style, showSince: c.showSince !== false, enabled: c.enabled === true
     };
   }
   function previewData(o) {
@@ -248,7 +248,7 @@
       style: d.style || base.style || 'glass',
       showSince: d.showSince != null ? d.showSince : (base.showSince !== false),
       memberSince: base.memberSince || null,
-      enabled: d.enabled != null ? d.enabled : (base.enabled !== false),
+      enabled: d.enabled != null ? d.enabled : (base.enabled === true),
       bioVisible: true
     };
   }
@@ -286,7 +286,7 @@
   function renderCardNode(d, o) {
     var card = E('div', 'vx-id-card');
     applyCardVars(card, d);
-    if (o && o.self && d.enabled === false) card.classList.add('is-private');
+    if (o && o.self && !d.enabled) card.classList.add('is-private');
     ['o1', 'o2', 'o3'].forEach(function (k) {
       var orb = E('span', 'vx-id-orb ' + k);
       orb.setAttribute('aria-hidden', 'true');
@@ -297,7 +297,7 @@
     var brand = E('span', 'vx-id-brand');
     brand.appendChild(IC('sparkles'));
     brand.appendChild(E('span', '', 'URIDOX'));
-    var tagTxt = (o && o.self && d.enabled === false) ? 'پیش‌نمایش · خصوصی' : 'کارت هویت';
+    var tagTxt = (o && o.self && !d.enabled) ? 'پیش‌نمایش · خصوصی' : 'کارت هویت';
     head.appendChild(brand);
     head.appendChild(E('span', 'vx-id-tag', tagTxt));
     card.appendChild(head);
@@ -425,13 +425,13 @@
     box.appendChild(E('div', 'vx-id-loading-txt', 'در حال بارگذاری کارت هویت…'));
     o.refs.scroll.appendChild(box);
   }
-  function showError(o, msg, hidden) {
+  function showError(o, msg) {
     if (!overlay || overlay !== o || o.closed) return;
     o.refs.scroll.textContent = '';
     var box = E('div', 'vx-id-error');
-    box.appendChild(IC(hidden ? 'lock' : 'info'));
-    box.appendChild(E('div', 'vx-id-error-title', hidden ? 'کارت خصوصی است' : 'کارت هویت پیدا نشد'));
-    box.appendChild(E('div', 'vx-id-error-sub', msg || ''));
+    box.appendChild(IC('info'));
+    box.appendChild(E('div', 'vx-id-error-title', 'کارت هویت پیدا نشد'));
+    if (msg && msg !== 'کارت هویت پیدا نشد') box.appendChild(E('div', 'vx-id-error-sub', msg));
     var back = BTN('vx-id-btn primary', 'chevron-right', 'بازگشت');
     back.onclick = function () { closeCard(); };
     box.appendChild(back);
@@ -443,8 +443,7 @@
     apiCall('/api/identity/' + encodeURIComponent(o.username)).then(function (res) {
       if (!overlay || overlay !== o || o.closed) return;
       if (!res.ok || !res.d.card) {
-        var hidden = res.status === 403 || !!res.d.hidden;
-        showError(o, res.d.error || (hidden ? 'کارت هویت این کاربر عمومی نیست' : 'کارت هویت پیدا نشد'), hidden);
+        showError(o, res.d.error || 'کارت هویت پیدا نشد');
         return;
       }
       o.card = fieldsFromCard(res.d.card);
@@ -454,7 +453,7 @@
       renderLoaded(o);
     }).catch(function () {
       if (!overlay || overlay !== o || o.closed) return;
-      showError(o, 'خطای شبکه — کارت بارگذاری نشد', false);
+      showError(o, 'خطای شبکه — کارت بارگذاری نشد');
     });
   }
 
@@ -477,7 +476,7 @@
 
     var scroll = o.refs.scroll;
     scroll.textContent = '';
-    scroll.appendChild(E('div', 'vx-id-lead', o.self ? 'کارت عمومی تو؛ هرچه بنویسی در لینک اشتراکی دیده می‌شود.' : 'کارت هویت عمومی ' + (c.displayName || c.username)));
+    scroll.appendChild(E('div', 'vx-id-lead', o.self ? 'کارت هویت تو به‌صورت پیش‌فرض خصوصی است؛ تا وقتی «نمایش عمومی کارت» را روشن نکنی کسی آن را نمی‌بیند.' : 'کارت هویت عمومی ' + (c.displayName || c.username)));
 
     var wrap = E('div', 'vx-id-card-wrap');
     scroll.appendChild(wrap);
@@ -587,7 +586,7 @@
     status.setAttribute('aria-live', 'polite');
     sec.appendChild(status);
 
-    var enabledSw = switchRow('نمایش عمومی کارت', 'اگر خاموش باشد دیگران کارت تو را نمی‌بینند.', d.enabled !== false, function (v) {
+    var enabledSw = switchRow('نمایش عمومی کارت', 'کارت به‌صورت پیش‌فرض خصوصی است؛ با روشن کردن این گزینه لینک عمومی کارت برای همه نمایش داده می‌شود.', d.enabled === true, function (v) {
       o.draft.enabled = v;
       renderCardPreview(o);
     }, 'enabled');
@@ -745,6 +744,11 @@
     if (ed.swBtns.custom) ed.swBtns.custom.style.setProperty('--sw', hex);
     if (ed.color && !ed.color.matches(':focus')) ed.color.value = hex;
     if (ed.colorHex) ed.colorHex.textContent = (d.accent === 'custom' ? hex : '—');
+    if (ed.enabled) {
+      var onPub = d.enabled === true;
+      ed.enabled.classList.toggle('on', onPub);
+      ed.enabled.setAttribute('aria-checked', onPub ? 'true' : 'false');
+    }
   }
 
   function setStatus(o, text, ok) {
@@ -772,7 +776,7 @@
       return;
     }
     var payload = {
-      enabled: d.enabled !== false,
+      enabled: d.enabled === true,
       headline: String(d.headline || '').trim(),
       location: String(d.location || '').trim(),
       website: website,
@@ -799,7 +803,7 @@
         headline: id.headline || '', location: id.location || '', website: id.website || '',
         accent: id.accent || 'blue', accentCustom: id.accentCustom || '',
         style: id.style || 'glass', showSince: id.showSince !== false,
-        enabled: id.enabled !== false
+        enabled: id.enabled === true
       };
       o.card.headline = o.draft.headline;
       o.card.location = o.draft.location;
@@ -911,7 +915,7 @@
       ctx.fillText('URIDOX', W / 2 - 72, 118);
       ctx.font = '500 20px Vazirmatn, system-ui, sans-serif';
       ctx.fillStyle = 'rgba(255,255,255,0.6)';
-      ctx.fillText(d.enabled === false ? 'کارت خصوصی' : 'کارت هویت', W / 2 + 86, 119);
+      ctx.fillText(!d.enabled ? 'کارت خصوصی' : 'کارت هویت', W / 2 + 86, 119);
       ctx.fillStyle = rgbStr(ac, 0.85);
       ctx.beginPath(); ctx.arc(W / 2 - 142, 118, 7, 0, Math.PI * 2); ctx.fill();
 

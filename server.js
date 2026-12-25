@@ -29,6 +29,7 @@ function entCap(user, key, dflt) {
 }
 const { AccessToken } = require('livekit-server-sdk');
 const log = require('./server/logger');
+const vxQr = require('./public/qr.js');
 
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
@@ -214,6 +215,23 @@ const EXT_BY_MIME = {
 const MIME_BY_EXT = {};
 for (const [k, v] of Object.entries(EXT_BY_MIME)) MIME_BY_EXT[v] = k;
 function cleanMime(m) { return String(m || '').split(';')[0].trim(); }
+
+/* پاک‌سازی متن یک‌خطی کاربر (headline/location/displayName):
+   حذف نویسه‌های نامرئی و جهت‌دهی یونیکد U+200B–U+200F، U+202A–U+202E،
+   U+2066–U+2069 و U+FEFF (برای جلوگیری از جعل بصری/Enumeration) و حذف
+   کاراکترهای کنترلی C0/C1. */
+const USER_TEXT_FORMAT_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+const USER_TEXT_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]+/g;
+function sanitizeUserLine(v) {
+  return String(v == null ? '' : v)
+    .replace(USER_TEXT_FORMAT_RE, '')
+    .replace(USER_TEXT_CONTROL_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function escapeHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
 
 const BOT_USERNAME = 'vortex_bot';
 const BOT_NAME = 'Vortex AI';
@@ -1430,12 +1448,23 @@ app.get('/user/:username', (req, res) => {
   if (!/^[A-Za-z0-9_]{1,64}$/.test(u)) return res.redirect(302, '/app');
   res.redirect(302, '/app?profile=' + encodeURIComponent(u));
 });
-// لینک کارت هویت /id/username → /app?identity=username (کلاینت لایهٔ کارت را باز می‌کند)
+// لینک کارت هویت /id/username — صفحهٔ سبک SSR (Liquid Glass) بدون نیاز به ورود.
+// فقط فیلدهای عمومی (نام، عنوان، رنگ تأکیدی، QR، دکمهٔ باز کردن در اپ) رندر می‌شوند.
+// کاربر ناموجود و کارت خصوصی هر دو پاسخ ۴۰۴ کاملاً یکسان می‌گیرند.
 app.get('/id/:username', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   const u = String(req.params.username || '');
-  if (!/^[A-Za-z0-9_]{1,64}$/.test(u)) return res.redirect(302, '/app');
-  res.redirect(302, '/app?identity=' + encodeURIComponent(u));
+  const target = /^[A-Za-z0-9_]{1,64}$/.test(u) ? db.users.find((x) => x.username === u) : null;
+  const ident = target ? identityView(target) : null;
+  if (!target || !ident || !ident.enabled) {
+    res.status(404).type('html').send(identityMissingPage());
+    return;
+  }
+  res.type('html').send(identityPublicPage(req, target, ident));
 });
 app.get('/landing', (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=300');
@@ -1490,7 +1519,7 @@ app.post('/api/register', (req, res) => {
   if (db.users.some((u) => u.username.toLowerCase() === unameLower)) return res.status(409).json({ error: 'این نام کاربری قبلا ثبت شده' });
   if (RESERVED_USERNAMES.has(unameLower)) return res.status(409).json({ error: 'این نام کاربری رزرو شده است' });
   const phone = normalizePhone((req.body || {}).phone || '');
-  const displayName = String((req.body || {}).displayName || '').trim().slice(0, 25) || username;
+  const displayName = sanitizeUserLine((req.body || {}).displayName).slice(0, 25) || username;
   const newUser = { username, uid: nextUid(), displayName, isAdmin: false, banned: false, createdAt: Date.now(), activeSkin: 'default', ownedSkins: [], profileEffect: 'off', profileEffectColor: null, profileBg: null, phone: phone || undefined };
   setPassword(newUser, String(password));
   db.users.push(newUser);
@@ -1609,7 +1638,7 @@ app.post('/api/complete-register', (req, res) => {
   if (!authRateDbOk('comp-register:' + clientIp(req), 10, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
   const phone = normalizePhone((req.body || {}).phone);
   const code = String((req.body || {}).code || '');
-  const displayName = String((req.body || {}).displayName || '').trim();
+  const displayName = sanitizeUserLine((req.body || {}).displayName);
   let username = String((req.body || {}).username || '').trim();
   if (!phone) return res.status(400).json({ error: 'شماره نامعتبر' });
   if (!authRateDbOk('comp-register-phone:' + phone, 10, 5 * 60 * 1000)) return res.status(429).json({ error: 'تلاش زیاد — چند دقیقه صبر کن' });
@@ -2033,22 +2062,31 @@ app.post('/api/profile/settings', auth, (req, res) => {
 });
 
 /* ═══════════════════════════════════════════════════════════════
-   Stage 10 — Identity cards (کارت هویت)
-   Public-only, per-user opt-in profile card. Stored on user.identity,
-   validated against a small whitelist; privacy tiers still hide the
-   avatar. No sensitive field (phone, birthday, contacts) is exposed.
+   Stage 10–11 — Identity cards (کارت هویت)
+   Private-by-default profile card: stored on user.identity and shown
+   publicly only when the owner explicitly enables it (`enabled === true`).
+   Legacy users without an identity object stay private. Validated against
+   a small whitelist; privacy tiers still hide avatar/bio. No sensitive
+   field (phone, birthday, contacts) is exposed.
    ═══════════════════════════════════════════════════════════════ */
 const IDENTITY_ACCENTS = ['blue', 'cyan', 'green', 'pink', 'orange', 'red', 'ios', 'indigo', 'teal', 'amber', 'rose', 'violet', 'sky', 'lime', 'custom'];
+const IDENTITY_ACCENT_HEX = {
+  blue: '#5B86FF', cyan: '#22D3EE', green: '#34C759', pink: '#EC4899', orange: '#F97316',
+  red: '#EF4444', ios: '#0A84FF', indigo: '#6366F1', teal: '#14B8A6', amber: '#F59E0B',
+  rose: '#F43F5E', violet: '#8B5CF6', sky: '#0EA5E9', lime: '#84CC16',
+};
 const IDENTITY_STYLES = ['glass', 'aurora', 'midnight', 'sunset'];
 const IDENTITY_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 function identityView(u) {
   const src = (u && u.identity && typeof u.identity === 'object' && !Array.isArray(u.identity)) ? u.identity : {};
   const accent = src.accent === 'purple' ? 'violet' : src.accent;
   return {
-    enabled: src.enabled !== false,
-    headline: typeof src.headline === 'string' ? src.headline : '',
-    location: typeof src.location === 'string' ? src.location : '',
-    website: typeof src.website === 'string' ? src.website : '',
+    // Private by default: legacy users without identity, and users who never
+    // explicitly turned the switch on, stay hidden from everyone else.
+    enabled: src.enabled === true,
+    headline: typeof src.headline === 'string' ? sanitizeUserLine(src.headline) : '',
+    location: typeof src.location === 'string' ? sanitizeUserLine(src.location) : '',
+    website: typeof src.website === 'string' ? sanitizeUserLine(src.website) : '',
     accent: IDENTITY_ACCENTS.includes(accent) ? accent : 'blue',
     accentCustom: typeof src.accentCustom === 'string' ? src.accentCustom : '',
     style: IDENTITY_STYLES.includes(src.style) ? src.style : 'glass',
@@ -2059,7 +2097,7 @@ function identityView(u) {
 function identityValidatePatch(body) {
   const out = {};
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { out, error: 'ورودی نامعتبر است' };
-  const cleanLine = (v) => String(v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleanLine = (v) => sanitizeUserLine(v);
   if (body.enabled !== undefined) {
     if (typeof body.enabled !== 'boolean') return { out, error: 'مقدار نمایش عمومی نامعتبر است' };
     out.enabled = body.enabled;
@@ -2078,7 +2116,7 @@ function identityValidatePatch(body) {
   }
   if (body.website !== undefined) {
     if (typeof body.website !== 'string') return { out, error: 'نشانی وب‌سایت نامعتبر است' };
-    const s = body.website.trim();
+    const s = sanitizeUserLine(body.website);
     if (s.length > 160) return { out, error: 'نشانی وب‌سایت حداکثر ۱۶۰ نویسه است' };
     if (s) {
       if (!/^https?:\/\//i.test(s)) return { out, error: 'نشانی وب‌سایت باید با http:// یا https:// شروع شود' };
@@ -2118,7 +2156,7 @@ function identityCardFor(viewer, target, viewerIsAdmin) {
   return {
     username: target.username,
     uid: (typeof target.uid === 'number' ? target.uid : null),
-    displayName: target.displayName || target.username,
+    displayName: sanitizeUserLine(target.displayName || target.username) || target.username,
     avatar: showPhoto ? (target.avatar || null) : null,
     bio: showBio ? (target.bio || '') : '',
     isPremium: !!target.isPremium,
@@ -2154,15 +2192,137 @@ app.put('/api/identity', auth, (req, res) => {
   saveDB();
   res.json({ ok: true, identity: identityView(req.user), me: publicUser(req.user) });
 });
+// GET /api/identity/:username — max 60/min per authenticated user + IP.
+// Unknown users and private/disabled cards return the exact same 404 payload
+// so callers cannot enumerate which usernames exist with a private card.
+const IDENTITY_GET_WINDOW_MS = 60 * 1000;
+const IDENTITY_GET_MAX = 60;
 app.get('/api/identity/:username', auth, (req, res) => {
+  if (!authRateOk('identity-get:' + req.user.username + ':' + clientIp(req), IDENTITY_GET_MAX, IDENTITY_GET_WINDOW_MS)) {
+    res.setHeader('Retry-After', '60');
+    return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  }
   const uname = String(req.params.username || '').replace(/^@/, '');
   const target = db.users.find((u) => u.username === uname);
-  if (!target) return res.status(404).json({ error: 'کاربر یافت نشد' });
-  const self = req.user.username === target.username;
-  const ident = identityView(target);
-  if (!ident.enabled && !self && !req.user.isAdmin) return res.status(403).json({ error: 'کارت هویت این کاربر عمومی نیست', hidden: true });
+  const self = !!target && req.user.username === target.username;
+  const ident = target ? identityView(target) : null;
+  if (!target || (!ident.enabled && !self && !req.user.isAdmin)) {
+    return res.status(404).json({ error: 'کارت هویت پیدا نشد' });
+  }
   res.json({ ok: true, card: identityCardFor(req.user.username, target, !!req.user.isAdmin) });
 });
+
+/* ═══════════════════════════════════════════════════════════════
+   Stage 11 — Public SSR identity card page (/id/:username)
+   Lightweight Liquid Glass page for link previews (OG/Twitter meta).
+   Only public fields are rendered: name, headline, accent, QR and the
+   "open in Vortexgram" button. Missing users and private cards return
+   one identical 404 page. No client-side script is emitted.
+   ═══════════════════════════════════════════════════════════════ */
+function identityPublicBaseUrl(req) {
+  const envOrigin = String(process.env.PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
+  if (envOrigin) return envOrigin;
+  const proto = (req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') ? 'https' : 'http';
+  const rawHost = String(req.headers.host || 'localhost').trim();
+  const host = /^[A-Za-z0-9.\-:\[\]]{1,120}$/.test(rawHost) ? rawHost : 'localhost';
+  return proto + '://' + host;
+}
+function identityAccentFor(ident) {
+  const custom = ident && ident.accent === 'custom' ? String(ident.accentCustom || '') : '';
+  if (IDENTITY_HEX_RE.test(custom)) return custom;
+  return IDENTITY_ACCENT_HEX[ident && ident.accent] || IDENTITY_ACCENT_HEX.blue;
+}
+function identityAccentTextColor(hex) {
+  let h = String(hex || '').replace('#', '');
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  const n = parseInt(h, 16);
+  if (!/^[0-9a-fA-F]{6}$/.test(h) || !Number.isFinite(n)) return '#FFFFFF';
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.62 ? '#0B1226' : '#FFFFFF';
+}
+function identityQrMarkup(url) {
+  try {
+    const qr = vxQr.encode(url);
+    const n = qr.modules.length;
+    const quiet = 4;
+    const size = n + quiet * 2;
+    let cells = '';
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (!qr.modules[r][c]) continue;
+        cells += '<rect x="' + (c + quiet) + '" y="' + (r + quiet) + '" width="1" height="1"/>';
+      }
+    }
+    return '<svg xmlns="http://www.w3.org/2000/svg" class="vx-pub-qr-svg" viewBox="0 0 ' + size + ' ' + size + '" role="img" aria-label="QR کارت هویت">' +
+      '<rect width="' + size + '" height="' + size + '" fill="#FFFFFF"/>' +
+      '<g fill="#0B1226" shape-rendering="crispEdges">' + cells + '</g></svg>';
+  } catch (e) {
+    return '';
+  }
+}
+function identityPublicHead(title, desc, url, image) {
+  const e = escapeHtml;
+  return '<!DOCTYPE html><html lang="fa" dir="rtl"><head>' +
+    '<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">' +
+    '<title>' + e(title) + '</title>' +
+    '<meta name="description" content="' + e(desc) + '">' +
+    '<meta property="og:title" content="' + e(title) + '">' +
+    '<meta property="og:description" content="' + e(desc) + '">' +
+    '<meta property="og:type" content="profile">' +
+    '<meta property="og:url" content="' + e(url) + '">' +
+    '<meta property="og:site_name" content="VortexGram">' +
+    '<meta property="og:image" content="' + e(image) + '">' +
+    '<meta name="twitter:card" content="summary_large_image">' +
+    '<meta name="twitter:title" content="' + e(title) + '">' +
+    '<meta name="twitter:description" content="' + e(desc) + '">' +
+    '<meta name="twitter:image" content="' + e(image) + '">' +
+    '<meta name="color-scheme" content="dark light">' +
+    '<meta name="robots" content="noindex, nofollow">' +
+    '<link rel="stylesheet" href="/font-face.css?v=3">' +
+    '<link rel="stylesheet" href="/tg/tokens.css?v=9">' +
+    '<link rel="stylesheet" href="/tg/identity-public.css?v=1">' +
+    '</head>';
+}
+function identityPublicPage(req, target, ident) {
+  const origin = identityPublicBaseUrl(req);
+  const profileUrl = origin + '/id/' + encodeURIComponent(target.username);
+  const appUrl = '/app?identity=' + encodeURIComponent(target.username);
+  const name = sanitizeUserLine(target.displayName || target.username) || target.username;
+  const headline = sanitizeUserLine(ident.headline);
+  const accentHex = identityAccentFor(ident);
+  const accentText = identityAccentTextColor(accentHex);
+  const title = name + ' — کارت هویت VortexGram';
+  const desc = headline || ('کارت هویت ' + name + ' در VortexGram');
+  const ogImage = origin + '/img/og-cover.png';
+  const qr = identityQrMarkup(profileUrl);
+  const e = escapeHtml;
+  return identityPublicHead(title, desc, profileUrl, ogImage) +
+    '<body class="vx-pub">' +
+    '<main class="vx-pub-card" style="--vx-pub-accent:' + e(accentHex) + ';--vx-pub-accent-text:' + e(accentText) + '">' +
+    '<span class="vx-pub-orb" aria-hidden="true"></span>' +
+    '<div class="vx-pub-brand">URIDOX <span>· کارت هویت</span></div>' +
+    '<h1 class="vx-pub-name">' + e(name) + '</h1>' +
+    (headline ? '<p class="vx-pub-headline">' + e(headline) + '</p>' : '') +
+    '<div class="vx-pub-qr">' + qr + '</div>' +
+    '<a class="vx-pub-btn" href="' + e(appUrl) + '">باز کردن در Vortexgram</a>' +
+    '</main></body></html>';
+}
+function identityMissingPage() {
+  return identityPublicHead(
+    'کارت هویت پیدا نشد — VortexGram',
+    'این کارت هویت عمومی نیست یا وجود ندارد.',
+    '',
+    ''
+  ) +
+    '<body class="vx-pub">' +
+    '<main class="vx-pub-card vx-pub-missing">' +
+    '<div class="vx-pub-brand">URIDOX <span>· کارت هویت</span></div>' +
+    '<h1 class="vx-pub-name">کارت هویت پیدا نشد</h1>' +
+    '<p class="vx-pub-headline">این کارت هویت عمومی نیست یا وجود ندارد.</p>' +
+    '<a class="vx-pub-btn" href="/app">باز کردن در Vortexgram</a>' +
+    '</main></body></html>';
+}
 
 /* ── LiveKit token endpoint ──
    صادر یک توکن LiveKit برای تماس صوتی/ویدیویی. فقط کاربر لاگین‌شده و عضو چت می‌تواند
@@ -2691,7 +2851,7 @@ app.post('/api/admin/premium', auth, (req, res) => {
 app.post('/api/admin/displayname', auth, (req, res) => {
   if (!req.user.isAdmin) return res.status(403).json({ error: 'فقط ادمین' });
   const { username, displayName } = req.body || {};
-  const newName = String(displayName || '').trim();
+  const newName = sanitizeUserLine(displayName);
   if (newName.length < 2 || newName.length > 25) return res.status(400).json({ error: 'نام نمایشی باید ۲ تا ۲۵ کاراکتر باشد' });
   const target = db.users.find((u) => u.username === username);
   if (!target) return res.status(404).json({ error: 'کاربر یافت نشد' });
@@ -2703,7 +2863,7 @@ app.post('/api/admin/displayname', auth, (req, res) => {
 });
 
 app.post('/api/rename', auth, (req, res) => {
-  const newName = String((req.body || {}).displayName || '').trim();
+  const newName = sanitizeUserLine((req.body || {}).displayName);
   if (newName.length < 2 || newName.length > 25) return res.status(400).json({ error: 'نام نمایشی باید ۲ تا ۲۵ کاراکتر باشد' });
   if (req.user.isAdmin) {
     req.user.displayName = newName;
@@ -2729,14 +2889,15 @@ app.post('/api/admin/requests/:id', auth, (req, res) => {
   const item = db.renameRequests.find((r) => r.id === req.params.id && r.status === 'pending');
   if (!item) return res.status(404).json({ error: 'درخواست یافت نشد' });
   item.status = approve ? 'approved' : 'rejected';
+  const safeNewName = sanitizeUserLine(item.newName);
   if (approve) {
     const target = db.users.find((u) => u.username === item.username);
-    if (target) target.displayName = item.newName;
+    if (target) target.displayName = safeNewName;
   }
   saveDB();
   pushUsers();
   if (approve) broadcastProfile(item.username);
-  notifyUser(item.username, { type: 'rename-result', approved: approve, displayName: approve ? item.newName : undefined });
+  notifyUser(item.username, { type: 'rename-result', approved: approve, displayName: approve ? safeNewName : undefined });
   res.json({ ok: true, request: item });
 });
 
@@ -3223,7 +3384,7 @@ app.patch('/api/user/me', auth, (req, res) => {
   const hasBio = Object.prototype.hasOwnProperty.call(body, 'bio');
   let newName = null;
   if (hasName) {
-    newName = String(body.displayName == null ? '' : body.displayName).trim().slice(0, 25);
+    newName = sanitizeUserLine(body.displayName).slice(0, 25);
     if (newName.length < 2) return res.status(400).json({ error: 'نام نمایشی باید حداقل ۲ کاراکتر باشد' });
   }
   const nameChanged = hasName && newName !== String(req.user.displayName || '');

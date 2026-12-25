@@ -2087,8 +2087,27 @@ function handleWS(d) {
       if (state._deepRoom) { const deep = state._deepRoom; state._deepRoom = null; try { openRoom(deep, { fromHistory: true }); } catch (e) {} }
       /* لینک نمایه (/@username یا /user/username): پس از آماده‌شدن اپ پروفایل را باز کن */
       if (state._deepProfile) { const prof = state._deepProfile; state._deepProfile = null; try { openProfile(prof); } catch (e) {} }
-      /* لینک کارت هویت (/id/username): کارت را پس از آماده‌شدن اپ باز کن */
-      if (state._deepIdentity) { const idu = state._deepIdentity; state._deepIdentity = null; try { if (window.VXIdentity) window.VXIdentity.openCard(idu); } catch (e) {} }
+      /* لینک کارت هویت (/id/username): کارت را پس از آماده‌شدن اپ باز کن.
+         identity.js ممکن است هنوز پارس نشده باشد (app.js زودتر از آن اجرا و WS را باز می‌کند)،
+         پس تا آماده‌شدن VXIdentity صبر می‌کنیم و deep link را از دست نمی‌دهیم. */
+      if (state._deepIdentity) {
+        const idu = state._deepIdentity;
+        const openIdDeep = () => {
+          if (!window.VXIdentity) return false;
+          state._deepIdentity = null;
+          try { window.VXIdentity.openCard(idu); } catch (e) {}
+          return true;
+        };
+        if (!openIdDeep()) {
+          let idTries = 0;
+          const idRetry = () => {
+            if (openIdDeep()) return;
+            if (++idTries < 60) setTimeout(idRetry, 100);
+          };
+          if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', idRetry, { once: true });
+          else idRetry();
+        }
+      }
       try { if (window.VXStories && window.VXStories.init) window.VXStories.init(); } catch (e) {}
       try { if (window.VXSmart && window.VXSmart.init) window.VXSmart.init(); } catch (e) {}
       try { if (window.VXThreads && window.VXThreads.init) window.VXThreads.init(); } catch (e) {}

@@ -255,5 +255,7 @@
     return { html: parts.join(''), matrix: qr.modules, version: qr.version };
   }
 
-  window.VXQR = { svg: svg, encode: makeMatrix };
+  var VXQR_API = { svg: svg, encode: makeMatrix };
+  if (typeof window !== 'undefined') window.VXQR = VXQR_API;
+  if (typeof module !== 'undefined' && module.exports) module.exports = VXQR_API;
 })();
