@@ -683,6 +683,14 @@ function showConnBar(msg, state, opts) {
   }, dur);
   return bar;
 }
+/* Clear every visible toast (called when navigating to another screen so a
+   confirmation from the page we just left never lingers over the new one). */
+function clearToasts() {
+  const root = $('toast');
+  if (!root) return;
+  try { root.querySelectorAll('.toast').forEach((n) => n.remove()); } catch (e) {}
+}
+window.clearToasts = clearToasts;
 function toast(m, type, opts) {
   const root = $('toast');
   if (type && typeof type === 'object' && !opts) { opts = type; type = opts.type || ''; }
@@ -710,6 +718,20 @@ function toast(m, type, opts) {
   if (opts.id) {
     try { root.querySelectorAll('[data-toast-id="' + opts.id + '"]').forEach((n) => n.remove()); } catch (e) {}
   }
+  /* Dedupe by text: showing the same message again replaces the visible toast
+     (and restarts its timer) instead of stacking duplicates. */
+  const msgKey = msg.trim();
+  if (msgKey) {
+    try {
+      root.querySelectorAll('.toast').forEach((n) => {
+        const tm = n.dataset.toastMsg != null ? n.dataset.toastMsg : (n.querySelector('.toast-msg') ? n.querySelector('.toast-msg').textContent : n.textContent);
+        if (String(tm == null ? '' : tm).trim() === msgKey) n.remove();
+      });
+      /* Never stack more than 3 unrelated toasts on screen at once. */
+      const live = root.querySelectorAll('.toast:not(.toast-out)');
+      if (live.length >= 3) { for (let i = 0; i < live.length - 2; i++) live[i].remove(); }
+    } catch (e) {}
+  }
   const icons = {
     success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
     error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
@@ -718,6 +740,7 @@ function toast(m, type, opts) {
   const el = document.createElement('div');
   el.className = 'toast' + (t ? ' toast-' + t : '');
   if (opts.id) el.dataset.toastId = String(opts.id);
+  el.dataset.toastMsg = msg;
   if (t && icons[t]) {
     el.innerHTML = '<span class="toast-ic">' + icons[t] + '</span><span class="toast-msg"></span>';
     el.querySelector('.toast-msg').textContent = msg;
@@ -1628,6 +1651,7 @@ function updateBottomNav() {
   if (typeof vxmSyncChrome === 'function') { try { vxmSyncChrome(); } catch (e) {} }
 }
 function switchNav(id) {
+  try { clearToasts(); } catch (e) {}
   if (id !== 'feed' && window.VXFeed && window.VXFeed.destroy) { try { window.VXFeed.destroy(); } catch (e) {} }
   state.nav = id;
   /* A profile panel can be stacked above the shell; close it before routing so
@@ -3116,6 +3140,7 @@ $('cl-new').onclick = (e) => { e.stopPropagation(); openNewMenu(e.currentTarget)
 $('cl-menu').onclick = () => { const open = !$('nav-sidebar').classList.contains('m-open'); $('nav-sidebar').classList.toggle('m-open', open); showScrim(open); };
 /* PART 2 — conversation, messages, composer, details */
 function openRoom(rid, opts) {
+  try { clearToasts(); } catch (e) {}
   closeMsgCtx();
   exitSelectMode();
   closeEmojiPop();
@@ -10559,6 +10584,7 @@ function openProfileEditField(sel) {
    points keep their existing behaviour. */
 function openOwnProfile() {
   if (!state.me) return;
+  try { clearToasts(); } catch (e) {}
   try { if (typeof exitSelectMode === 'function') exitSelectMode(); } catch (e) {}
   /* The back chevron always lands on the chats surface: the room that was
      open, or the chat list. Opening My Profile from Settings/Contacts must
@@ -13897,11 +13923,13 @@ function vxPush(snap) {
    هر لایه یک entry در history می‌گیرد تا دکمهٔ برگشت (مرورگر یا اندروید)
    اول همان لایه را ببندد و بعد به چت/صفحهٔ قبلی برگردد. */
 function vxOverlayOpen() {
+  try { clearToasts(); } catch (e) {}
   if (state._restoringNav) return;
   if (isCapacitor) { _vxStack.push({ vx: 1, overlay: 1, room: state.room || null, nav: state.nav || 'chats' }); return; }
   try { history.pushState({ vx: 1, overlay: 1, room: state.room || null, nav: state.nav || 'chats' }, '', location.href); } catch (e) {}
 }
 function vxOverlayClose() {
+  try { clearToasts(); } catch (e) {}
   /* entry لایه را با وضعیت واقعی صفحه جایگزین می‌کنیم تا یک Back اضافه لازم نشود */
   try {
     if (isCapacitor) { if (_vxStack.length) _vxStack.pop(); return; }

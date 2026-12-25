@@ -910,6 +910,8 @@ body.keyboard-open > .vxm-plate { display: none !important; }
 /* Keep toasts and the PWA banner clear of the floating mini player. */
 body.vxm-active #toast { bottom: calc(var(--bottom-nav-h, 56px) + 98px + env(safe-area-inset-bottom, 0px) + 12px); }
 body.vxm-active.vx-room-open #toast { bottom: calc(70px + 78px + env(safe-area-inset-bottom, 0px)); }
+body.keyboard-open #toast,
+body.vxm-active.keyboard-open #toast { bottom: calc(var(--keyboard-h, 0px) + env(safe-area-inset-bottom, 0px) + 14px); }
 body.vxm-active .pwa-banner { margin-bottom: 78px; }
 
 /* ═══════════════════════════════════════════════════════════════════════════

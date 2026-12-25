@@ -815,7 +815,7 @@
       o.card.enabled = o.draft.enabled;
       syncEditorUI(o);
       renderCardPreview(o);
-      setStatus(o, 'کارت هویت ذخیره شد ✓', true);
+      setStatus(o, 'ذخیره شد ✓', true);
       say('کارت هویت ذخیره شد');
       vibrate(12);
     }).catch(function () {
