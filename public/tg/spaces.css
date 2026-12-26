@@ -420,12 +420,17 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 }
 .vx-space-card {
   position: relative;
-  inline-size: 104px;
+  /* Auto width + height: host controls sit inside the card, so the card grows
+     to fit the 3 x 44px action row instead of overflowing a fixed 104px box. */
+  inline-size: auto;
+  min-inline-size: 104px;
+  max-inline-size: 100%;
+  block-size: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  padding: 8px 4px;
+  padding: 8px 6px;
   border-radius: var(--tg-r-20);
   background: var(--tg-lg-bg);
   -webkit-backdrop-filter: blur(18px) saturate(180%);
@@ -524,7 +529,18 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
   color: var(--tg-accent);
   font-size: var(--tg-fs-10);
 }
-.vx-space-card-acts { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 2px; }
+.vx-space-card-acts {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--tg-lg-edge);
+}
 .vx-space-mini {
   inline-size: 44px;
   block-size: 44px;
@@ -920,10 +936,41 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 .vx-space-dbtn .icon, .vx-space-dbtn svg { inline-size: 18px; block-size: 18px; flex: none; }
 .vx-space-dlabel { font-size: var(--tg-fs-11); font-weight: var(--tg-fw-semibold); white-space: nowrap; }
 .vx-space-dbtn.is-on { background: var(--tg-accent); color: var(--tg-accent-text); }
+/* Stage 15 — explicit rail switch states (works in day and night themes via
+   semantic tokens; the state chip repeats the value as text). */
+.vx-space-togglebtn.is-on { background: var(--tg-accent); color: var(--tg-accent-text); box-shadow: inset 0 0 0 1px var(--tg-accent); }
+.vx-space-togglebtn.is-off { background: var(--tg-lg-control); color: var(--tg-lg-text); box-shadow: inset 0 0 0 1px var(--tg-lg-edge); }
+.vx-space-dstate {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--tg-lg-edge);
+  border-radius: var(--tg-r-pill);
+  font-size: var(--tg-fs-10);
+  font-weight: var(--tg-fw-semibold);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.vx-space-togglebtn.is-on .vx-space-dstate { border-color: currentColor; color: inherit; background: transparent; }
+.vx-space-togglebtn.is-off .vx-space-dstate { border-color: var(--tg-lg-edge); color: var(--tg-lg-text2); background: transparent; }
 .vx-space-dbtn.is-muted { background: var(--tg-destructive); color: var(--tg-accent-text); }
+.vx-space-dbtn.is-muted .vx-space-dstate { border-color: currentColor; color: inherit; }
 .vx-space-dbtn.danger { background: var(--tg-destructive); color: var(--tg-accent-text); }
 .vx-space-dbtn.ghost { background: transparent; color: var(--tg-lg-text2); }
 .vx-space-dbtn.is-locked, .vx-space-dbtn:disabled { opacity: .55; cursor: not-allowed; }
+html[data-theme="day"] .vx-space-togglebtn.is-off,
+html[data-theme="light"] .vx-space-togglebtn.is-off,
+html[data-theme="ios"] .vx-space-togglebtn.is-off {
+  background: var(--tg-lg-control);
+  color: var(--tg-lg-text);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+}
+html[data-theme="night"] .vx-space-togglebtn.is-off,
+html[data-theme="dark"] .vx-space-togglebtn.is-off,
+html[data-theme="amoled"] .vx-space-togglebtn.is-off {
+  background: var(--tg-lg-control);
+  color: var(--tg-lg-text);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+}
 
 .vx-space-offline {
   position: absolute;
@@ -1075,6 +1122,20 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 .vx-spaces-toggle-txt { flex: 1 1 auto; min-inline-size: 0; display: flex; flex-direction: column; gap: 2px; }
 .vx-spaces-toggle-txt strong { font-size: var(--tg-fs-13); font-weight: var(--tg-fw-semibold); }
 .vx-spaces-toggle-txt small { font-size: var(--tg-fs-11); line-height: 1.6; color: var(--tg-lg-text2); }
+.vx-spaces-toggle-state {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--tg-lg-edge);
+  border-radius: var(--tg-r-pill);
+  background: transparent;
+  color: var(--tg-lg-text2);
+  font-size: var(--tg-fs-10);
+  font-weight: var(--tg-fw-semibold);
+  white-space: nowrap;
+}
+.vx-spaces-toggle-state[data-state="on"] { border-color: var(--tg-accent); background: var(--tg-accent-soft); color: var(--tg-accent); }
+.vx-spaces-toggle-state[data-state="off"] { border-color: var(--tg-lg-edge); background: transparent; color: var(--tg-lg-text2); }
+.vx-spaces-toggle-in:checked ~ .vx-spaces-toggle-state { border-color: var(--tg-accent); background: var(--tg-accent-soft); color: var(--tg-accent); }
 
 .vx-spaces-form-err {
   padding: 8px 12px;

@@ -347,7 +347,13 @@
       var txt = el('span', 'vx-spaces-toggle-txt');
       txt.appendChild(el('strong', '', 'پخش موسیقی VIP برای حاضرین'));
       txt.appendChild(el('small', '', 'آهنگ‌های صوتی کتابخانهٔ VIP به‌صورت همگام پخش می‌شود'));
-      vipRow.append(chk, track, txt);
+      var vipState = el('span', 'vx-spaces-toggle-state', chk.checked ? 'روشن' : 'خاموش');
+      vipState.dataset.state = chk.checked ? 'on' : 'off';
+      chk.addEventListener('change', function () {
+        vipState.textContent = chk.checked ? 'روشن' : 'خاموش';
+        vipState.dataset.state = chk.checked ? 'on' : 'off';
+      });
+      vipRow.append(chk, track, txt, vipState);
       fields.vipMusic = chk;
     } else {
       vipRow.classList.add('is-locked');
@@ -545,6 +551,7 @@
       me: myName(),
       wsReady: false,
       closed: false,
+      ending: false,
       root: null,
       refs: {},
       timers: {},
@@ -711,10 +718,9 @@
     editBtn.type = 'button'; editBtn.dataset.a = 'edit';
     editBtn.setAttribute('aria-label', 'ویرایش اتاق');
     editBtn.appendChild(iconNode('pencil'));
-    var endTop = el('button', 'vx-space-pill-btn danger');
-    endTop.type = 'button'; endTop.dataset.a = 'end-top';
-    endTop.textContent = 'پایان اتاق';
-    top.append(closeBtn, heading, editBtn, endTop);
+    /* The single «پایان اتاق» action lives in the bottom dock; the header no
+       longer repeats it (on narrow phones the two buttons collided). */
+    top.append(closeBtn, heading, editBtn);
     room.appendChild(top);
 
     var scopeBadge = el('div', 'vx-space-scope-badge');
@@ -780,7 +786,7 @@
     rr.refs.top = top; rr.refs.closeBtn = closeBtn;
     rr.refs.title = title; rr.refs.topic = topic; rr.refs.timer = timer; rr.refs.count = count;
     rr.refs.scopeBadge = scopeBadge; rr.refs.scopeBadgeTxt = scopeBadgeTxt;
-    rr.refs.editBtn = editBtn; rr.refs.endTop = endTop;
+    rr.refs.editBtn = editBtn;
     rr.refs.scroll = scroll; rr.refs.stage = stage; rr.refs.queue = queue;
     rr.refs.listenersSec = listenerSec; rr.refs.lHead = lHead; rr.refs.listeners = listeners;
     rr.refs.music = music; rr.refs.fx = fxLayer; rr.refs.reactbar = reactbar; rr.refs.dock = dock;
@@ -827,7 +833,7 @@
     var isHost = sp.host === R.me;
     if (a === 'close' || a === 'leave') { closeRoom('leave'); return; }
     if (a === 'edit') { openEditSheet(); return; }
-    if (a === 'end' || a === 'end-top') { endRoom(); return; }
+    if (a === 'end') { endRoom(); return; }
     if (a === 'hand') {
       wsSend({ type: 'space-hand', spaceId: R.id, up: !me.handRaised });
       vibrate(10);
@@ -885,7 +891,7 @@
     }
     if (a === 'music-unlock') { unlockAudio(); return; }
     if (a === 'music-stop') { hostStop(true); return; }
-    if (!isHost && (a === 'demote' || a === 'approve' || a === 'reject' || a === 'kick' || a === 'host-mute' || a === 'end' || a === 'end-top' || a === 'mute-all')) return;
+    if (!isHost && (a === 'demote' || a === 'approve' || a === 'reject' || a === 'kick' || a === 'host-mute' || a === 'end' || a === 'mute-all')) return;
   }
 
   function onRoomInput(e) {
@@ -901,8 +907,44 @@
   }
 
   function endRoom() {
-    if (!R) return;
-    wsSend({ type: 'space-end', spaceId: R.id });
+    if (!R || R.ending) return;
+    var sp = R.space;
+    if (!sp || sp.host !== R.me) return;
+    R.ending = true;
+    var btn = R.refs && R.refs.dock ? R.refs.dock.querySelector('[data-a="end"]') : null;
+    if (btn) btn.disabled = true;
+    var ask = null;
+    try {
+      if (window.VXShared && typeof window.VXShared.confirmDialog === 'function') {
+        ask = window.VXShared.confirmDialog({
+          title: 'پایان اتاق؟',
+          text: 'اتاق برای همهٔ حاضرین بسته می‌شود و دیگر نمی‌توانند وارد شوند.',
+          ok: 'پایان اتاق',
+          cancel: 'انصراف',
+          danger: true,
+        });
+      } else if (typeof window.uConfirm === 'function') {
+        ask = window.uConfirm('اتاق برای همه بسته شود؟');
+      } else {
+        ask = Promise.resolve(window.confirm('اتاق برای همه بسته شود؟'));
+      }
+    } catch (e) { ask = Promise.resolve(false); }
+    Promise.resolve(ask).then(function (ok) {
+      if (!R) return;
+      if (!ok) {
+        R.ending = false;
+        var b2 = R.refs && R.refs.dock ? R.refs.dock.querySelector('[data-a="end"]') : null;
+        if (b2) b2.disabled = false;
+        return;
+      }
+      var sent = wsSend({ type: 'space-end', spaceId: R.id });
+      if (!sent) {
+        R.ending = false;
+        var b3 = R.refs && R.refs.dock ? R.refs.dock.querySelector('[data-a="end"]') : null;
+        if (b3) b3.disabled = false;
+        say('اتصال برقرار نیست — دوباره تلاش کن', 'error');
+      }
+    });
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
@@ -948,7 +990,6 @@
     refs.count.textContent = toFa(sp.memberCount || 0) + ' نفر' + (lcap ? ' · ظرفیت شنونده ' + toFa(lcap) : '');
     var isHost = sp.host === R.me;
     refs.editBtn.hidden = !isHost;
-    refs.endTop.hidden = !isHost;
   }
 
   function renderStage() {
@@ -1125,6 +1166,20 @@
     b.appendChild(el('span', 'vx-space-dlabel', label));
     return b;
   }
+  /* Stage 15 — rail toggle buttons carry an explicit on/off visual state
+     (is-on/is-off + text chip) so the state is readable in both themes. */
+  function toggleDockBtn(a, icon, label, on, cls) {
+    var stateText = on ? 'روشن' : 'خاموش';
+    var b = el('button', 'vx-space-dbtn vx-space-togglebtn ' + (on ? 'is-on' : 'is-off') + (cls ? ' ' + cls : ''));
+    b.type = 'button'; b.dataset.a = a;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-label', label + ' — ' + stateText);
+    b.title = label + ': ' + stateText;
+    b.appendChild(iconNode(icon));
+    b.appendChild(el('span', 'vx-space-dlabel', label));
+    b.appendChild(el('span', 'vx-space-dstate', stateText));
+    return b;
+  }
 
   function renderDock() {
     var sp = R.space, dock = R.refs.dock;
@@ -1133,14 +1188,13 @@
     var me = memberOf(sp, R.me) || { role: 'listener', muted: false, handRaised: false };
     var isHost = sp.host === R.me;
     if (me.role === 'listener') {
-      var hand = dockBtn('hand', 'chevrons-up', me.handRaised ? 'دست پایین' : 'درخواست صحبت', me.handRaised ? 'is-on' : '');
-      hand.setAttribute('aria-pressed', me.handRaised ? 'true' : 'false');
+      var hand = toggleDockBtn('hand', 'chevrons-up', 'درخواست صحبت', !!me.handRaised);
       dock.appendChild(hand);
     } else {
       var hostMuted = !isHost && !!me.hostMuted;
-      var mbtn = dockBtn('mic', (me.muted || hostMuted) ? 'mic-off' : 'mic', hostMuted ? 'بی‌صدا توسط میزبان' : 'میکروفون', hostMuted ? 'is-muted is-locked' : (me.muted ? 'is-muted' : 'is-on'));
-      mbtn.setAttribute('aria-pressed', (me.muted || hostMuted) ? 'false' : 'true');
-      if (hostMuted) { mbtn.disabled = true; mbtn.title = 'میزبان میکروفون شما را بی‌صدا کرده است'; }
+      var micOn = !me.muted && !hostMuted;
+      var mbtn = toggleDockBtn('mic', micOn ? 'mic' : 'mic-off', hostMuted ? 'بی‌صدا توسط میزبان' : 'میکروفون', micOn, (me.muted || hostMuted) ? 'is-muted' : '');
+      if (hostMuted) { mbtn.classList.add('is-locked'); mbtn.disabled = true; mbtn.title = 'میزبان میکروفون شما را بی‌صدا کرده است'; }
       dock.appendChild(mbtn);
       if (!isHost) {
         dock.appendChild(dockBtn('stepdown', 'arrow-down', 'خروج از استیج'));
@@ -1150,10 +1204,11 @@
     react.setAttribute('aria-haspopup', 'true');
     dock.appendChild(react);
     if (isHost) {
-      var ma = dockBtn('mute-all', sp.mutedAll ? 'mic' : 'mic-off', sp.mutedAll ? 'رفع بی‌صدایی' : 'بی‌صدا کردن همه', sp.mutedAll ? 'is-on' : '');
-      ma.setAttribute('aria-pressed', sp.mutedAll ? 'true' : 'false');
+      var ma = toggleDockBtn('mute-all', sp.mutedAll ? 'mic' : 'mic-off', 'بی‌صدا کردن همه', !!sp.mutedAll);
       dock.appendChild(ma);
-      dock.appendChild(dockBtn('end', 'x', 'پایان اتاق', 'danger'));
+      var endBtn = dockBtn('end', 'x', 'پایان اتاق', 'danger');
+      if (R.ending) endBtn.disabled = true;
+      dock.appendChild(endBtn);
     }
     dock.appendChild(dockBtn('leave', 'log-out', 'خروج', 'ghost'));
   }
