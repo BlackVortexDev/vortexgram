@@ -9192,7 +9192,7 @@ wss.on('connection', (ws, req) => {
       }
 
       // نقل قول (ریپلای) — ارجاع فقط به پیامی از همین گفتگو پذیرفته می‌شود (جلوگیری از reply فراتشکلی)
-      let replyTo, threadRootId;
+      let replyTo, threadRootId, threadNotify;
       if (data.replyTo && typeof data.replyTo === 'object' && typeof data.replyTo.id === 'string') {
         const targetId = data.replyTo.id.slice(0, 40);
         const targetArr = db.messages[roomId] || [];
@@ -9207,6 +9207,18 @@ wss.on('connection', (ws, req) => {
           threadRootId = (rootMsg && rootMsg.id) || targetId;
         }
       }
+      /* Thread replies only notify the people already in that thread
+         (root author + prior repliers + sender), never the whole group. */
+      if (threadRootId) {
+        const seed = new Set([username]);
+        const rootMsg = (db.messages[roomId] || []).find((x) => x && x.id === threadRootId);
+        if (rootMsg && rootMsg.from) seed.add(rootMsg.from);
+        for (const old of (db.messages[roomId] || [])) {
+          if (!old || old.id === threadRootId) continue;
+          if ((old.threadRootId === threadRootId || (old.replyTo && old.replyTo.id === threadRootId)) && old.from) seed.add(old.from);
+        }
+        threadNotify = Array.from(seed);
+      }
 
       const mediaUrl = (kind === 'image' || kind === 'gif' || kind === 'video' || kind === 'audio' || kind === 'voice' || kind === 'file') ? (typeof data.url === 'string' ? data.url : typeof data.src === 'string' ? data.src : '') : '';
       const msg = {
@@ -9215,7 +9227,7 @@ wss.on('connection', (ws, req) => {
         name: typeof data.name === 'string' ? data.name.slice(0, 80) : undefined, size: typeof data.size === 'number' && data.size > 0 ? data.size : undefined, duration: typeof data.duration === 'number' && data.duration > 0 ? Math.min(3600, data.duration) : undefined, time: now,
         wave: Array.isArray(data.wave) ? data.wave.map((v) => Number(v)).filter((v) => Number.isFinite(v)).map((v) => Math.max(0, Math.min(1, v))).slice(0, 100) : undefined,
         fromAvatar: user.avatar || undefined, fromPremium: !!user.isPremium,
-        replyTo, threadRootId, album, poll, checklist, geo, contact, doc,
+        replyTo, threadRootId, threadNotify, album, poll, checklist, geo, contact, doc,
         reactions: {}, silent: !!data.silent,
         spoiler: !!data.spoiler,
         captionAbove: !!data.captionAbove,

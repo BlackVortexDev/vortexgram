@@ -311,6 +311,15 @@
         setTimeout(function () { if (S.open) resyncMessage(m.id); }, 180);
         haptic(5);
       });
+      var whoPress = null;
+      var openWho = function (ev) {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        try { if (window.VXReactions && window.VXReactions.showWho) window.VXReactions.showWho(m, emoji); } catch (e) {}
+      };
+      b.addEventListener('contextmenu', openWho);
+      b.addEventListener('touchstart', function () { whoPress = setTimeout(function () { whoPress = null; openWho(); haptic(8); }, 450); }, { passive: true });
+      b.addEventListener('touchend', function () { if (whoPress) { clearTimeout(whoPress); whoPress = null; } }, { passive: true });
+      b.addEventListener('touchmove', function () { if (whoPress) { clearTimeout(whoPress); whoPress = null; } }, { passive: true });
       row.appendChild(b);
     });
     return row;
@@ -692,6 +701,11 @@
         });
       });
       if (!added.length) return;
+      try {
+        if (window.VXReactions && window.VXReactions.playFx) {
+          added.slice(0, 2).forEach(function (item) { window.VXReactions.playFx(item.emoji, { small: true }); });
+        }
+      } catch (e) {}
       var layer = ensureLiveLayer();
       added.slice(0, 3).forEach(function (item, idx) {
         var pill = el('div', 'vx-live-pill');

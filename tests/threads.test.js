@@ -290,13 +290,13 @@ test('threads client wiring, version sync, privacy surface and CSP', async () =>
   assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i.test(css), 'no colour literals in threads.css');
 
   // version sync
-  assert.ok(html.includes('tg/threads.css?v=1'), 'index links threads.css');
-  assert.ok(html.includes('threads.js?v=1'), 'index loads threads.js');
+  assert.ok(html.includes('tg/threads.css?v=2'), 'index links threads.css');
+  assert.ok(html.includes('threads.js?v=2'), 'index loads threads.js');
   const appNum = Number((html.match(/app\.js\?v=(\d+)/) || [])[1] || 0);
   assert.ok(appNum >= 326, 'app.js bumped to at least 326');
   const cacheN = Number((sw.match(/vortex-v(\d+)/) || [])[1] || 0);
   assert.ok(cacheN >= 489, 'SW cache bumped to at least 489');
-  for (const entry of ['/tg/threads.css?v=1', '/threads.js?v=1', '/app.js?v=' + appNum]) {
+  for (const entry of ['/tg/threads.css?v=2', '/threads.js?v=2', '/app.js?v=' + appNum]) {
     assert.ok(sw.includes(entry), 'SHELL includes ' + entry);
   }
 
@@ -312,11 +312,11 @@ test('threads client wiring, version sync, privacy surface and CSP', async () =>
     assert.ok(!csp.includes("script-src 'self' 'unsafe-inline'"), 'no unsafe-inline added');
     assert.ok(csp.includes("worker-src 'self' blob:"), 'worker-src kept');
     const body = await r.text();
-    assert.ok(body.includes('threads.js?v=1') && body.includes('tg/threads.css?v=1'), 'served app references threads assets');
-    const js = await fetch('http://127.0.0.1:' + (PORT + 1) + '/threads.js?v=1', { headers: { 'Sec-Fetch-Dest': 'script' } });
+    assert.ok(body.includes('threads.js?v=2') && body.includes('tg/threads.css?v=2'), 'served app references threads assets');
+    const js = await fetch('http://127.0.0.1:' + (PORT + 1) + '/threads.js?v=2', { headers: { 'Sec-Fetch-Dest': 'script' } });
     assert.strictEqual(js.status, 200);
     assert.ok((js.headers.get('content-type') || '').includes('javascript'), 'threads.js served as JS');
-    const cssRes = await fetch('http://127.0.0.1:' + (PORT + 1) + '/tg/threads.css?v=1');
+    const cssRes = await fetch('http://127.0.0.1:' + (PORT + 1) + '/tg/threads.css?v=2');
     assert.strictEqual(cssRes.status, 200);
     assert.ok((cssRes.headers.get('content-type') || '').includes('text/css'), 'threads.css served as CSS');
   } finally {

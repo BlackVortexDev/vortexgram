@@ -413,6 +413,9 @@
       if (!root) return;
       if (root.contains(e.target) || (scrim && scrim.contains(e.target))) return;
       if (anchorEl && anchorEl.contains && anchorEl.contains(e.target)) return;
+      /* Stage 16: the long-press reaction bar floats beside the action menu
+         and stays usable while the menu is open. */
+      if (e.target && e.target.closest && e.target.closest('.vx-react-float')) return;
       close('outside');
     };
     document.addEventListener('pointerdown', outsideHandler, true);

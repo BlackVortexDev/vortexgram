@@ -1014,7 +1014,7 @@ function vxKeyboardOpen() {
 })();
 const state = {
   token: (function(){ try { return localStorage.getItem('ft_token'); } catch(e){ return null; } })() || null, me: null, ws: null,
-  groups: [], users: [], chatState: {}, readState: {}, pinned: {},
+  groups: [], users: [], chatState: {}, readState: {}, pinned: {}, threadCounts: {},
   room: null, replyTo: null, rooms: {}, chatFilter: 'all', search: '', nav: 'chats', notifications: [], groupSearch: [], userSearch: [],
   deletedIds: new Set(), renderedRooms: new Set(), uidCache: {},
   fontScale: parseInt((function(){ try { return localStorage.getItem('vx_fontsize'); } catch(e){ return null; } })() || '14', 10),
@@ -2331,6 +2331,11 @@ function handleWS(d) {
     }
     case 'message': onNewMessage(d.message); try { if (window.VXThreads && window.VXThreads.onMessage) window.VXThreads.onMessage(d.message); } catch (e) {} scheduleRoomsPersist(); break;
     case 'thread-updated': {
+      if (d.roomId && d.rootId) {
+        state.threadCounts = state.threadCounts || {};
+        const tc = state.threadCounts[d.roomId] || (state.threadCounts[d.roomId] = {});
+        tc[d.rootId] = Math.max(0, Number(d.count) || 0);
+      }
       if (d.roomId === state.room) renderReplyCounts(d.roomId);
       try { if (window.VXThreads && window.VXThreads.onThreadUpdated) window.VXThreads.onThreadUpdated(d); } catch (e) {}
       break;
@@ -3658,10 +3663,21 @@ function getChatNotifConfig(rid, msg) {
   if (muted) { show = false; sound = 'none'; }
   return { type, show, preview, sound: inAppSound ? sound : 'none', desktop, muted, skipBadge: muted };
 }
+function threadNotifyAllowed(m) {
+  if (!m || !Array.isArray(m.threadNotify)) return true;
+  const me = (state.me && state.me.username) || '';
+  if (!me) return false;
+  if (m.threadNotify.indexOf(me) >= 0) return true;
+  /* Direct @mention still wins even when you have not joined the thread yet. */
+  const c = String(m.content || '');
+  if (c && (c.includes('@' + me) || (state.me.displayName && c.includes('@' + state.me.displayName)))) return true;
+  return false;
+}
 function dispatchChatNotification(m, opts) {
   opts = opts || {};
   if (!m || !m.roomId) return;
   if (state.me && m.from === state.me.username) return;
+  if (!threadNotifyAllowed(m)) return;
   const rid = m.roomId;
   const isActive = rid === state.room && !document.hidden;
   const cfg = getChatNotifConfig(rid, m);
@@ -4269,11 +4285,14 @@ function applyReplyBadge(wrap, m, map) {
   const meta = wrap.querySelector('.msg-meta');
   if (!meta) return;
   const arr = (state.rooms[state.room] || {}).messages || [];
-  const n = (map || replyCountMap(arr))[id] || 0;
+  const localN = (map || replyCountMap(arr))[id] || 0;
+  const serverN = ((state.threadCounts || {})[state.room] || {})[id] || 0;
+  const n = Math.max(localN, serverN);
   let rc = meta.querySelector('.msg-rc');
   if (!n) { if (rc) rc.remove(); return; }
   if (!rc) { rc = document.createElement('span'); rc.className = 'msg-rc'; rc.title = 'مشاهدهٔ رشتهٔ پاسخ‌ها'; rc.setAttribute('role', 'button'); rc.setAttribute('tabindex', '0'); meta.appendChild(rc); }
   rc.innerHTML = ic('message-square') + '<b>' + n.toLocaleString('fa-IR') + '</b>';
+  rc.dataset.count = String(n);
   rc.setAttribute('aria-label', n.toLocaleString('fa-IR') + ' پاسخ — مشاهدهٔ رشته');
   rc.onclick = (ev) => { ev.stopPropagation();
     if (window.VXThreads && window.VXThreads.open) { try { window.VXThreads.open(state.room, id, ev.currentTarget || null); return; } catch (e) {} }
@@ -5306,6 +5325,18 @@ function checklistEl(m) {
   const done = items.filter((i) => i.done).length; d.innerHTML += '<div class="cl-foot">' + done + '/' + items.length + '</div>'; return d;
 }
 const _burstAt = new Map(); // msgId|emoji -> timestamp (جلوگیری از افکت تکراری)
+function vxReducedMotion() {
+  try {
+    if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return true;
+    if (document.documentElement.classList.contains('vx-liq-off')) return true;
+    if (document.documentElement.getAttribute('data-motion') === 'reduced') return true;
+  } catch (e) {}
+  return false;
+}
+function vxHaptic(pattern) {
+  if (vxReducedMotion()) return;
+  try { if (navigator.vibrate) navigator.vibrate(pattern || 8); } catch (e) {}
+}
 function reactionBurst(msgId, emoji) {
   _burstAt.set(msgId + '|' + emoji, Date.now());
   const wrap = document.querySelector('.msg[data-id="' + msgId + '"]');
@@ -5316,6 +5347,118 @@ function reactionBurst(msgId, emoji) {
   b.style.setProperty('--dx', (Math.round(Math.random() * 44) - 22) + 'px');
   wrap.appendChild(b);
   setTimeout(() => b.remove(), 1100);
+}
+/* Full-screen animated reaction for specific emojis (Stage 16). Respects
+   prefers-reduced-motion / reduced-motion setting by not playing at all. */
+const VX_REACTION_FX = { '❤️': 'hearts', '🔥': 'fire', '😂': 'laugh', '👍': 'thumbs', '🥰': 'love', '😡': 'angry', '👎': 'down' };
+function playReactionFx(emoji, opts) {
+  const kind = VX_REACTION_FX[emoji];
+  if (!kind) return false;
+  if (vxReducedMotion()) return false;
+  document.querySelectorAll('.vx-reaction-fx').forEach((n) => { try { n.remove(); } catch (e) {} });
+  const layer = document.createElement('div');
+  layer.className = 'vx-reaction-fx fx-' + kind;
+  layer.setAttribute('aria-hidden', 'true');
+  layer.dataset.em = emoji;
+  const count = (opts && opts.small) ? 8 : 16;
+  for (let i = 0; i < count; i++) {
+    const s = document.createElement('span');
+    s.className = 'vx-rfx-item';
+    s.textContent = emoji;
+    const angle = ((i * 137.5) % 360) * Math.PI / 180;
+    const radius = 60 + (i % 5) * 36;
+    s.style.setProperty('--x', Math.round(Math.cos(angle) * radius) + 'px');
+    s.style.setProperty('--y', Math.round(Math.sin(angle) * radius - 30) + 'px');
+    s.style.setProperty('--r', (((i * 53) % 120) - 60) + 'deg');
+    s.style.setProperty('--s', (1.2 + (i % 4) * 0.35).toFixed(2));
+    s.style.setProperty('--i', String(i));
+    layer.appendChild(s);
+  }
+  document.body.appendChild(layer);
+  setTimeout(() => { try { layer.remove(); } catch (e) {} }, 1350);
+  return true;
+}
+/* Long-press floating glass reaction bar (spring in), with optional anchor or point. */
+let _vxReacFloat = null;
+function closeReactionFloat() {
+  if (!_vxReacFloat) return;
+  const cur = _vxReacFloat; _vxReacFloat = null;
+  try { document.removeEventListener('pointerdown', cur.onDown, true); } catch (e) {}
+  try { document.removeEventListener('keydown', cur.onKey, true); } catch (e) {}
+  try { if (cur.el && cur.el.parentNode) cur.el.parentNode.removeChild(cur.el); } catch (e) {}
+}
+function openReactionFloat(m, anchor, point) {
+  closeReactionFloat();
+  if (!m) return null;
+  const bar = document.createElement('div');
+  bar.className = 'vx-react-float';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', 'واکنش سریع');
+  const rs = (m.reactions && typeof m.reactions === 'object' && !Array.isArray(m.reactions)) ? m.reactions : {};
+  let mine = '';
+  for (const ek in rs) { if ((Array.isArray(rs[ek]) ? rs[ek] : []).includes((state.me || {}).username)) { mine = ek; break; } }
+  REACTIONS.forEach((em) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'vx-rf-btn' + (em === mine ? ' me' : '');
+    b.textContent = em;
+    b.dataset.em = em;
+    b.setAttribute('aria-pressed', em === mine ? 'true' : 'false');
+    b.setAttribute('aria-label', 'واکنش با ' + (REACTION_LABELS[em] || em));
+    b.title = REACTION_LABELS[em] || em;
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      try { toggleReaction(m.id, em, m.roomId || state.room, m); } catch (e) {}
+      closeReactionFloat();
+      try { if (window.VXMenu) VXMenu.close(); } catch (e) {}
+    });
+    bar.appendChild(b);
+  });
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'vx-rf-btn vx-rf-more';
+  more.setAttribute('aria-label', 'همهٔ واکنش‌ها');
+  more.title = 'همهٔ واکنش‌ها';
+  more.innerHTML = ic('plus');
+  more.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    closeReactionFloat();
+    try { if (window.VXMenu) VXMenu.close(); } catch (e) {}
+    openReactionPicker(m, anchor);
+  });
+  bar.appendChild(more);
+  document.body.appendChild(bar);
+
+  let r = (anchor && anchor.getBoundingClientRect) ? anchor.getBoundingClientRect() : null;
+  if (!r || (!r.width && !r.height)) {
+    const px = point && typeof point.x === 'number' ? point.x : window.innerWidth / 2;
+    const py = point && typeof point.y === 'number' ? point.y : window.innerHeight / 2;
+    r = { left: px, right: px, top: py, bottom: py, width: 0, height: 0 };
+  }
+  const bw = bar.offsetWidth || (REACTIONS.length * 46 + 64);
+  const bh = bar.offsetHeight || 54;
+  let left = (r.left + r.width / 2) - (bw / 2);
+  left = Math.max(8, Math.min(left, window.innerWidth - bw - 8));
+  let top = r.top - bh - 10;
+  if (top < 8) top = Math.min(window.innerHeight - bh - 8, r.bottom + 10);
+  bar.style.left = Math.round(left) + 'px';
+  bar.style.top = Math.round(Math.max(8, top)) + 'px';
+  requestAnimationFrame(() => { try { bar.classList.add('is-in'); } catch (e) {} });
+
+  const onDown = (e) => {
+    if (bar.contains(e.target)) return;
+    if (e.target && e.target.closest && e.target.closest('.vx-menu-prefix, .vx-react-float')) return;
+    closeReactionFloat();
+  };
+  const onKey = (e) => { if (e.key === 'Escape') { closeReactionFloat(); } };
+  setTimeout(() => {
+    if (!_vxReacFloat || _vxReacFloat.el !== bar) return;
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+  }, 40);
+  _vxReacFloat = { el: bar, onDown, onKey };
+  vxHaptic(8);
+  return bar;
 }
 function reactionsEl(m) {
   const c = document.createElement('div'); c.className = 'reactions';
@@ -5329,13 +5472,14 @@ function reactionsEl(m) {
     badge.type = 'button';
     badge.className = 'reac' + (mine ? ' me' : '');
     badge.dataset.em = emoji;
-    badge.setAttribute('aria-label', (mine ? 'Remove your ' : 'Show who reacted with ') + (REACTION_LABELS[emoji] || emoji));
-    badge.title = REACTION_LABELS[emoji] || emoji;
+    badge.dataset.count = String(users.length);
+    badge.setAttribute('aria-label', (mine ? 'حذف واکنش ' : 'واکنش ') + (REACTION_LABELS[emoji] || emoji) + ' — ' + users.length + ' نفر؛ نگه‌داشتن برای دیدن همه');
+    badge.title = (REACTION_LABELS[emoji] || emoji) + ' · ' + users.length;
     badge.innerHTML = '<span class="reac-em">' + esc(emoji) + '</span><span class="reac-count">' + esc(String(users.length)) + '</span>';
-    badge.onclick = (e) => { e.stopPropagation(); badge.classList.add('tap'); setTimeout(() => badge.classList.remove('tap'), 320); toggleReaction(m.id, emoji, m.roomId || state.room, m); };
+    badge.onclick = (e) => { e.stopPropagation(); badge.classList.add('tap'); setTimeout(() => badge.classList.remove('tap'), 320); vxHaptic(6); toggleReaction(m.id, emoji, m.roomId || state.room, m); };
     badge.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); showReactionsSheet(m, emoji); };
     let lp = null;
-    badge.addEventListener('touchstart', () => { lp = setTimeout(() => { showReactionsSheet(m, emoji); }, 500); }, { passive: true });
+    badge.addEventListener('touchstart', () => { lp = setTimeout(() => { showReactionsSheet(m, emoji); }, 450); }, { passive: true });
     badge.addEventListener('touchend', () => clearTimeout(lp), { passive: true });
     badge.addEventListener('touchmove', () => clearTimeout(lp), { passive: true });
     c.appendChild(badge);
@@ -8349,13 +8493,21 @@ async function toggleReaction(id, em, rid, m) {
   const target = m || ((state.rooms[roomId] || {}).messages || []).find((x) => x.id === id) || { id, roomId };
   const me = (state.me || {}).username;
   const oldMap = (target.reactions && typeof target.reactions === 'object' && !Array.isArray(target.reactions)) ? target.reactions : {};
+  const oldUsers = Array.isArray(oldMap[em]) ? oldMap[em] : (oldMap[em] ? [oldMap[em]] : []);
+  const willAdd = !oldUsers.includes(me);
   const seq = (_reactSeq.get(id) || 0) + 1;
   _reactSeq.set(id, seq);
   const optimistic = applyReactionLocalMap(oldMap, em, me, myReactionMax());
   target.reactions = optimistic;
   syncMessageReactions(id, roomId, optimistic);
   // افکت فقط هنگام افزودن واکنش نمایش داده می‌شود؛ هنگام برداشتن نه
-  if (reactionWillAdd(id, roomId, em, me)) reactionBurst(id, em);
+  if (willAdd) {
+    reactionBurst(id, em);
+    playReactionFx(em);
+    vxHaptic(12);
+  } else {
+    vxHaptic(5);
+  }
   try {
     const resp = await api('/api/reactions', { method: 'POST', body: JSON.stringify({ msgId: id, emoji: em, roomId }) });
     const d = await resp.json().catch(() => ({}));
@@ -8390,36 +8542,71 @@ function closeReactionsSheet() {
   }
 }
 function showReactionsSheet(m, emoji) {
-  if (!m || !emoji) return;
+  if (!m) return;
+  const focusEmoji = emoji || '';
   closeReactionsSheet();
   const ov = document.createElement('div'); ov.className = 'reacts-overlay';
   const sheet = document.createElement('div'); sheet.className = 'reacts-sheet';
-  sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-modal', 'true'); sheet.setAttribute('aria-label', 'Reactions');
-  sheet.innerHTML = '<div class="rs-head"><span class="rs-emoji">' + esc(emoji) + '</span><span class="rs-title">واکنش‌ها</span><button type="button" class="icon-btn" data-rs-close aria-label="بستن لیست واکنش‌ها">' + ic('x') + '</button></div><div class="rs-list"><div class="rs-empty">در حال بارگذاری…</div></div>';
+  sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-modal', 'true'); sheet.setAttribute('aria-label', 'لیست واکنش‌دهندگان');
+  const head = document.createElement('div'); head.className = 'rs-head';
+  const headEm = document.createElement('span'); headEm.className = 'rs-emoji'; headEm.textContent = focusEmoji || '❤️';
+  const headTitle = document.createElement('span'); headTitle.className = 'rs-title'; headTitle.textContent = 'چه کسی واکنش داد؟';
+  const closeBtn = document.createElement('button'); closeBtn.type = 'button'; closeBtn.className = 'icon-btn'; closeBtn.dataset.rsClose = '1'; closeBtn.setAttribute('aria-label', 'بستن لیست واکنش‌ها'); closeBtn.innerHTML = ic('x');
+  head.appendChild(headEm); head.appendChild(headTitle); head.appendChild(closeBtn);
+  sheet.appendChild(head);
+  const listEl = document.createElement('div'); listEl.className = 'rs-list';
+  const loading = document.createElement('div'); loading.className = 'rs-empty'; loading.textContent = 'در حال بارگذاری…';
+  listEl.appendChild(loading);
+  sheet.appendChild(listEl);
   applyIcons(sheet);
-  sheet.querySelector('[data-rs-close]').onclick = closeReactionsSheet;
+  closeBtn.onclick = closeReactionsSheet;
   ov.onclick = closeReactionsSheet;
   const escFn = (e) => { if (e.key === 'Escape') closeReactionsSheet(); };
   document.addEventListener('keydown', escFn);
   document.body.appendChild(ov); document.body.appendChild(sheet);
   _reactsSheetEl = { ov, sheet, esc: escFn };
-  const listEl = sheet.querySelector('.rs-list');
   const roomId = m.roomId || state.room;
-  api('/api/reactions/' + encodeURIComponent(m.id) + '?roomId=' + encodeURIComponent(roomId))
-    .then((r) => r.json())
-    .then((d) => {
-      const users = (d.reactions && d.reactions[emoji]) ? d.reactions[emoji] : [];
-      if (!users.length) { listEl.innerHTML = '<div class="rs-empty">هنوز واکنشی نیست</div>'; return; }
-      listEl.innerHTML = '';
+  const renderUsers = (d) => {
+    const reactions = (d && d.reactions && typeof d.reactions === 'object') ? d.reactions : {};
+    let keys = Object.keys(reactions).filter((k) => Array.isArray(reactions[k]) && reactions[k].length);
+    listEl.textContent = '';
+    if (!keys.length) { const empty = document.createElement('div'); empty.className = 'rs-empty'; empty.textContent = 'هنوز واکنشی نیست'; listEl.appendChild(empty); return; }
+    if (focusEmoji && keys.includes(focusEmoji)) {
+      keys.sort((a, b) => (a === focusEmoji ? -1 : 0) - (b === focusEmoji ? -1 : 0));
+    }
+    keys.forEach((k) => {
+      const users = reactions[k];
+      const sec = document.createElement('section'); sec.className = 'rs-group'; sec.dataset.em = k;
+      const sh = document.createElement('div'); sh.className = 'rs-group-head';
+      const sem = document.createElement('span'); sem.className = 'rs-group-em'; sem.textContent = k;
+      const scnt = document.createElement('span'); scnt.className = 'rs-group-count'; scnt.textContent = users.length.toLocaleString('fa-IR') + ' نفر';
+      sh.appendChild(sem); sh.appendChild(scnt); sec.appendChild(sh);
       users.forEach((u) => {
         const row = document.createElement('div'); row.className = 'rs-user';
-        const av = avatarEl({ displayName: u.displayName || u.username, avatar: u.avatar || null }, 'xs');
-        row.innerHTML = '<div class="rs-av">' + av.outerHTML + '</div><div class="rs-name">' + esc(u.displayName || u.username) + '</div><div class="rs-un">@' + esc(u.username) + '</div>';
-        listEl.appendChild(row);
+        const avWrap = document.createElement('div'); avWrap.className = 'rs-av';
+        try { avWrap.appendChild(avatarEl({ username: u.username, displayName: u.displayName || u.username, avatar: u.avatar || null }, 'xs')); } catch (e) { avWrap.textContent = String((u.displayName || u.username || '?')).charAt(0); }
+        const nameEl = document.createElement('div'); nameEl.className = 'rs-name'; nameEl.textContent = u.displayName || u.username || '';
+        const unEl = document.createElement('div'); unEl.className = 'rs-un'; unEl.textContent = '@' + (u.username || '');
+        row.appendChild(avWrap); row.appendChild(nameEl); row.appendChild(unEl);
+        sec.appendChild(row);
       });
-    })
-    .catch(() => { listEl.innerHTML = '<div class="rs-empty">خطا در دریافت لیست</div>'; });
+      listEl.appendChild(sec);
+    });
+    const focused = focusEmoji ? listEl.querySelector('.rs-group[data-em="' + (window.CSS && CSS.escape ? CSS.escape(focusEmoji) : focusEmoji) + '"]') : null;
+    if (focused && focused.scrollIntoView) { try { focused.scrollIntoView({ block: 'start' }); } catch (e) {} }
+  };
+  api('/api/reactions/' + encodeURIComponent(m.id) + '?roomId=' + encodeURIComponent(roomId))
+    .then((r) => r.json())
+    .then(renderUsers)
+    .catch(() => { listEl.textContent = ''; const er = document.createElement('div'); er.className = 'rs-empty'; er.textContent = 'خطا در دریافت لیست'; listEl.appendChild(er); });
 }
+window.VXReactions = {
+  showWho: showReactionsSheet,
+  playFx: playReactionFx,
+  openBar: openReactionFloat,
+  closeBar: closeReactionFloat,
+  haptic: vxHaptic,
+};
 async function votePoll(id, opt, rid) { await api('/api/poll/vote', { method: 'POST', body: JSON.stringify({ msgId: id, option: opt, roomId: rid }) }); }
 async function toggleCheck(id, idx, done, rid) { await api('/api/checklist/toggle', { method: 'POST', body: JSON.stringify({ msgId: id, index: idx, roomId: rid }) }); }
 function updateMessage(d) {
@@ -9272,8 +9459,81 @@ function initMultiSelect() {
 }
 /* ===================== LONG-PRESS (MOBILE) ===================== */
 let _lpTimer = null, _lpEl = null, _lpStart = null;
+function saveMessageAsDoc(m) {
+  if (!m) return;
+  const raw = m.kind === 'text' ? String(m.content || '') : (previewText(m) || '');
+  const body = raw.replace(/\r\n/g, '\n').trim();
+  if (!body) { toast('چیزی برای ذخیره در سند نیست'); return; }
+  const fromName = m.fromName || m.from || 'پیام';
+  const title = ('پیام از ' + fromName).slice(0, 80);
+  const markdown = body.split('\n').map((line) => '> ' + line).join('\n') + '\n\n';
+  api('/api/docs', { method: 'POST', body: JSON.stringify({ title: title, markdown: markdown }) })
+    .then((r) => r.json().then((d) => ({ ok: r.ok, d: d })).catch(() => ({ ok: r.ok, d: {} })))
+    .then((res) => {
+      if (!res.ok || !res.d || !res.d.ok) { toast((res.d && res.d.error) || 'ذخیره به‌عنوان سند ممکن نشد'); return; }
+      vxHaptic(12);
+      toast('به‌عنوان سند ذخیره شد');
+      try { if (window.VXDocs && window.VXDocs.renderList) { const wrap = document.querySelector('#view-host'); if (wrap && state.nav === 'docs') VXDocs.renderList(wrap); } } catch (e) {}
+    })
+    .catch(() => toast('ذخیره به‌عنوان سند ممکن نشد'));
+}
+function openLongPressMenu(m, msgEl, point) {
+  if (!m || !msgEl) return;
+  vxHaptic(14);
+  try { closeCtxMenus(); } catch (e) {}
+  const bubble = msgEl.querySelector('.bubble') || msgEl;
+  openReactionFloat(m, bubble, point);
+  const mine = !!(state.me && m.from === state.me.username);
+  const items = [
+    { id: 'reply', icon: 'reply', label: 'پاسخ', onSelect: () => setReply(m) },
+    { id: 'thread', icon: 'message-square', label: 'پاسخ در رشته', onSelect: () => { try { if (window.VXThreads && window.VXThreads.open) window.VXThreads.open(m.roomId || state.room, m.id, msgEl); } catch (e) {} } },
+  ];
+  if (mine) {
+    items.push({
+      id: 'edit', icon: 'edit-3', label: 'ویرایش', onSelect: () => {
+        uPrompt('ویرایش پیام', m.content, 'متن جدید پیام').then(function (t) {
+          if (t && state.ws) state.ws.send(JSON.stringify({ type: 'edit-message', roomId: state.room, id: m.id, content: t }));
+        });
+      },
+    });
+  }
+  if (canPinMessages(state.room)) {
+    const isPinned = ((state.pinned[state.room] || []).indexOf(m.id) >= 0);
+    items.push({ id: 'pin', icon: 'pin', label: isPinned ? 'برداشتن سنجاق' : 'پین', onSelect: () => pinToggle(m.id, 'global') });
+  }
+  items.push({
+    id: 'forward', icon: 'forward', label: 'فوروارد', onSelect: () => openForward(m.id),
+  });
+  items.push({
+    id: 'save-doc', icon: 'file-text', label: 'ذخیره به‌عنوان سند', onSelect: () => saveMessageAsDoc(m),
+  });
+  items.push({
+    id: 'copy', icon: 'clipboard', label: 'رونوشت', separatorBefore: true, onSelect: () => copyText(m.content || ''),
+  });
+  if (mine || (state.me && state.me.isAdmin)) {
+    items.push({
+      id: 'delete', icon: 'trash-2', label: 'حذف', danger: true, onSelect: () => {
+        askDeleteScope().then(function (d) { if (d) sendDeleteMsg(m.id, d.forEveryone); });
+      },
+    });
+  }
+  items.push({ id: 'select', icon: 'check-square', label: 'انتخاب', onSelect: () => { closeReactionFloat(); toggleSelectMsg(m.id); } });
+  VXMenu.open({
+    id: 'msg-longpress',
+    anchor: bubble,
+    point: null,
+    ariaLabel: 'عملیات پیام',
+    items: items,
+    onClose: function () {
+      closeReactionFloat();
+    },
+  });
+  swallowNextClick(350);
+  return true;
+}
 function lpStart(e) {
-  if (e.target.closest('.vx-menu, .vx-menu-scrim, .msg-actions, .reply-ref, .composer, .emoji-pop, input, textarea, button, a')) return;
+  if (e.target.closest('.vx-menu, .vx-menu-scrim, .msg-actions, .reply-ref, .composer, .emoji-pop, .vx-react-float, input, textarea, button, a')) return;
+  if (_selectMode) return;
   const msg = e.target.closest('.msg');
   if (!msg) return;
   _lpEl = msg;
@@ -9285,8 +9545,8 @@ function lpStart(e) {
     const msgId = msg.dataset.id;
     const p = _lpStart; _lpStart = null;
     if (msgId) {
-      if (!_selectMode) enterSelectMode([msgId]);
-      _touchDrag = { startY: p ? p.y : 0, startX: p ? p.x : 0, cached: null };
+      const m = ((state.rooms[state.room] || {}).messages || []).find((x) => x.id === msgId);
+      if (m) openLongPressMenu(m, msg, p ? { x: p.x, y: p.y } : null);
     }
     swallowNextClick(350);
   }, 450);
