@@ -3968,8 +3968,12 @@ const DOC_Y_AW_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_Y_AW_RATE_MAX 
 const DOC_CURSOR_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_CURSOR_RATE_MAX || '600', 10) || 600);
 const DOC_COMMENT_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_COMMENT_RATE_MAX || '30', 10) || 30);
 const DOC_RESTORE_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_RESTORE_RATE_MAX || '20', 10) || 20);
+const DOC_SNAPSHOT_IDLE_MS = Math.max(1000, parseInt(process.env.VX_DOC_SNAPSHOT_IDLE_MS || '30000', 10) || 30000);
+const DOC_SNAPSHOT_MIN_MS = Math.max(0, parseInt(process.env.VX_DOC_SNAPSHOT_MIN_MS || '300000', 10) || 300000);
+const DOC_SNAPSHOT_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_SNAPSHOT_RATE_MAX || '60', 10) || 60);
 const docSubs = new Map(); // docId -> Map<ws, { username, canEdit, cursor }>
 const docYStates = new Map(); // docId -> { ydoc, awareness, owners: Map<clientId, ws>, last }
+const docAutoSnapshotTimers = new Map(); // docId -> idle timer for automatic snapshots
 let _docSaveTimer = null;
 function scheduleDocSave() {
   if (_docSaveTimer) return;
@@ -4157,16 +4161,77 @@ function docVersionPublic(v) {
   const md = String((v && v.markdown) || '');
   return {
     id: v.id, rev: Number.isInteger(v.rev) ? v.rev : 0, title: v.title || 'بدون عنوان',
-    ts: Number(v.ts) || 0, by: v.by || '', source: v.source || 'edit',
+    ts: Number(v.ts) || 0, by: v.by || '', byName: v.by ? docUserDisplayName(v.by) : '',
+    source: v.source || 'edit',
     size: md.length, preview: docSummaryText(md).slice(0, DOC_VERSION_PREVIEW_MAX),
   };
 }
 function docVersionFull(v) {
   return {
     id: v.id, rev: Number.isInteger(v.rev) ? v.rev : 0, title: v.title || 'بدون عنوان',
-    ts: Number(v.ts) || 0, by: v.by || '', source: v.source || 'edit',
+    ts: Number(v.ts) || 0, by: v.by || '', byName: v.by ? docUserDisplayName(v.by) : '',
+    source: v.source || 'edit',
     markdown: String(v.markdown || ''),
   };
+}
+/* Automatic snapshots: 30s idle after an edit, at most one every 5 minutes per doc. */
+function docCancelAutoSnapshot(docId) {
+  const key = String(docId || '');
+  if (!key) return;
+  const t = docAutoSnapshotTimers.get(key);
+  if (t) { try { clearTimeout(t); } catch (e) {} }
+  docAutoSnapshotTimers.delete(key);
+}
+function docLastAutoSnapshot(doc) {
+  const list = Array.isArray(doc && doc.versions) ? doc.versions : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const v = list[i];
+    if (v && v.source === 'auto') return v;
+  }
+  return null;
+}
+function docTouchAutoSnapshot(doc, by) {
+  if (!doc || !doc.id) return;
+  const key = String(doc.id);
+  doc.lastEditor = String(by || doc.lastEditor || doc.owner || '').slice(0, 60);
+  docCancelAutoSnapshot(key);
+  const t = setTimeout(() => {
+    docAutoSnapshotTimers.delete(key);
+    try {
+      const live = db.docs && db.docs[key];
+      if (!live) return;
+      const now = Date.now();
+      docEnsureHistory(live);
+      const lastAuto = docLastAutoSnapshot(live);
+      if (lastAuto && (now - (Number(lastAuto.ts) || 0)) < DOC_SNAPSHOT_MIN_MS) return;
+      const title = live.title || 'بدون عنوان';
+      const markdown = String(live.markdown || '');
+      if (lastAuto && lastAuto.title === title && String(lastAuto.markdown || '') === markdown) return;
+      const v = docPushVersion(live, live.lastEditor || live.owner || '', 'auto', { force: true, ts: now, rev: Number.isInteger(live.rev) ? live.rev : 0 });
+      if (!v) return;
+      scheduleDocSave();
+      docBroadcast(key, { type: 'doc-history-updated', docId: key, by: v.by || '', versionCount: live.versions.length, ts: now });
+    } catch (e) {}
+  }, DOC_SNAPSHOT_IDLE_MS);
+  if (t && t.unref) t.unref();
+  docAutoSnapshotTimers.set(key, t);
+}
+function docAutoSnapshotNow(doc, by) {
+  if (!doc || !doc.id) return { ok: false, skipped: true, versionCount: 0 };
+  const list = docEnsureHistory(doc);
+  const now = Date.now();
+  const lastAuto = docLastAutoSnapshot(doc);
+  if (lastAuto && (now - (Number(lastAuto.ts) || 0)) < DOC_SNAPSHOT_MIN_MS) {
+    return { ok: true, skipped: true, reason: 'cooldown', nextAt: (Number(lastAuto.ts) || 0) + DOC_SNAPSHOT_MIN_MS, versionCount: list.length };
+  }
+  if (lastAuto && lastAuto.title === (doc.title || 'بدون عنوان') && String(lastAuto.markdown || '') === String(doc.markdown || '')) {
+    return { ok: true, skipped: true, reason: 'unchanged', versionCount: list.length };
+  }
+  const v = docPushVersion(doc, by || doc.owner || '', 'auto', { force: true, ts: now, rev: Number.isInteger(doc.rev) ? doc.rev : 0 });
+  if (!v) return { ok: true, skipped: true, reason: 'unchanged', versionCount: list.length };
+  scheduleDocSave();
+  docBroadcast(doc.id, { type: 'doc-history-updated', docId: doc.id, by: v.by || '', versionCount: doc.versions.length, ts: now });
+  return { ok: true, skipped: false, version: docVersionPublic(v), versionCount: doc.versions.length, lastAutoAt: now };
 }
 function docCommentsPublic(doc) {
   const arr = Array.isArray(doc && doc.comments) ? doc.comments : [];
@@ -4610,6 +4675,7 @@ app.put('/api/docs/:id', auth, (req, res) => {
   const st = docYLoadState(doc);
   const yUpd = docYSetMarkdown(st, markdown);
   docYPersist(doc, st);
+  docTouchAutoSnapshot(doc, req.user.username);
   saveDB();
   if (yUpd) docBroadcast(doc.id, { type: 'doc-y', docId: doc.id, data: docB64Encode(docYEncodeUpdate(yUpd)), from: req.user.username });
   docBroadcast(doc.id, {
@@ -4723,6 +4789,16 @@ app.post('/api/docs/:id/versions/:vid/restore', auth, (req, res) => {
   });
   res.json({ ok: true, doc: docPublic(doc, true, req.user.username), restoredFrom: v.id });
 });
+app.post('/api/docs/:id/snapshots', auth, (req, res) => {
+  if (!authRateDbOk('doc-snapshot:' + req.user.username, DOC_SNAPSHOT_RATE_MAX, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (!canEditDoc(doc, req.user.username)) return res.status(403).json({ error: 'فقط نویسنده یا همکاران می‌توانند نسخهٔ خودکار ثبت کنند' });
+  const out = docAutoSnapshotNow(doc, req.user.username);
+  if (out && out.ok && !out.skipped) docCancelAutoSnapshot(doc.id);
+  res.json(out);
+});
 app.get('/api/docs/:id/comments', auth, (req, res) => {
   const doc = db.docs && db.docs[String(req.params.id || '')];
   if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
@@ -4793,6 +4869,7 @@ app.delete('/api/docs/:id', auth, (req, res) => {
   if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
   if (doc.owner !== req.user.username) return res.status(403).json({ error: 'فقط نویسنده می‌تواند سند را حذف کند' });
   delete db.docs[doc.id];
+  docCancelAutoSnapshot(doc.id);
   docBroadcast(doc.id, { type: 'doc-deleted', docId: doc.id, by: req.user.username });
   docSubs.delete(doc.id);
   docDeleteYState(doc.id);
@@ -9529,6 +9606,7 @@ wss.on('connection', (ws, req) => {
             doc.lines = computed.lines;
             docPushVersion(doc, username, 'yjs');
             docYPersist(doc, st);
+            docTouchAutoSnapshot(doc, username);
             if (opId) wsSend(ws, { type: 'doc-ack', docId, opId, ok: true, rev });
             if (delta && delta.length) {
               docBroadcast(docId, { type: 'doc-y', docId, data: docB64Encode(docYEncodeUpdate(delta)), from: username, rev }, ws);
@@ -9572,6 +9650,7 @@ wss.on('connection', (ws, req) => {
         try { yUpd = docYSetMarkdown(st, doc.markdown); } catch (e) { yUpd = null; }
         docPushVersion(doc, username, 'op');
         docYPersist(doc, st);
+        docTouchAutoSnapshot(doc, username);
         scheduleDocSave();
         wsSend(ws, { type: 'doc-ack', docId, opId, ok: true, rev: doc.rev });
         if (yUpd && yUpd.length) {
