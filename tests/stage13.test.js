@@ -86,11 +86,18 @@ test('stage 13 · item 5: on-device smart — local model, translation, unread s
     assert.strictEqual(posted.length, 1, 'worker posts exactly one reply');
     return posted[0];
   };
-  assert.strictEqual(call('loadModel', { model, backend: 'wasm' }).result.loaded, true);
+  const loaded = call('loadModel', { model }).result;
+  assert.strictEqual(loaded.loaded, true);
+  assert.strictEqual(loaded.backend, 'js');
+  assert.strictEqual(loaded.neural, false);
   const fa2en = call('translate', { text: 'سلام' }).result;
   assert.strictEqual(fa2en.sourceLang, 'fa');
   assert.strictEqual(fa2en.targetLang, 'en');
   assert.ok(/hello/i.test(fa2en.text), 'fa → en translation works');
+  assert.strictEqual(fa2en.engine, 'phrasebook');
+  assert.strictEqual(fa2en.method, 'dictionary');
+  assert.strictEqual(fa2en.generative, false);
+  assert.strictEqual(fa2en.backend, 'js');
   const en2fa = call('translate', { text: 'Hello' }).result;
   assert.strictEqual(en2fa.sourceLang, 'en');
   assert.strictEqual(en2fa.targetLang, 'fa');
@@ -100,6 +107,8 @@ test('stage 13 · item 5: on-device smart — local model, translation, unread s
   const trCap = call('transcribe', { caption: 'فردا جلسه داریم', duration: 7 }).result;
   assert.strictEqual(trCap.unavailable, false);
   assert.ok(trCap.text.includes('جلسه'));
+  assert.strictEqual(trCap.speechRecognition, false);
+  assert.strictEqual(trCap.method, 'caption-passthrough');
   const trNone = call('transcribe', { duration: 7 }).result;
   assert.strictEqual(trNone.unavailable, true);
   assert.ok(trNone.reason.length > 0, 'missing local speech model explains itself');
@@ -112,9 +121,9 @@ test('stage 13 · item 5: on-device smart — local model, translation, unread s
   const css = read('public/tg/smart.css');
   for (const needle of [
     'openConsentDialog', 'MODEL_URL', 'AbortController', 'cancelDownload', 'deleteModel',
-    'ensureOnDeviceReady', 'requestAdapter', 'WebAssembly', 'weakReasonText', 'ai.onDevice',
+    'ensureOnDeviceReady', 'Cache Storage', 'caches.open', 'clearModelCache', 'weakReasonText', 'ai.onDevice',
     'translateMessage', 'transcribeMessage', 'openUnreadSummary', 'renderSettingsCard',
-    'نمایش متن اصلی', 'غیرفعال کردن هوش مصنوعی روی دستگاه'
+    'نمایش متن اصلی', 'غیرفعال کردن ابزارهای متنی روی دستگاه'
   ]) {
     assert.ok(client.includes(needle), 'smart.js contains ' + needle);
   }
@@ -122,7 +131,12 @@ test('stage 13 · item 5: on-device smart — local model, translation, unread s
   assert.ok(!sw.includes('/models/on-device-v1.json'), 'service worker does not preload the model without consent');
   assert.ok(server.includes("'ai.onDevice'") && server.includes('ai: { enabled: true, onDevice: false }'), 'server stores ai.onDevice default off');
   assert.ok(app.includes('ai: { enabled: true, onDevice: false }'), 'client settings default ai.onDevice off');
-  assert.ok(app.includes("setSwitchRow('ai-ondevice', 'هوش مصنوعی روی دستگاه'"), 'settings toggle present');
+  assert.ok(app.includes("setSwitchRow('ai-ondevice', 'ابزارهای متنی روی دستگاه'"), 'settings toggle present');
+  assert.ok(!client.includes('requestAdapter') && !client.includes('WebAssembly') && !client.includes('navigator.gpu'), 'no false WebGPU/WASM claims in client');
+  assert.strictEqual(model.runtime, 'javascript-dictionary');
+  assert.strictEqual(Buffer.byteLength(modelText, 'utf8'), 9808);
+  assert.ok(client.includes('MODEL_BYTES = 9808'), 'client shows the real model byte size');
+  assert.ok(client.includes("MODEL_CACHE = 'vx-ondevice-model-v1'") && client.includes("MODEL_CACHE_KEY = '/models/on-device-v1.json?v=2'"), 'Cache Storage key is the real model asset');
   assert.ok(app.includes("mk('ترجمه', 'languages'") && app.includes('translateMessage(m, ctxBubble)'), 'long-press menu has ترجمه');
   assert.ok(app.includes('hint.count > 20') && app.includes("rid.startsWith('group:')") && app.includes('unread-summary-btn'), 'group unread > 20 shows summary button');
   assert.ok(app.includes('if (r.previewOnly && state.ws && state.ws.readyState === 1) return;'), 'preview-only render keeps the unread hint for full history');

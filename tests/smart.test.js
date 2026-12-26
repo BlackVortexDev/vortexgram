@@ -8,7 +8,7 @@
 //     (fetch / XHR / WebSocket / EventSource / importScripts / sendBeacon);
 //   * public/smart.js only talks to /smart-worker.js and uses textContent for
 //     model text; remote /api/ai endpoints stay opt-in in the cloud tab;
-//   * version sync between public/index.html and public/sw.js (CACHE v488);
+//   * version sync between public/index.html and public/sw.js (CACHE v496);
 //   * server delivery: worker is served with a JavaScript MIME type and the
 //     CSP still allows worker-src 'self' blob:.
 
@@ -212,7 +212,7 @@ test('smart client version sync with index.html and service worker', () => {
 
   for (const asset of [
     'tg/smart.css?v=2',
-    'smart.js?v=2',
+    'smart.js?v=3',
     'feed.js?v=3',
     'stories.js?v=3',
   ]) {
@@ -222,12 +222,12 @@ test('smart client version sync with index.html and service worker', () => {
   const docsV = (html.match(/docs\.js\?v=(\d+)/) || [])[1];
   assert.ok(Number(docsV) >= 2, 'index.html references docs.js version >= 2');
   assert.ok(sw.includes('"/docs.js?v=' + docsV + '"'), 'sw.js caches the current docs.js version');
-  assert.ok(sw.includes('"/smart-worker.js?v=2"'), 'sw.js caches the worker');
+  assert.ok(sw.includes('"/smart-worker.js?v=3"'), 'sw.js caches the worker');
   const appV = (html.match(/app\.js\?v=(\d+)/) || [])[1];
   assert.ok(appV && sw.includes('"/app.js?v=' + appV + '"'), 'sw.js caches the current app.js version');
 
   const client = fs.readFileSync(path.join(PUBLIC, 'smart.js'), 'utf8');
-  assert.ok(client.includes("'/smart-worker.js?v=2'"), 'client loads the versioned worker');
+  assert.ok(client.includes("'/smart-worker.js?v=3'"), 'client loads the versioned worker');
   assert.ok(client.includes('new Worker(WORKER_URL'), 'client uses a real Web Worker');
   assert.ok(client.includes('window.VXSmart'), 'public API is exposed');
 
@@ -274,7 +274,7 @@ test('server serves the smart worker with JS MIME and worker-src CSP', async () 
       child.on('error', (e) => reject(e));
     });
     const base = 'http://127.0.0.1:' + PORT;
-    const w = await fetch(base + '/smart-worker.js?v=2');
+    const w = await fetch(base + '/smart-worker.js?v=3');
     assert.strictEqual(w.status, 200);
     assert.ok(/javascript/i.test(w.headers.get('content-type') || ''), 'worker delivered as JavaScript');
     assert.ok((await w.text()).includes('__VX_SMART_ENGINE__'));
@@ -286,7 +286,7 @@ test('server serves the smart worker with JS MIME and worker-src CSP', async () 
     assert.ok(/script-src\s+'self'/.test(csp), "CSP script-src stays 'self'");
     assert.ok(!/script-src[^;]*unsafe-inline/.test(csp), 'no unsafe-inline scripts');
     const html = await page.text();
-    assert.ok(html.includes('smart.js?v=2') && html.includes('tg/smart.css?v=2'));
+    assert.ok(html.includes('smart.js?v=3') && html.includes('tg/smart.css?v=2'));
   } finally {
     try { child.kill(); } catch (e) {}
   }

@@ -1,24 +1,27 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   VortexGram — on-device smart chat worker (Stage 6).
+   VortexGram — on-device smart text worker (Stage 6 + Stage 14 honesty pass).
 
-   Privacy contract: this file is a pure local engine. It NEVER touches the
-   network: no fetch, XMLHttpRequest, WebSocket, EventSource, importScripts,
-   sendBeacon or import(). Every operation is a deterministic function of the
-   payload posted in, and the result is posted back to the page's main thread.
+   Privacy contract: this file is a pure local JavaScript engine. It NEVER
+   touches the network: no fetch, XMLHttpRequest, WebSocket, EventSource,
+   importScripts, sendBeacon or import(). There is NO neural model, WebGPU or
+   WASM compute here — every operation is deterministic JavaScript heuristics
+   or a tiny phrasebook lookup, and the result is posted back to the page's
+   main thread. Results carry `backend: 'js'` plus an `engine` tag so callers
+   cannot mistake them for model inference.
 
    Ops:
-     suggest   — contextual smart replies for the last incoming message
-     summarize — extractive summary + topics + participants + action items
-     rewrite   — polish / formal / friendly / short rewriting
+     suggest   — pattern-based reply suggestions for the last incoming message
+     summarize — extractive heuristic summary + topics + participants + actions
+     rewrite   — rule-based polish / formal / friendly / short rewriting
      tasks     — action items, topics and date/time mentions
      ask       — local keyword search over the conversation (grounded excerpts)
-     loadModel — loads the consented on-device model passed by the page
-     translate — local fa ↔ en translation with automatic language detection
-     transcribe — local voice-note text extraction (caption/transcript sidecar)
+     loadModel — loads the consented on-device phrasebook passed by the page
+     translate — simple fa ↔ en dictionary/phrasebook translation
+     transcribe — caption/transcript sidecar passthrough (no speech recognition)
 
    The worker is loaded lazily on first use by public/smart.js as
-   /smart-worker.js?v=2 so the service worker can cache it cache-first.
-   The model itself is never fetched from here: the page downloads it only
+   /smart-worker.js?v=3 so the service worker can cache it cache-first.
+   The phrasebook itself is never fetched from here: the page downloads it only
    after explicit user consent and posts the parsed JSON in via loadModel.
    ═══════════════════════════════════════════════════════════════════════════ */
 (function () {
@@ -247,7 +250,10 @@
     else if (api === 'friendly') out = rewriteFriendly(raw, lang);
     else if (api === 'short') out = rewriteShort(raw, lang);
     else { api = 'polish'; out = polishText(raw); }
-    return { text: out, mode: api, language: lang, changed: out !== raw.trim() };
+    return {
+      text: out, mode: api, language: lang, changed: out !== raw.trim(),
+      backend: 'js', engine: 'rule-based', generative: false
+    };
   }
 
   /* ───────────────────────────── tokenisation ───────────────────────────── */
@@ -460,7 +466,8 @@
     opts = opts || {};
     var empty = {
       summary: '', bullets: [], topics: [], participants: [], actions: [],
-      dates: [], messageCount: 0, wordCount: 0, empty: true
+      dates: [], messageCount: 0, wordCount: 0, empty: true,
+      backend: 'js', engine: 'extractive-heuristic', generative: false
     };
     if (!units.length) return empty;
     var totalWords = 0;
@@ -541,7 +548,8 @@
       dates: extractDates(units),
       messageCount: units.length,
       wordCount: totalWords,
-      empty: false
+      empty: false,
+      backend: 'js', engine: 'extractive-heuristic', generative: false
     };
   }
 
@@ -549,6 +557,9 @@
     var units = collectUnits(d);
     var res = summarizeUnits(units, { maxBullets: d.maxBullets ? Math.min(5, Math.max(1, +d.maxBullets || 4)) : 0 });
     res.source = d.messages ? 'messages' : 'text';
+    res.backend = 'js';
+    res.engine = 'extractive-heuristic';
+    res.generative = false;
     return res;
   }
 
@@ -558,7 +569,8 @@
       tasks: buildActions(units),
       topics: topKeywords(units.map(function (u) { return u.text; }).join(' '), 8),
       dates: extractDates(units),
-      messageCount: units.length
+      messageCount: units.length,
+      backend: 'js', engine: 'keyword-heuristic', generative: false
     };
   }
 
@@ -663,7 +675,10 @@
   function opSuggest(d) {
     var list = Array.isArray(d.messages) ? d.messages : [];
     var last = list.length ? list[list.length - 1] : null;
-    var empty = { suggestions: [], language: 'fa', sourceId: last && last.id ? last.id : '', intent: '' };
+    var empty = {
+      suggestions: [], language: 'fa', sourceId: last && last.id ? last.id : '', intent: '',
+      backend: 'js', engine: 'pattern-heuristic', generative: false
+    };
     if (!last) return empty;
     if (last.mine) return empty;
     var raw = messageText(last);
@@ -677,7 +692,8 @@
       language: lang,
       intent: suggestions.length ? suggestions[0].intent : '',
       sourceId: last.id || '',
-      lastText: text.slice(0, 300)
+      lastText: text.slice(0, 300),
+      backend: 'js', engine: 'pattern-heuristic', generative: false
     };
   }
 
@@ -686,11 +702,18 @@
   function opAsk(d) {
     var query = cleanText(d.query);
     var units = collectUnits(d);
-    if (!query) return { found: false, matches: [], topics: topKeywords(units.map(function (u) { return u.text; }).join(' '), 6), query: '' };
+    if (!query) return {
+      found: false, matches: [],
+      topics: topKeywords(units.map(function (u) { return u.text; }).join(' '), 6),
+      query: '', backend: 'js', engine: 'keyword-search', generative: false
+    };
     var qTokens = tokenize(query);
     var q = qTokens.filter(function (w) { return w.length >= 2 && !isStop(w); });
     if (!q.length) q = qTokens.filter(function (w) { return w.length >= 2; });
-    if (!q.length) return { found: false, matches: [], topics: [], query: query };
+    if (!q.length) return {
+      found: false, matches: [], topics: [], query: query,
+      backend: 'js', engine: 'keyword-search', generative: false
+    };
     var qLower = query.toLowerCase();
     var scored = [];
     for (var i = 0; i < units.length; i++) {
@@ -737,14 +760,15 @@
       found: matches.length > 0,
       matches: matches,
       topics: matches.length ? [] : topKeywords(units.map(function (u) { return u.text; }).join(' '), 6),
-      query: query
+      query: query,
+      backend: 'js', engine: 'keyword-search', generative: false
     };
   }
 
-  /* ───────────────── on-device model / translation (Stage 13) ─────────────── */
+  /* ───────────── on-device phrasebook / simple translation (Stage 13+14) ──── */
 
   var MODEL = null;
-  var MODEL_BACKEND = 'wasm';
+  var MODEL_BACKEND = 'js';
 
   /* Small built-in fallback so the engine stays useful before the consented
      model arrives (unit tests and the instant fallback path use this). */
@@ -761,9 +785,10 @@
     }
   };
 
-  function normalizeBackend(b) {
-    var s = String(b || '').toLowerCase();
-    return (s === 'webgpu' || s === 'wasm' || s === 'js') ? s : 'wasm';
+  /* Honest backend label: this worker only runs plain JavaScript heuristics
+     and phrasebook lookups. Any requested backend value is ignored. */
+  function normalizeBackend() {
+    return 'js';
   }
 
   function activeModel() {
@@ -773,12 +798,12 @@
   function opLoadModel(d) {
     if (!d.model) {
       MODEL = null;
-      return { loaded: false, cleared: true };
+      return { loaded: false, cleared: true, backend: 'js', kind: 'phrasebook', neural: false };
     }
     var m = d.model;
     if (typeof m !== 'object' || (!m.phrases && !m.words)) throw new Error('ساختار مدل روی دستگاه معتبر نیست');
     MODEL = m;
-    if (d.backend) MODEL_BACKEND = normalizeBackend(d.backend);
+    MODEL_BACKEND = 'js';
     var n = 0;
     try {
       n = Object.keys(m.phrases || {}).reduce(function (acc, k) {
@@ -787,7 +812,10 @@
         return acc + Object.keys(m.words[k] || {}).length;
       }, 0);
     } catch (e) { n = 0; }
-    return { loaded: true, name: m.name || 'local-model', version: m.version || 1, entries: n, backend: MODEL_BACKEND };
+    return {
+      loaded: true, name: m.name || 'local-phrasebook', version: m.version || 1,
+      entries: n, backend: 'js', kind: 'phrasebook', neural: false
+    };
   }
 
   function normalizeModelKey(value) {
@@ -876,9 +904,14 @@
     var base = normalizeLetters(source).replace(/\r\n?/g, '\n');
     if (srcLang === 'fa') base = base.replace(/\u200c/g, ' ');
     base = base.replace(/[ \t]+/g, ' ').trim();
-    var backend = normalizeBackend(requestedBackend || MODEL_BACKEND);
+    var backend = normalizeBackend();
     if (!base) {
-      return { text: '', sourceLang: srcLang, targetLang: tgtLang, translated: 0, unknown: 0, partial: false, changed: false, backend: backend, engine: MODEL ? 'model' : 'builtin' };
+      return {
+        text: '', sourceLang: srcLang, targetLang: tgtLang, translated: 0, unknown: 0,
+        partial: false, changed: false, backend: backend,
+        engine: MODEL ? 'phrasebook' : 'builtin-phrasebook',
+        method: 'dictionary', generative: false
+      };
     }
     var normFull = normalizeModelKey(base);
     var exact = mapGet(phraseMap, normFull) || mapGet(wordMap, normFull);
@@ -919,36 +952,46 @@
       partial: unknown > 0,
       changed: out !== source.trim(),
       backend: backend,
-      engine: MODEL ? 'model' : 'builtin'
+      engine: MODEL ? 'phrasebook' : 'builtin-phrasebook',
+      method: 'dictionary',
+      generative: false
     };
   }
 
   function opTranslate(d) {
-    return translateWithModel(d.text, d.backend);
+    return translateWithModel(d.text);
   }
 
+  /* There is no speech-recognition model in this build. This op only passes
+     through an existing caption/transcript sidecar and says so explicitly. */
   function opTranscribe(d) {
     var raw = d.transcript != null ? d.transcript : (d.caption != null ? d.caption : (d.text != null ? d.text : ''));
     var txt = cleanText(raw);
     var duration = +d.duration || 0;
-    var backend = normalizeBackend(d.backend || MODEL_BACKEND);
+    var source = d.transcript != null ? 'transcript' : 'caption';
     if (!txt) {
       return {
         text: '',
         unavailable: true,
-        reason: 'برای این پیام صوتی متن یا زیرنویس محلی وجود ندارد؛ مدل گفتار روی دستگاه در این نسخه فعال نیست.',
+        reason: 'تبدیل گفتار به متن (مدل گفتار) در این نسخه وجود ندارد؛ برای این پیام صوتی هم متن همراه یا زیرنویس محلی ذخیره نشده است.',
         duration: duration,
-        backend: backend,
-        engine: MODEL ? 'model' : 'builtin'
+        backend: 'js',
+        engine: 'none',
+        method: 'caption-passthrough',
+        speechRecognition: false,
+        generative: false
       };
     }
     return {
       text: txt,
       unavailable: false,
-      source: 'caption',
+      source: source,
       duration: duration,
-      backend: backend,
-      engine: MODEL ? 'model' : 'builtin'
+      backend: 'js',
+      engine: 'caption-passthrough',
+      method: 'caption-passthrough',
+      speechRecognition: false,
+      generative: false
     };
   }
 

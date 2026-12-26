@@ -13224,8 +13224,8 @@ function renderAiPage(body) {
   h += setSwitchRow('ai-enabled', 'فعال‌سازی دستیار هوشمند', S.get('ai.enabled') !== false, 'امکان استفاده از ویژگی‌های هوشمند در گفتگوها');
   h += '</div>';
   /* Stage 13 — on-device AI toggle (default off) + device/model card. */
-  h += '<div class="settings-sec"><h3>' + ic('cpu') + ' هوش مصنوعی روی دستگاه</h3>';
-  h += setSwitchRow('ai-ondevice', 'هوش مصنوعی روی دستگاه', S.get('ai.onDevice') === true, 'ترجمه، خلاصه‌سازی و پاسخ سریع کاملاً داخل همین دستگاه؛ متن پیام‌ها به سرور فرستاده نمی‌شود.');
+  h += '<div class="settings-sec"><h3>' + ic('cpu') + ' ابزارهای متنی روی دستگاه</h3>';
+  h += setSwitchRow('ai-ondevice', 'ابزارهای متنی روی دستگاه', S.get('ai.onDevice') === true, 'ترجمهٔ واژه‌نامه‌ای، خلاصهٔ استخراجی، پاسخ‌های الگویی و بازنویسی قاعده‌محور با JavaScript محلی — بدون مدل عصبی؛ متن پیام‌ها به سرور فرستاده نمی‌شود.');
   h += '<div id="ai-ondevice-card"></div>';
   h += '</div>';
   h += '<div class="set-rows">';
@@ -13241,7 +13241,7 @@ function renderAiPage(body) {
       if (!od.checked) {
         S.set('ai.onDevice', false); S.flush();
         try { if (window.VXSmart && window.VXSmart.onSettingChanged) window.VXSmart.onSettingChanged(); } catch (e) {}
-        toast('هوش مصنوعی روی دستگاه خاموش شد');
+        toast('ابزارهای متنی روی دستگاه خاموش شد');
         return;
       }
       if (window.VXSmart && window.VXSmart.openConsentDialog) {
@@ -13252,7 +13252,7 @@ function renderAiPage(body) {
           od.checked = ok;
           S.set('ai.onDevice', ok); S.flush();
           try { if (window.VXSmart && window.VXSmart.onSettingChanged) window.VXSmart.onSettingChanged(); } catch (e) {}
-          toast(ok ? 'هوش مصنوعی روی دستگاه روشن شد' : 'هوش مصنوعی روی دستگاه غیرفعال ماند');
+          toast(ok ? 'ابزارهای متنی روی دستگاه روشن شد' : 'ابزارهای متنی روی دستگاه غیرفعال ماند');
         }).catch(() => {
           od.disabled = false; od.checked = false;
           S.set('ai.onDevice', false); S.flush();

@@ -171,3 +171,24 @@
 - The reply-chip row lives in the conversation flow with bottom padding equal
   to the floating composer height (68 px + safe area) so chips never sit under
   the composer on any width.
+
+## Stage 14 item 1 — capability honesty (no neural model)
+- The bundled asset `public/models/on-device-v1.json` is a **9,808-byte**
+  bidirectional Persian/English phrasebook (runtime `javascript-dictionary`),
+  not a neural model. The worker runs as backend `'js'`; every response
+  carries `engine`, `method` and `generative: false` (`summary` /
+  `translate` / `transcribe` / `suggest`).
+- Feature reality: translation = phrasebook + word dictionary
+  (`method: 'dictionary'`); summary = extractive heuristic; on-device
+  rewrite/tasks/ask = rule/keyword heuristics; speech-to-text = **not
+  available** — `transcribe` only passes through an existing caption /
+  transcript sidecar and otherwise returns `unavailable: true` with an
+  honest reason; quick replies = pattern-based suggestions reused from the
+  incoming message.
+- Removed WebGPU/WASM/neural probing and claims from `public/smart.js` and
+  the AI settings UI (retitled «ابزارهای متنی روی دستگاه»). Consent dialog and
+  settings card show the real byte size, engine, Cache Storage location,
+  download progress, cancel, and delete (clears Cache Storage + localStorage).
+- Tests: `tests/stage14-smart.test.js` (real inputs + validated outputs per
+  feature, exact model bytes, Cache Storage lifecycle hooks, served asset
+  length) plus updated `tests/smart.test.js` and `tests/stage13.test.js`.
