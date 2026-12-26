@@ -9391,6 +9391,9 @@ wss.on('connection', (ws, req) => {
             name: String(data.replyTo.name || '').slice(0, 40),
             snippet: String(data.replyTo.snippet || '').slice(0, 120),
           };
+          /* Stage 17 item 3: media label derives from the real target kind
+             server-side, never from a client-supplied label. */
+          if (targetMsg.kind && targetMsg.kind !== 'text') replyTo.kind = String(targetMsg.kind).slice(0, 20);
           const rootMsg = threadRootOf(targetArr, targetMsg);
           threadRootId = (rootMsg && rootMsg.id) || targetId;
         }

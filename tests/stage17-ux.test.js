@@ -96,3 +96,42 @@ test('stage17 item 2: doc paragraph comments are a <768px bottom sheet (max 70dv
   assert.ok(/@media \(max-width: 767px\)[\s\S]*?\.vx-docs-comments-sheet\s*\{\s*max-block-size:\s*70dvh/.test(css), 'comments sheet also capped at 70dvh on mobile');
   assert.ok(/@media \(min-width: 768px\)[\s\S]*?\.vx-docs-comments-sheet\s*\{\s*min-inline-size:\s*320px/.test(css), 'comments panel min width 320px on desktop');
 });
+
+test('stage17 item 3: reply quote summarises 2 lines or a media label, jumping highlights original for several seconds', () => {
+  const app = read('public/app.js');
+  const css = read('public/style.css');
+  const server = read('server.js');
+
+  // Media labels exactly as requested + bounded text summary.
+  assert.ok(app.includes('function replyMediaLabel(m)'), 'media label helper present');
+  const labelFn = app.slice(app.indexOf('function replyMediaLabel(m) {'), app.indexOf('function replySummaryFromSnippet'));
+  assert.ok(labelFn.includes("case 'image': case 'gif': case 'album': return 'عکس'"), 'image/album label');
+  assert.ok(labelFn.includes("case 'file': return 'فایل'"), 'file label');
+  assert.ok(labelFn.includes("case 'voice': case 'audio': return 'صوتی'"), 'voice/audio label');
+  assert.ok(app.includes('function replySummaryText(m)') && /slice\(0,\s*139\)/.test(app), 'text summary truncated to a bounded snippet');
+  assert.ok(app.includes("r.classList.add('is-media')") && app.includes('data-kind='), 'media quote marked for styling');
+  assert.ok(app.includes("m.replyTo = { id: rt.id, name: rt.from || '', snippet: replySummaryText(rt), kind: replyMediaLabel(rt) || undefined }"), 'outgoing reply carries summary + media kind');
+  assert.ok(server.includes('targetMsg.kind') && server.includes('replyTo.kind = String(targetMsg.kind)'), 'server derives reply kind from the real target');
+
+  // Quote is clamped to two lines, not one-line nowrap.
+  const rrStart = css.indexOf('.reply-ref .rr-text{');
+  const rr = css.slice(rrStart, css.indexOf('.msg.mine .reply-ref{', rrStart));
+  assert.ok(/-webkit-line-clamp:2/.test(rr), 'quote clamps to 2 lines');
+  assert.ok(/white-space:normal/.test(rr), 'long quotes wrap');
+  assert.ok(!/white-space:nowrap/.test(rr), 'no single-line nowrap');
+
+  // Tapping the quote jumps + keeps highlight for several seconds.
+  const jumpStart = app.indexOf('function jumpToMsg(id) {');
+  const jump = app.slice(jumpStart, app.indexOf('function ', jumpStart + 10));
+  assert.ok(jump.includes('scrollIntoView'), 'jump scrolls to the original message');
+  assert.ok(jump.includes("el.classList.add('reply-jump-highlight'") && jump.includes('3200'), 'highlight lasts several seconds (3.2s)');
+  assert.ok(app.includes("r.onclick = (ev) => { ev.stopPropagation(); if (targetId) jumpToMsg(targetId); };"), 'quote click handler jumps');
+  assert.ok(app.includes("r.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ')"), 'quote keyboard accessible');
+  const hl = css.slice(css.indexOf('.msg.reply-jump-highlight > .bubble'), css.indexOf('.sys-msg'));
+  assert.ok(hl.includes('box-shadow') && hl.includes('animation: replyJumpGlow 3.2s'), 'visible highlight animation for 3.2s');
+  assert.ok(css.includes('@keyframes replyJumpGlow') && css.includes('75% { box-shadow:'), 'highlight holds for most of the duration');
+  const html = read('public/index.html');
+  const sw = read('public/sw.js');
+  assert.ok(html.includes('app.js?v=337') && html.includes('style.css?v=233'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=337') && sw.includes('/style.css?v=233'), 'SW shell matches');
+});
