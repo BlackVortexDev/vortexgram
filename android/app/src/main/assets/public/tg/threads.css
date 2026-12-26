@@ -561,43 +561,128 @@
   padding-block: 4px calc(6px + env(safe-area-inset-bottom, 0px));
 }
 
-/* ─────────────────────────── mobile bottom sheet ─────────────────────────── */
+/* ─────────────────────────── mobile full-screen sheet ─────────────────────────── */
 
 @media (max-width: 767px) {
   .vx-thread-panel {
-    inset-block: auto 0;
-    inset-inline: 0;
-    inline-size: 100%;
-    block-size: min(88dvh, 760px);
-    max-block-size: 88dvh;
-    border-inline-start: 0;
-    border-block-start: 1px solid var(--tg-glass-border);
-    border-start-start-radius: var(--tg-r-sheet);
-    border-start-end-radius: var(--tg-r-sheet);
-    border-end-start-radius: 0;
-    border-end-end-radius: 0;
-    transform: translateY(18%) scale(0.99);
+    inset: 0;
+    inline-size: 100vw;
+    max-inline-size: 100vw;
+    block-size: 100dvh;
+    max-block-size: 100dvh;
+    border: 0;
+    border-radius: 0;
+    transform: translateY(8%);
   }
-  .vx-thread-panel.is-open { transform: translateY(0) scale(1); }
-  :root[dir="ltr"] .vx-thread-panel { transform: translateY(18%) scale(0.99); }
-  :root[dir="ltr"] .vx-thread-panel.is-open { transform: translateY(0) scale(1); }
+  .vx-thread-panel.is-open { transform: translateY(0); }
+  :root[dir="ltr"] .vx-thread-panel { transform: translateY(8%); }
+  :root[dir="ltr"] .vx-thread-panel.is-open { transform: translateY(0); }
   .vx-thread-head {
-    padding-top: 10px;
-    cursor: grab;
+    position: relative;
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
   }
-  .vx-thread-head::before {
-    content: "";
-    position: absolute;
-    top: 6px;
-    left: 50%;
-    inline-size: 38px;
-    block-size: 4px;
-    margin-inline-start: -19px;
-    border-radius: var(--tg-r-pill);
-    background: var(--tg-separator);
-  }
-  .vx-thread-head { position: relative; padding-top: 16px; }
+  .vx-thread-head::before { display: none; }
 }
+
+/* ─────────────────── long-press floating reaction bar (Stage 16) ─────────────────── */
+
+.vx-react-float {
+  position: fixed;
+  z-index: calc(var(--z-dropdown) + 2);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 6px;
+  border: 1px solid var(--tg-glass-border);
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-glass-bg);
+  -webkit-backdrop-filter: blur(var(--tg-glass-blur)) saturate(var(--tg-glass-sat));
+  backdrop-filter: blur(var(--tg-glass-blur)) saturate(var(--tg-glass-sat));
+  box-shadow: var(--tg-glass-shadow);
+  max-inline-size: calc(100vw - 16px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  opacity: 0;
+  transform: translateY(10px) scale(0.82);
+  transform-origin: center bottom;
+  transition: opacity 160ms var(--tg-ease), transform 420ms cubic-bezier(.34, 1.56, .64, 1);
+  will-change: transform, opacity;
+}
+.vx-react-float::-webkit-scrollbar { width: 0; height: 0; }
+.vx-react-float.is-in { opacity: 1; transform: translateY(0) scale(1); }
+.vx-rf-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--tg-r-pill);
+  background: transparent;
+  color: var(--tg-text);
+  font-size: 23px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 220ms cubic-bezier(.34, 1.56, .64, 1), background-color 160ms var(--tg-ease);
+}
+.vx-rf-btn.me { background: var(--tg-accent-soft); }
+.vx-rf-btn:hover, .vx-rf-btn:focus-visible { transform: translateY(-4px) scale(1.18); }
+.vx-rf-btn:active { transform: scale(0.9); }
+.vx-rf-btn:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 1px; }
+.vx-rf-more { color: var(--tg-text-2); }
+.vx-rf-more .icon,
+.vx-rf-more svg { inline-size: 20px; block-size: 20px; }
+
+/* ─────────────────── full-screen animated reaction (Stage 16) ─────────────────── */
+
+.vx-reaction-fx {
+  position: fixed;
+  inset: 0;
+  z-index: 2400;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+.vx-rfx-item {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  font-size: 42px;
+  line-height: 1;
+  will-change: transform, opacity;
+  opacity: 0;
+  animation: vxRfxFloat 1100ms cubic-bezier(.22, 1, .36, 1) both;
+  animation-delay: calc(var(--i, 0) * 22ms);
+}
+.vx-reaction-fx.fx-hearts .vx-rfx-item,
+.vx-reaction-fx.fx-love .vx-rfx-item { top: 58%; }
+.vx-reaction-fx.fx-fire .vx-rfx-item { top: 52%; font-size: 46px; }
+.vx-reaction-fx.fx-angry .vx-rfx-item { font-size: 48px; }
+@keyframes vxRfxFloat {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.2) rotate(0deg); }
+  18% { opacity: 1; }
+  70% { opacity: 0.95; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--x, 0px)), calc(-50% + var(--y, -80px))) scale(var(--s, 1.6)) rotate(var(--r, 0deg)); }
+}
+
+/* ─────────────────── "who reacted" sheet grouping (Stage 16) ─────────────────── */
+
+.reacts-sheet .rs-group { padding: 6px 0 2px; }
+.reacts-sheet .rs-group + .rs-group { border-top: 1px solid var(--tg-separator); }
+.reacts-sheet .rs-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 6px;
+  font-size: var(--tg-fs-13);
+  color: var(--tg-text-2);
+}
+.reacts-sheet .rs-group-em { font-size: 18px; line-height: 1; }
+.reacts-sheet .rs-group-count { font-size: var(--tg-fs-12); }
 
 @media (min-width: 768px) {
   .vx-thread-panel { inline-size: 380px; }
@@ -614,6 +699,9 @@
   .vx-thread-panel.is-open,
   .vx-live-pill,
   .vx-live-pill.out,
+  .vx-react-float,
+  .vx-rf-btn,
+  .vx-rfx-item,
   .bubble.vx-live-reacting,
   .vx-thread-list .vx-th-msg,
   .vx-th-skel,

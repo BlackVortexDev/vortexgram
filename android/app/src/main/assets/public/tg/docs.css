@@ -1455,10 +1455,163 @@ button.vx-docs-collab-row:hover { background: var(--tg-lg-press); }
 .vx-docs-comment-btn:disabled { opacity: .45; cursor: not-allowed; }
 .vx-docs-comment-btn .icon, .vx-docs-comment-btn svg { inline-size: 15px; block-size: 15px; }
 
+/* ── inline paragraph comments + history avatars (Stage 16) ─────────────── */
+.vx-docs-history-avatar {
+  flex: none;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: var(--tg-r-pill);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--tg-lg-control);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge);
+}
+.vx-docs-history-avatar img { inline-size: 100%; block-size: 100%; object-fit: cover; display: block; }
+.vx-docs-avatar-fallback {
+  inline-size: 100%;
+  block-size: 100%;
+  display: grid;
+  place-items: center;
+  background: var(--tg-accent-soft);
+  color: var(--tg-accent);
+  font-size: var(--tg-fs-12);
+  font-weight: var(--tg-fw-bold);
+}
+.vx-md .vx-docs-pblock {
+  position: relative;
+  padding-inline-start: 38px;
+}
+.vx-docs-pmark {
+  position: absolute;
+  inset-inline-start: -4px;
+  top: 50%;
+  translate: 0 -50%;
+  inline-size: 44px;
+  block-size: 44px;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--tg-r-pill);
+  background: transparent;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 2;
+}
+.vx-docs-pmark-dot {
+  inline-size: 9px;
+  block-size: 9px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-edge);
+  opacity: .85;
+  transition: transform .16s ease, background-color .16s ease, opacity .16s ease;
+}
+.vx-docs-pmark:hover .vx-docs-pmark-dot,
+.vx-docs-pmark:focus-visible .vx-docs-pmark-dot { background: var(--tg-accent); opacity: 1; transform: scale(1.25); }
+.vx-docs-pmark-count {
+  min-inline-size: 20px;
+  block-size: 20px;
+  padding: 0 5px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-accent);
+  color: var(--tg-accent-text);
+  font-size: var(--tg-fs-11);
+  font-weight: var(--tg-fw-bold);
+  line-height: 20px;
+  text-align: center;
+  box-shadow: var(--tg-glass-shadow);
+}
+.vx-docs-pmark:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+}
+.vx-docs-inline-comments {
+  margin: 10px 0 16px;
+  padding: 12px;
+  border-radius: var(--tg-r-16);
+  background: var(--tg-lg-control);
+  box-shadow: inset 0 0 0 1px var(--tg-lg-edge), var(--tg-glass-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.vx-docs-inline-comments.is-docked { margin: 10px 12px 16px; inline-size: auto; }
+.vx-docs-inline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vx-docs-inline-title {
+  font-size: var(--tg-fs-13);
+  font-weight: var(--tg-fw-semibold);
+  color: var(--tg-lg-text);
+}
+.vx-docs-inline-x {
+  inline-size: 44px;
+  block-size: 44px;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--tg-r-pill);
+  background: transparent;
+  color: var(--tg-lg-text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.vx-docs-inline-x:hover { background: var(--tg-lg-press); }
+.vx-docs-inline-x .icon, .vx-docs-inline-x svg { inline-size: 18px; block-size: 18px; }
+.vx-docs-inline-x:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+}
+.vx-docs-inline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.vx-docs-inline-comments .vx-docs-comment-composer {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.vx-docs-selchip {
+  position: fixed;
+  z-index: 1700;
+  min-block-size: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--tg-r-pill);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tg-lg-text);
+  font: inherit;
+  font-size: var(--tg-fs-12);
+  font-weight: var(--tg-fw-semibold);
+  cursor: pointer;
+}
+.vx-docs-selchip[hidden] { display: none !important; }
+.vx-docs-selchip .icon, .vx-docs-selchip svg { inline-size: 16px; block-size: 16px; }
+.vx-docs-selchip:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+}
+
 @media (max-width: 480px) {
   .vx-docs-history-sheet,
   .vx-docs-comments-sheet { margin: 10px; max-block-size: calc(100dvh - 20px - env(safe-area-inset-top, 0px)); }
   .vx-docs-history-preview-wrap { padding-inline: 12px; }
+  .vx-md .vx-docs-pblock { padding-inline-start: 34px; }
+  .vx-docs-pmark { inset-inline-start: -5px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1467,4 +1620,6 @@ button.vx-docs-collab-row:hover { background: var(--tg-lg-press); }
     transition: none !important;
   }
   .vx-docs-sheet-btn { transition: none !important; }
+  .vx-docs-pmark-dot { transition: none !important; }
+  .vx-docs-circle, .vx-docs-mode { transition: none !important; }
 }
