@@ -992,6 +992,10 @@ input[type="range"]:focus-visible::-moz-range-thumb{ box-shadow: none;}
 body.has-bottom-nav #toast{bottom:calc(var(--bottom-nav-h, 56px) + var(--vx-pill-inset, 14px) + env(safe-area-inset-bottom, 0px) + 20px);}
 body.vx-room-open #toast{bottom:calc(env(safe-area-inset-bottom, 0px) + 20px);}
 body.keyboard-open #toast,body.has-bottom-nav.keyboard-open #toast{bottom:calc(var(--keyboard-h, 0px) + env(safe-area-inset-bottom, 0px) + 16px);}
+/* Stage 14: on a chat page the offset is measured from the real composer +
+   quick-reply chip row (see syncToastOffset in app.js). */
+#toast.vx-toast-chat{bottom:var(--vx-toast-bottom, calc(env(safe-area-inset-bottom, 0px) + 20px)) !important;transition:bottom .16s var(--ease);}
+@media (prefers-reduced-motion: reduce){#toast.vx-toast-chat{transition:none;}}
 .toast{display:inline-flex;align-items:center;gap:10px;max-width:min(420px, calc(100vw - 32px));width:fit-content;pointer-events:none;background:var(--surface-container-highest);border:1px solid var(--border);border-radius:var(--tg-r-14);padding:10px 16px;font-size:var(--tg-fs-13); box-shadow: none;animation:pop .2s var(--ease);color:var(--on-surface);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);}
 .toast.toast-out{opacity:0;transform:translateY(6px);transition:opacity .32s var(--ease),transform .32s var(--ease);}
 .toast-ic{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex:0 0 auto;}

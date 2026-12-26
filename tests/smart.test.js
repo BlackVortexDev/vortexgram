@@ -8,7 +8,7 @@
 //     (fetch / XHR / WebSocket / EventSource / importScripts / sendBeacon);
 //   * public/smart.js only talks to /smart-worker.js and uses textContent for
 //     model text; remote /api/ai endpoints stay opt-in in the cloud tab;
-//   * version sync between public/index.html and public/sw.js (CACHE v497);
+//   * version sync between public/index.html and public/sw.js (CACHE v498);
 //   * server delivery: worker is served with a JavaScript MIME type and the
 //     CSP still allows worker-src 'self' blob:.
 
