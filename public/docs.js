@@ -90,7 +90,14 @@
   function updateDocCache(doc) {
     if (!doc || !doc.id) return;
     const arr = readDocCache();
-    const row = { id: doc.id, owner: doc.owner, title: doc.title || 'بدون عنوان', summary: doc.summary || '', createdAt: doc.createdAt || 0, updatedAt: doc.updatedAt || 0 };
+    const row = {
+      id: doc.id, owner: doc.owner, title: doc.title || 'بدون عنوان', summary: doc.summary || '',
+      createdAt: doc.createdAt || 0, updatedAt: doc.updatedAt || 0,
+      canEdit: doc.canEdit !== undefined ? !!doc.canEdit : undefined,
+      groupId: doc.groupId || null, groupName: doc.groupName || null,
+      groupShared: !!doc.groupShared, isOwner: doc.isOwner !== undefined ? !!doc.isOwner : undefined,
+      commentCount: Number(doc.commentCount) || 0, versionCount: Number(doc.versionCount) || 0,
+    };
     const i = arr.findIndex((x) => x && x.id === doc.id);
     if (i >= 0) arr[i] = row; else arr.unshift(row);
     writeDocCache(arr);
@@ -430,6 +437,9 @@
     if (doc.summary) sumEl.textContent = doc.summary; else sumEl.remove();
     const metaBits = [];
     if (doc.sharedWithMe) metaBits.push('مشترک با من');
+    if (doc.groupShared || doc.groupId) metaBits.push(doc.groupName ? ('گروه: ' + doc.groupName) : 'سند گروهی');
+    if (doc.canEdit === false) metaBits.push('فقط خواندنی');
+    if (doc.commentCount) metaBits.push('نظر: ' + toFa(doc.commentCount));
     if (doc.updatedAt) metaBits.push('به‌روزرسانی ' + fmtWhen(doc.updatedAt));
     row.querySelector('.docs-row-meta').textContent = metaBits.join(' · ');
     row.querySelector('.docs-row-main').onclick = () => D.openEditor(doc.id);
@@ -647,6 +657,8 @@
       + '<input type="text" class="vx-docs-title-input" maxlength="120" placeholder="عنوان سند…" aria-label="عنوان سند" autocomplete="off" spellcheck="false" />'
       + '</div>'
       + '<div class="vx-docs-trailing">'
+      + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="history" aria-label="تاریخچهٔ نسخه‌ها" title="تاریخچهٔ نسخه‌ها" hidden>' + icn('history') + '</button>'
+      + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="comments" aria-label="نظرات" title="نظرات" hidden>' + icn('message-square') + '</button>'
       + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="share" aria-label="همکاران سند" title="همکاران سند" hidden>' + icn('user-plus') + '</button>'
       + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="send" aria-label="ارسال به چت" title="ارسال به چت">' + icn('send') + '</button>'
       + '</div>'
@@ -701,6 +713,8 @@
     const slashEl = el.querySelector('.vx-docs-slash');
     const fileIn = el.querySelector('.vx-docs-file');
     const shareBtn = el.querySelector('[data-act="share"]');
+    const historyBtn = el.querySelector('[data-act="history"]');
+    const commentsBtn = el.querySelector('[data-act="comments"]');
     const livebarEl = el.querySelector('.vx-docs-livebar');
     const cursorsEl = el.querySelector('.vx-doc-cursors');
     const writePane = el.querySelector('.vx-docs-write-pane');
@@ -1253,6 +1267,8 @@
       }
       try { collabLeave(ed); } catch (e) {}
       if (ed.picker) { try { ed.picker.close(); } catch (e) {} ed.picker = null; }
+      try { if (ed.col && ed.col.historySheet && ed.col.historySheet.close) ed.col.historySheet.close(); } catch (e) {}
+      try { if (ed.col && ed.col.commentsSheet && ed.col.commentsSheet.close) ed.col.commentsSheet.close(); } catch (e) {}
       ed.destroyed = true;
       hideSlash();
       if (ed.mirror && ed.mirror.parentNode) ed.mirror.remove();
@@ -1265,7 +1281,7 @@
     };
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        if (ed.picker) { e.preventDefault(); try { ed.picker.close(); } catch (err) {} return; }
+        if (ed.picker) { e.preventDefault(); try { ed.picker.close(); } catch (err) {} ed.picker = null; return; }
         if (e.key === 'Escape' && ed.slash) { e.preventDefault(); hideSlash(); return; }
         e.preventDefault();
         closeEditor();
@@ -1297,11 +1313,22 @@
       if (!ed.id || !ed.isOwner || ed.picker || ed.destroyed) return;
       try { ed.picker = openCollabSheet(ed); } catch (e) {}
     };
+    historyBtn.onclick = () => {
+      if (!(ed.id || (ed.col && ed.col.id)) || ed.destroyed) return;
+      if (ed.picker) return;
+      try { ed.picker = openHistorySheet(ed); } catch (e) {}
+    };
+    commentsBtn.onclick = () => {
+      if (!(ed.id || (ed.col && ed.col.id)) || ed.destroyed) return;
+      if (ed.picker) return;
+      try { ed.picker = openCommentsSheet(ed); } catch (e) {}
+    };
 
     ed.ui = {
       ta: ta, titleIn: titleIn, previewEl: previewEl, statusEl: statusEl,
       toolbarEl: toolbarEl, bodyEl: bodyEl, livebarEl: livebarEl,
       cursorsEl: cursorsEl, writePane: writePane, shareBtn: shareBtn,
+      historyBtn: historyBtn, commentsBtn: commentsBtn,
       setStatus: setStatus, updatePreview: updatePreview, updatePreviewSoon: updatePreviewSoon,
       updateSlash: updateSlash, caretCoords: caretCoords, applyMode: applyMode,
       scheduleSave: scheduleSave, closeEditor: closeEditor,
@@ -1523,7 +1550,7 @@
     const str = String(un || '');
     let h = 0;
     for (let i = 0; i < str.length; i++) h = ((h * 31) + str.charCodeAt(i)) >>> 0;
-    return h % 3;
+    return h % 6;
   }
   function colNormalizeLines(lines, fallbackText) {
     if (Array.isArray(lines) && lines.length) {
@@ -1544,7 +1571,10 @@
         lines: [], users: [], collaborators: [], pending: new Map(), seq: 0,
         lastCursorKey: '', cursorAt: 0, activity: {}, activityTimer: null,
         cursorTimer: null, titleTimer: null, joinTimer: null, flushWaiters: [],
-        destroyed: false, shareSheet: null,
+        destroyed: false, shareSheet: null, historySheet: null, commentsSheet: null,
+        groupId: null, groupName: null, groupRole: null,
+        comments: [], commentCount: 0,
+        yjs: false, ydoc: null, ytext: null, awareness: null, ySynced: false, yPendingPos: null,
       };
     }
     return ed.col;
@@ -1553,6 +1583,329 @@
     const ui = ed && ed.ui;
     if (!ui || !ui.shareBtn) return;
     ui.shareBtn.hidden = !(ed.isOwner && ed.col && ed.col.id);
+  }
+  function colUpdateAuxButtons(ed) {
+    const ui = ed && ed.ui;
+    if (!ui) return;
+    const hasId = !!(ed.id || (ed.col && ed.col.id));
+    if (ui.historyBtn) ui.historyBtn.hidden = !hasId;
+    if (ui.commentsBtn) {
+      ui.commentsBtn.hidden = !hasId;
+      let n = 0;
+      if (ed.col) {
+        if (Array.isArray(ed.col.comments) && ed.col.comments.length) n = ed.col.comments.filter((c) => c && !c.resolved).length;
+        else n = Number(ed.col.commentCount) || 0;
+      }
+      try { ui.commentsBtn.dataset.count = n > 0 ? toFa(n) : ''; } catch (e) {}
+    }
+  }
+  /* ── Stage 15: Yjs binding + awareness (local vendor bundle, JSON-framed) ── */
+  function colYBundle() { return window.VXYjs || null; }
+  function colBytesToB64(u8) {
+    let s = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+      s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(u8.length, i + chunk)));
+    }
+    return btoa(s);
+  }
+  function colB64ToBytes(str) {
+    const bin = atob(String(str || ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function colYEncodeUpdateFrame(update) {
+    const B = colYBundle();
+    const enc = B.encoding.createEncoder();
+    B.encoding.writeVarUint(enc, 0);
+    B.syncProtocol.writeUpdate(enc, update);
+    return B.encoding.toUint8Array(enc);
+  }
+  function colYEncodeSyncStep1(ydoc) {
+    const B = colYBundle();
+    const enc = B.encoding.createEncoder();
+    B.encoding.writeVarUint(enc, 0);
+    B.syncProtocol.writeSyncStep1(enc, ydoc);
+    return B.encoding.toUint8Array(enc);
+  }
+  function colYEncodeAwarenessFrame(payload) {
+    const B = colYBundle();
+    const enc = B.encoding.createEncoder();
+    B.encoding.writeVarUint(enc, 1);
+    B.encoding.writeVarUint8Array(enc, payload);
+    return B.encoding.toUint8Array(enc);
+  }
+  function colYDestroy(ed) {
+    const col = ed && ed.col;
+    if (!col) return;
+    if (col.ySendTimer) { clearTimeout(col.ySendTimer); col.ySendTimer = null; }
+    if (col.yRetryTimer) { clearTimeout(col.yRetryTimer); col.yRetryTimer = null; }
+    col.yUnsentBefore = null; col.yRetryBase = null;
+    try { if (col.awareness && col.awareness.destroy) col.awareness.destroy(); } catch (e) {}
+    try { if (col.ydoc && col.ydoc.destroy) col.ydoc.destroy(); } catch (e) {}
+    col.awareness = null; col.ydoc = null; col.ytext = null;
+    col.yjs = false; col.ySynced = false; col.yPendingPos = null;
+  }
+  function colYLocalUser(ed) {
+    const col = ed && ed.col;
+    const me = colMyName();
+    const info = colUserInfo(me) || {};
+    return { username: me, name: info.displayName || me, color: colColorIndex(me), canEdit: !!(col && col.canEdit) };
+  }
+  function colSyncYLocalUser(ed) {
+    const col = ed && ed.col;
+    if (!col || !col.yjs || !col.awareness) return;
+    try {
+      const cur = col.awareness.getLocalState() || {};
+      col.awareness.setLocalState({ user: colYLocalUser(ed), cursor: cur.cursor || null });
+      colYSendAwareness(ed);
+    } catch (e) {}
+  }
+  function colYSendAwareness(ed) {
+    const col = ed && ed.col;
+    const B = colYBundle();
+    if (!col || !col.yjs || !col.awareness || !col.ydoc || !B || !col.joined) return;
+    try {
+      const payload = B.awarenessProtocol.encodeAwarenessUpdate(col.awareness, [col.ydoc.clientID]);
+      if (!payload || !payload.length) return;
+      colSend({ type: 'doc-y', docId: col.id, data: colBytesToB64(colYEncodeAwarenessFrame(payload)) });
+    } catch (e) {}
+  }
+  function colYUpdateLocalCursor(ed) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    const B = colYBundle();
+    if (!col || !ui || !col.yjs || !col.awareness || !col.ytext || !B) return;
+    const ta = ui.ta;
+    if (!ta) return;
+    try {
+      const len = col.ytext.length;
+      const start = Math.max(0, Math.min(Number(ta.selectionStart) || 0, len));
+      const end = Math.max(start, Math.min(Number(ta.selectionEnd) || 0, len));
+      const a = B.Y.createRelativePositionFromTypeIndex(col.ytext, start, 0);
+      const h = B.Y.createRelativePositionFromTypeIndex(col.ytext, end, 0);
+      col.awareness.setLocalState({
+        user: colYLocalUser(ed),
+        cursor: { anchor: JSON.parse(JSON.stringify(a)), head: JSON.parse(JSON.stringify(h)) },
+      });
+      colYSendAwareness(ed);
+    } catch (e) {}
+  }
+  function colYFlushSend(ed) {
+    const col = ed && ed.col;
+    const B = colYBundle();
+    if (!col || !col.yjs || !col.ydoc || !B) return true;
+    if (col.ySendTimer) { clearTimeout(col.ySendTimer); col.ySendTimer = null; }
+    if (!col.yUnsentBefore) return true;
+    if (!col.joined) return false;
+    const before = col.yUnsentBefore;
+    col.yUnsentBefore = null;
+    let upd = null;
+    try { upd = B.Y.encodeStateAsUpdate(col.ydoc, before); } catch (e) { return true; }
+    if (!upd || !upd.length) return true;
+    if (upd.length > 200 * 1024) { col.yUnsentBefore = before; return false; }
+    col.seq = (col.seq || 0) + 1;
+    col.ySeq = (col.ySeq || 0) + 1;
+    const ySeq = col.ySeq;
+    const opId = 'y' + Date.now().toString(36) + '-' + col.seq + '-' + Math.random().toString(36).slice(2, 6);
+    const ok = colSend({ type: 'doc-y', docId: col.id, opId: opId, data: colBytesToB64(colYEncodeUpdateFrame(upd)) });
+    if (ok) {
+      col.pending.set(opId, { localRev: ed.rev, at: Date.now(), yBefore: before, ySeq: ySeq });
+      if (col.pending.size > 200) { const k = col.pending.keys().next().value; col.pending.delete(k); }
+    } else {
+      col.yUnsentBefore = before;
+      col.joined = false;
+      col.joining = false;
+    }
+    return ok;
+  }
+  function colYScheduleFlush(ed, delay) {
+    const col = ed && ed.col;
+    if (!col) return;
+    if (col.ySendTimer) return;
+    col.ySendTimer = setTimeout(() => {
+      col.ySendTimer = null;
+      if (ed.destroyed || !ed.col || ed.col !== col) return;
+      colYFlushSend(ed);
+    }, typeof delay === 'number' ? delay : 140);
+  }
+  function colYPushLocalText(ed, localText) {
+    const col = ed && ed.col;
+    const B = colYBundle();
+    if (!col || !col.yjs || !col.ydoc || !col.ytext || !B) return false;
+    const next = String(localText == null ? '' : localText);
+    const prev = col.ytext.toString();
+    if (next === prev) return true;
+    let p = 0;
+    const minLen = Math.min(prev.length, next.length);
+    while (p < minLen && prev.charCodeAt(p) === next.charCodeAt(p)) p++;
+    let s = 0;
+    while (s < (prev.length - p) && s < (next.length - p) && prev.charCodeAt(prev.length - 1 - s) === next.charCodeAt(next.length - 1 - s)) s++;
+    const delLen = prev.length - p - s;
+    const insText = next.slice(p, next.length - s);
+    const before = B.Y.encodeStateVector(col.ydoc);
+    col.ydoc.transact(() => {
+      if (delLen > 0) col.ytext.delete(p, delLen);
+      if (insText) col.ytext.insert(p, insText);
+    }, 'local');
+    if (!col.yUnsentBefore) col.yUnsentBefore = before;
+    /* Batch rapid keystrokes into one update frame (keeps us well under the server rate limit). */
+    colYScheduleFlush(ed, 140);
+    return true;
+  }
+  function colYBind(ed, snap) {
+    const col = ed && ed.col;
+    const ui = ed && ed.ui;
+    const B = colYBundle();
+    if (!col || !ui || !B || !B.Y || !B.syncProtocol || !B.awarenessProtocol || !B.encoding || !B.decoding) return false;
+    if (!snap || snap.hasY === false) return false;
+    if (col.yjs && col.ydoc) {
+      if (col.awareness) {
+        try {
+          const cur = col.awareness.getLocalState();
+          const cursor = cur && cur.cursor ? cur.cursor : null;
+          col.awareness.setLocalState({ user: colYLocalUser(ed), cursor: cursor });
+        } catch (e) {}
+      }
+      /* Re-joined (reconnect / snapshot): the server's sync step1 pulls any offline
+         edits from us and our sync step1 pulls anything we missed while away. */
+      col.yUnsentBefore = null; col.yRetryBase = null;
+      if (col.joined) {
+        try {
+          const enc = B.encoding.createEncoder();
+          B.encoding.writeVarUint(enc, 0);
+          B.syncProtocol.writeSyncStep1(enc, col.ydoc);
+          colSend({ type: 'doc-y', docId: col.id, data: colBytesToB64(B.encoding.toUint8Array(enc)) });
+          colYSendAwareness(ed);
+        } catch (e) {}
+      }
+      return true;
+    }
+    try {
+      const ydoc = new B.Y.Doc();
+      const ytext = ydoc.getText('markdown');
+      if (typeof snap.yState === 'string' && snap.yState) {
+        try { B.Y.applyUpdate(ydoc, colB64ToBytes(snap.yState), 'snapshot'); } catch (e) {}
+      } else if (snap.markdown) {
+        ytext.insert(0, String(snap.markdown));
+      }
+      const awareness = new B.awarenessProtocol.Awareness(ydoc);
+      if (awareness._checkInterval && awareness._checkInterval.unref) awareness._checkInterval.unref();
+      awareness.setLocalState({ user: colYLocalUser(ed), cursor: null });
+      col.ydoc = ydoc; col.ytext = ytext; col.awareness = awareness;
+      col.yjs = true; col.ySynced = true; col.yPendingPos = null;
+      ydoc.on('beforeTransaction', (tr) => {
+        if (!tr || tr.origin === 'local') return;
+        try {
+          const ta = ui.ta;
+          if (ta && ta.setSelectionRange && ta.selectionStart != null) {
+            const len = ytext.length;
+            const a = B.Y.createRelativePositionFromTypeIndex(ytext, Math.max(0, Math.min(ta.selectionStart, len)), 0);
+            const h = B.Y.createRelativePositionFromTypeIndex(ytext, Math.max(0, Math.min(ta.selectionEnd, len)), 0);
+            col.yPendingPos = { a: JSON.parse(JSON.stringify(a)), h: JSON.parse(JSON.stringify(h)) };
+          }
+        } catch (e) {}
+      });
+      ytext.observe(() => {
+        if (ed.destroyed || !ed.col || ed.col !== col) return;
+        const next = ytext.toString();
+        const ta2 = ui.ta;
+        if (ta2 && ta2.value !== next) {
+          const pos = col.yPendingPos;
+          ta2.value = next;
+          if (pos) {
+            try {
+              const ap = B.Y.createAbsolutePositionFromRelativePosition(B.Y.createRelativePositionFromJSON(pos.a), ydoc);
+              const hp = B.Y.createAbsolutePositionFromRelativePosition(B.Y.createRelativePositionFromJSON(pos.h), ydoc);
+              if (ap && hp) ta2.setSelectionRange(Math.min(ap.index, next.length), Math.min(hp.index, next.length));
+            } catch (e) {}
+          }
+        }
+        col.yPendingPos = null;
+        const prevLines = col.lines && col.lines.length ? col.lines : colNormalizeLines(null, '');
+        col.lines = diffLines(prevLines, next).lines;
+        if (ed.server) ed.server.markdown = next;
+        if (ui.updatePreviewSoon) ui.updatePreviewSoon(); else if (ui.updatePreview) ui.updatePreview();
+        if (ui.updateSlash) ui.updateSlash();
+        colRenderPresence(ed);
+        collabRenderRemoteCursors(ed);
+      });
+      awareness.on('change', () => {
+        if (ed.destroyed || !ed.col || ed.col !== col) return;
+        colRenderPresence(ed);
+        collabRenderRemoteCursors(ed);
+      });
+      if (col.joined) {
+        try { colSend({ type: 'doc-y', docId: col.id, data: colBytesToB64(colYEncodeSyncStep1(ydoc)) }); } catch (e) {}
+        colYSendAwareness(ed);
+      }
+      return true;
+    } catch (e) {
+      col.yjs = false; col.ydoc = null; col.ytext = null; col.awareness = null;
+      return false;
+    }
+  }
+  function colYApplyIncoming(ed, d) {
+    const col = ed && ed.col;
+    const B = colYBundle();
+    if (!col || !B || !col.yjs || !col.ydoc) return false;
+    let bytes;
+    try { bytes = colB64ToBytes(d.data); } catch (e) { return true; }
+    try {
+      const dec = B.decoding.createDecoder(bytes);
+      const msgType = B.decoding.readVarUint(dec);
+      if (msgType === 0) {
+        const syncType = B.decoding.readVarUint(dec);
+        if (syncType === 0) {
+          const enc = B.encoding.createEncoder();
+          B.encoding.writeVarUint(enc, 0);
+          B.syncProtocol.readSyncStep1(dec, enc, col.ydoc);
+          if (B.encoding.length(enc) > 1) {
+            const data = colBytesToB64(B.encoding.toUint8Array(enc));
+            if (col.joined && col.canEdit) {
+              col.seq = (col.seq || 0) + 1;
+              col.ySeq = (col.ySeq || 0) + 1;
+              const opId = 'ys' + Date.now().toString(36) + '-' + col.seq + '-' + Math.random().toString(36).slice(2, 6);
+              if (colSend({ type: 'doc-y', docId: col.id, opId: opId, data: data })) {
+                col.pending.set(opId, { localRev: ed.rev, at: Date.now(), yBefore: 'full', ySeq: col.ySeq });
+                if (col.pending.size > 200) { const k = col.pending.keys().next().value; col.pending.delete(k); }
+              }
+            } else {
+              colSend({ type: 'doc-y', docId: col.id, data: data });
+            }
+          }
+        } else if (syncType === 1 || syncType === 2) {
+          const upd = B.decoding.readVarUint8Array(dec);
+          if (upd && upd.length) {
+            B.Y.applyUpdate(col.ydoc, upd, 'remote');
+            col.ySynced = true;
+          }
+        }
+      } else if (msgType === 1) {
+        const payload = B.decoding.readVarUint8Array(dec);
+        if (payload && payload.length && col.awareness) {
+          B.awarenessProtocol.applyAwarenessUpdate(col.awareness, payload, 'remote');
+        }
+      }
+    } catch (e) {}
+    return true;
+  }
+  function colRefreshComments(ed) {
+    const col = ed && ed.col;
+    if (!col || !col.id || ed.destroyed) return;
+    const id = col.id;
+    try {
+      api('/api/docs/' + encodeURIComponent(id) + '/comments').then((r) => r.json().catch(() => ({}))).then((d) => {
+        if (ed.destroyed || !ed.col || ed.col.id !== id) return;
+        if (Array.isArray(d.comments)) {
+          ed.col.comments = d.comments;
+          ed.col.commentCount = d.comments.filter((c) => c && !c.resolved).length;
+          colUpdateAuxButtons(ed);
+          if (ed.col.commentsSheet && ed.col.commentsSheet.refresh) ed.col.commentsSheet.refresh();
+        }
+      }).catch(() => {});
+    } catch (e) {}
   }
   function colApplyReadonly(ed, canEdit) {
     const col = ed && ed.col;
@@ -1564,6 +1917,14 @@
     try { ui.titleIn.disabled = !canEdit; } catch (e) {}
     try { ui.ta.readOnly = !canEdit; } catch (e) {}
     try { ui.toolbarEl.hidden = !canEdit; } catch (e) {}
+    try {
+      if (col.yjs && col.awareness) {
+        const cur = col.awareness.getLocalState() || {};
+        col.awareness.setLocalState({ user: colYLocalUser(ed), cursor: cur.cursor || null });
+        colYSendAwareness(ed);
+      }
+    } catch (e) {}
+    colUpdateAuxButtons(ed);
     if (ui.setStatus) {
       if (!canEdit) ui.setStatus('فقط خواندنی', '');
       else ui.setStatus(col.isOwner ? 'ذخیره شد' : 'همکار — ذخیره شد', 'saved');
@@ -1580,6 +1941,11 @@
       col.owner = doc.owner || (ed.isOwner ? me : '');
       col.isOwner = ed.isOwner = !!col.owner && col.owner === me;
       col.canEdit = ed.canEdit = !!ed.owner;
+      col.groupId = doc.groupId || null;
+      col.groupName = doc.groupName || null;
+      col.groupRole = doc.groupRole || null;
+      if (Array.isArray(doc.comments)) col.comments = doc.comments.slice();
+      col.commentCount = Number.isFinite(Number(doc.commentCount)) ? Number(doc.commentCount) : col.comments.filter((c) => c && !c.resolved).length;
     } else {
       col.id = ed.id || null;
       col.isOwner = ed.isOwner = true;
@@ -1589,8 +1955,10 @@
     col.destroyed = false;
     C.activeEd = ed;
     colUpdateShareBtn(ed);
+    colUpdateAuxButtons(ed);
     colRenderPresence(ed);
     if (col.id && !col.joined && !col.joining) colJoin(ed);
+    if (col.id) colRefreshComments(ed);
   }
   function colJoin(ed) {
     const col = ed && ed.col;
@@ -1610,12 +1978,15 @@
     if (col.id && col.joined) { try { colSend({ type: 'doc-leave', docId: col.id }); } catch (e) {} }
     col.destroyed = true;
     col.joined = false; col.joining = false;
+    colYDestroy(ed);
     if (col.cursorTimer) { clearTimeout(col.cursorTimer); col.cursorTimer = null; }
     if (col.titleTimer) { clearTimeout(col.titleTimer); col.titleTimer = null; }
     if (col.activityTimer) { clearTimeout(col.activityTimer); col.activityTimer = null; }
     if (col.joinTimer) { clearTimeout(col.joinTimer); col.joinTimer = null; }
     if (col.pending) col.pending.clear();
     if (col.shareSheet && col.shareSheet.close) { try { col.shareSheet.close(); } catch (e) {} }
+    if (col.historySheet && col.historySheet.close) { try { col.historySheet.close(); } catch (e) {} }
+    if (col.commentsSheet && col.commentsSheet.close) { try { col.commentsSheet.close(); } catch (e) {} }
     colResolveFlush(ed);
     if (C.activeEd === ed) C.activeEd = null;
   }
@@ -1629,17 +2000,26 @@
       col.isOwner = ed.isOwner = !!col.owner && col.owner === colMyName();
       col.collaborators = Array.isArray(doc.collaborators) ? doc.collaborators.slice() : [];
       col.canEdit = true;
+      col.groupId = doc.groupId || null;
+      col.groupName = doc.groupName || null;
+      col.groupRole = doc.groupRole || null;
       colUpdateShareBtn(ed);
+      colUpdateAuxButtons(ed);
       if (!col.joined && !col.joining) colJoin(ed);
+      colRefreshComments(ed);
     } else {
       col.lines = colNormalizeLines(doc.lines, doc.markdown || '');
+      if (Array.isArray(doc.comments)) col.comments = doc.comments.slice();
       if (col.pending) col.pending.clear();
       colResolveFlush(ed);
+      colUpdateAuxButtons(ed);
     }
   }
   function collabFlush(ed) {
     const col = ed && ed.col;
-    if (!col || !col.joined || !col.pending || !col.pending.size) return Promise.resolve(true);
+    if (!col) return Promise.resolve(true);
+    try { if (col.yjs && col.joined && col.yUnsentBefore) colYFlushSend(ed); } catch (e) {}
+    if (!col.joined || !col.pending || !col.pending.size) return Promise.resolve(true);
     return new Promise((resolve) => {
       let done = false;
       const fin = () => {
@@ -1758,6 +2138,10 @@
     if (!col || ed.destroyed || !col.id || !col.joined || !col.canEdit) return;
     const ta = ed.ui && ed.ui.ta;
     if (!ta) return;
+    if (col.yjs && col.ytext && colYBundle()) {
+      colYPushLocalText(ed, ta.value || '');
+      return;
+    }
     const d = diffLines(col.lines, ta.value || '');
     col.lines = d.lines;
     if (d.ops.length) colSendOps(ed, d.ops);
@@ -1781,13 +2165,18 @@
     col.cursorTimer = setTimeout(() => {
       col.cursorTimer = null;
       if (ed.destroyed || !ed.col || !ed.col.joined) return;
-      const lines = ed.col.lines || [];
-      if (!lines.length) return;
-      const pos = colPosToLine(lines, ta.selectionStart || 0);
-      const key = pos.id + ':' + pos.off;
-      if (key === col.lastCursorKey) return;
-      col.lastCursorKey = key;
-      colSend({ type: 'doc-cursor', docId: col.id, lineId: pos.id, offset: pos.off });
+      const key = (ta.selectionStart || 0) + ':' + (ta.selectionEnd || 0);
+      if (key !== col.lastCursorKey) {
+        col.lastCursorKey = key;
+        if (col.yjs) {
+          try { colYUpdateLocalCursor(ed); } catch (e) {}
+        }
+        const lines = ed.col.lines || [];
+        if (lines.length) {
+          const pos = colPosToLine(lines, ta.selectionStart || 0);
+          colSend({ type: 'doc-cursor', docId: col.id, lineId: pos.id, offset: pos.off });
+        }
+      }
     }, 180);
   }
   function applyRemoteOps(ed, ops) {
@@ -1844,6 +2233,9 @@
     col.owner = snap.owner || col.owner;
     col.isOwner = ed.isOwner = !!col.owner && col.owner === colMyName();
     col.collaborators = Array.isArray(snap.collaborators) ? snap.collaborators.slice() : [];
+    if (snap.groupId !== undefined) col.groupId = snap.groupId || null;
+    if (snap.groupName !== undefined) col.groupName = snap.groupName || null;
+    if (snap.groupRole !== undefined) col.groupRole = snap.groupRole || null;
     col.joined = true;
     col.joining = false;
     if (col.joinTimer) { clearTimeout(col.joinTimer); col.joinTimer = null; }
@@ -1851,36 +2243,63 @@
     ed.server = Object.assign({}, ed.server || {}, {
       id: col.id, title: snap.title, markdown: snap.markdown || '', owner: col.owner,
       collaborators: col.collaborators.slice(), rev: snap.rev, updatedAt: snap.updatedAt,
+      groupId: col.groupId, groupName: col.groupName, groupRole: col.groupRole,
     });
     if (ui.titleIn && String(ui.titleIn.value || '') !== String(snap.title || '')) {
       if (document.activeElement !== ui.titleIn || !localDirty) ui.titleIn.value = snap.title || '';
     }
     colApplyReadonly(ed, snap.canEdit !== false);
+    const yBound = colYBind(ed, snap);
     if (localDirty) {
       /* keep unsaved local edits (e.g. offline/reconnect) and push them on top */
-      const df = diffLines(snapLines, (ui.ta && ui.ta.value) || '');
-      col.lines = df.lines;
-      if (ui.ta) {
-        const next = df.lines.map((l) => l.text).join('\n');
-        if (ui.ta.value !== next) { ui.ta.value = next; colRestoreSel(ui.ta, df.lines, anchor); }
+      if (yBound && col.yjs) {
+        const df = diffLines(snapLines, (ui.ta && ui.ta.value) || '');
+        col.lines = df.lines;
+        colYPushLocalText(ed, (ui.ta && ui.ta.value) || '');
+      } else {
+        const df = diffLines(snapLines, (ui.ta && ui.ta.value) || '');
+        col.lines = df.lines;
+        if (ui.ta) {
+          const next = df.lines.map((l) => l.text).join('\n');
+          if (ui.ta.value !== next) { ui.ta.value = next; colRestoreSel(ui.ta, df.lines, anchor); }
+        }
+        if (df.ops.length) colSendOps(ed, df.ops);
       }
-      if (df.ops.length) colSendOps(ed, df.ops);
     } else {
-      col.lines = snapLines;
-      if (ui.ta) {
+      let nextLines = snapLines;
+      if (yBound && col.yjs && col.ytext) {
+        const yText = col.ytext.toString();
+        nextLines = diffLines(snapLines, yText).lines;
+        if (ui.ta && ui.ta.value !== yText) {
+          ui.ta.value = yText;
+          colRestoreSel(ui.ta, nextLines, anchor);
+        }
+      } else if (ui.ta) {
         const next = snapLines.map((l) => l.text).join('\n');
         if (ui.ta.value !== next) {
           ui.ta.value = next;
           colRestoreSel(ui.ta, snapLines, anchor);
         }
       }
+      col.lines = nextLines;
       ed.savedRev = ed.rev;
       clearDraft(col.id);
-      if (ui.setStatus) ui.setStatus(col.isOwner ? 'ذخیره شد' : 'همکار — ذخیره شد', 'saved');
+      if (ui.setStatus) {
+        if (!col.canEdit) ui.setStatus('فقط خواندنی', '');
+        else ui.setStatus(col.isOwner ? 'ذخیره شد' : 'همکار — ذخیره شد', 'saved');
+      }
     }
-    updateDocCache({ id: col.id, owner: col.owner, title: snap.title || 'بدون عنوان', summary: snap.summary || '', createdAt: (ed.server && ed.server.createdAt) || 0, updatedAt: snap.updatedAt || Date.now() });
+    updateDocCache({
+      id: col.id, owner: col.owner, title: snap.title || 'بدون عنوان', summary: snap.summary || '',
+      createdAt: (ed.server && ed.server.createdAt) || 0, updatedAt: snap.updatedAt || Date.now(),
+      canEdit: !!col.canEdit, isOwner: !!col.isOwner, groupId: col.groupId || null,
+      groupName: col.groupName || null, groupRole: col.groupRole || null,
+    });
     if (ui.updatePreview) ui.updatePreview();
     if (col.shareSheet && col.shareSheet.refresh) col.shareSheet.refresh();
+    colUpdateShareBtn(ed);
+    colUpdateAuxButtons(ed);
+    colRefreshComments(ed);
   }
   function colOnRemoteOp(ed, d) {
     const col = ed && ed.col;
@@ -1890,27 +2309,66 @@
     const ops = Array.isArray(d.ops) ? d.ops : [];
     let newTitle = null;
     for (const op of ops) if (op && op.kind === 'title') newTitle = String(op.title == null ? '' : op.title);
-    applyRemoteOps(ed, ops);
+    if (!col.yjs) applyRemoteOps(ed, ops);
     if (ed.server && Number.isInteger(d.rev)) ed.server.rev = d.rev;
     if (newTitle != null) {
       if (document.activeElement !== ui.titleIn) {
         ui.titleIn.value = newTitle;
         if (ed.server) ed.server.title = newTitle;
       }
-      updateDocCache({ id: col.id, owner: col.owner, title: newTitle, summary: d.summary || '', createdAt: (ed.server && ed.server.createdAt) || 0, updatedAt: d.updatedAt || Date.now() });
+      updateDocCache({ id: col.id, owner: col.owner, title: newTitle, summary: d.summary || '', createdAt: (ed.server && ed.server.createdAt) || 0, updatedAt: d.updatedAt || Date.now(), canEdit: !!col.canEdit, isOwner: !!col.isOwner, groupId: col.groupId || null, groupName: col.groupName || null, groupRole: col.groupRole || null });
     }
     col.activity = col.activity || {};
     col.activity[d.by] = Date.now();
     colScheduleActivity(ed);
     colRenderPresence(ed);
     collabRenderRemoteCursors(ed);
-    if (ui.updatePreviewSoon) ui.updatePreviewSoon();
-    else if (ui.updatePreview) ui.updatePreview();
+    if (!col.yjs) {
+      if (ui.updatePreviewSoon) ui.updatePreviewSoon();
+      else if (ui.updatePreview) ui.updatePreview();
+    }
   }
   function colOnReload(ed, d) {
     const col = ed && ed.col;
     const ui = ed && ed.ui;
     if (!col || !ui) return;
+    if (col.yjs && col.ytext && col.ydoc) {
+      col.owner = d.owner || col.owner;
+      col.isOwner = ed.isOwner = !!col.owner && col.owner === colMyName();
+      if (Array.isArray(d.collaborators)) col.collaborators = d.collaborators.slice();
+      if (d.groupId !== undefined) col.groupId = d.groupId || null;
+      if (d.groupRole !== undefined) col.groupRole = d.groupRole || null;
+      if (ed.server) Object.assign(ed.server, { title: d.title, markdown: d.markdown || '', rev: d.rev, updatedAt: d.updatedAt, collaborators: col.collaborators.slice(), groupId: col.groupId, groupRole: col.groupRole });
+      if (document.activeElement !== ui.titleIn) ui.titleIn.value = d.title || '';
+      if (col.pending) col.pending.clear();
+      colResolveFlush(ed);
+      ed.savedRev = ed.rev;
+      const target = String(d.markdown || '');
+      if (col.ytext.toString() !== target) {
+        /* Out-of-band REST write raced our CRDT state: re-sync from the authoritative snapshot. */
+        colYDestroy(ed);
+        col.joined = false;
+        col.joining = false;
+        if (ui.ta) ui.ta.value = target;
+        col.lines = colNormalizeLines(d.lines, target);
+        ed.rev = 0; ed.savedRev = 0;
+        clearDraft(col.id);
+        if (ui.setStatus) ui.setStatus('در حال همگام‌سازی…', 'saving');
+        colJoin(ed);
+      } else {
+        if (ui.ta && ui.ta.value !== target) ui.ta.value = target;
+        col.lines = diffLines(col.lines, target).lines;
+        if (ui.setStatus) ui.setStatus(col.canEdit ? (col.isOwner ? 'ذخیره شد' : 'همکار — ذخیره شد') : 'فقط خواندنی', col.canEdit ? 'saved' : '');
+      }
+      if (ui.updatePreviewSoon) ui.updatePreviewSoon();
+      else if (ui.updatePreview) ui.updatePreview();
+      colRenderPresence(ed);
+      collabRenderRemoteCursors(ed);
+      if (col.shareSheet && col.shareSheet.refresh) col.shareSheet.refresh();
+      colUpdateAuxButtons(ed);
+      colRefreshComments(ed);
+      return;
+    }
     const oldLines = col.lines && col.lines.length ? col.lines.map((l) => ({ id: l.id, text: l.text })) : [{ id: 'l0', text: '' }];
     const anchor = ui.ta ? colCaptureAnchor(ui.ta, oldLines) : null;
     const localDirty = ed.rev > (ed.savedRev || 0) && !!col.canEdit;
@@ -1957,11 +2415,40 @@
         }
         colResolveFlush(ed);
       }
+    } else if (d.code === 'rate' && col.yjs) {
+      /* Transient rate limit: retry the same CRDT delta shortly instead of losing edits. */
+      const B = colYBundle();
+      let baseline = p && p.yBefore && p.yBefore !== 'full' ? p.yBefore : null;
+      if (!baseline && B && B.Y) {
+        try { baseline = B.Y.encodeStateVector(new B.Y.Doc()); } catch (e) { baseline = null; }
+      }
+      const seq = p && p.ySeq ? p.ySeq : (col.ySeq || 0);
+      col.pending.clear();
+      if (baseline) {
+        if (!col.yRetryBase || seq <= col.yRetryBase.seq) col.yRetryBase = { seq: seq, sv: baseline };
+        if (!col.yRetryTimer) {
+          col.yRetryTimer = setTimeout(() => {
+            col.yRetryTimer = null;
+            if (ed.destroyed || !ed.col || ed.col !== col || !col.joined) return;
+            if (col.yRetryBase && col.yRetryBase.sv) col.yUnsentBefore = col.yRetryBase.sv;
+            col.yRetryBase = null;
+            colYFlushSend(ed);
+          }, 1300);
+        }
+      }
+      if (ed.ui && ed.ui.setStatus) ed.ui.setStatus('کمی آرام‌تر…', 'saving');
     } else {
       if (ed.ui && ed.ui.setStatus) ed.ui.setStatus('ذخیره نشد — ' + (d.error || 'خطا'), 'error');
+      if (d.error) say(d.error);
       col.pending.clear();
       col.joined = false;
       col.joining = false;
+      /* Drop the rejected local CRDT state so the authoritative snapshot replaces it. */
+      if (col.yjs) {
+        colYDestroy(ed);
+        ed.rev = ed.savedRev || 0;
+        clearDraft(col.id);
+      }
       colResolveFlush(ed);
       colJoin(ed);
     }
@@ -2028,6 +2515,13 @@
       txt.appendChild(document.createTextNode(' آنلاین'));
     }
     bar.appendChild(txt);
+    if (col.groupId) {
+      const gp = document.createElement('span');
+      gp.className = 'vx-docs-live-group';
+      gp.textContent = col.groupName ? ('گروه: ' + col.groupName) : 'سند گروهی';
+      gp.title = col.groupRole === 'admin' ? 'مدیر گروه — اجازهٔ ویرایش' : 'عضو گروه — فقط خواندنی';
+      bar.appendChild(gp);
+    }
     if (active.length) {
       const tp = document.createElement('span');
       tp.className = 'vx-docs-live-typing';
@@ -2049,39 +2543,654 @@
     if (!col.joined) return;
     if (ui.bodyEl && ui.bodyEl.classList.contains('mode-preview')) return;
     const me = colMyName();
-    const users = (Array.isArray(col.users) ? col.users : []).filter((u) => u && u.username && u.username !== me && u.cursor && u.cursor.lineId);
-    if (!users.length) return;
     const ta = ui.ta;
     if (!ta || !ta.isConnected || !ui.caretCoords) return;
-    const lines = col.lines || [];
-    if (!lines.length) return;
     let pr;
     try { pr = layer.getBoundingClientRect(); } catch (e) { return; }
-    let count = 0;
-    for (const u of users) {
-      if (count >= 8) break;
+    const items = [];
+    const seen = {};
+    if (col.yjs && col.awareness && col.ydoc && colYBundle()) {
+      const B = colYBundle();
+      try {
+        for (const [, st] of col.awareness.getStates()) {
+          if (!st || !st.user || !st.user.username || st.user.username === me) continue;
+          const cur = st.cursor;
+          if (!cur || !cur.anchor) continue;
+          let abs = null;
+          try { abs = B.Y.createAbsolutePositionFromRelativePosition(B.Y.createRelativePositionFromJSON(cur.anchor), col.ydoc); } catch (e) { abs = null; }
+          if (!abs) continue;
+          const un = st.user.username;
+          seen[un] = 1;
+          items.push({
+            username: un, displayName: st.user.name || un,
+            color: (Number(st.user.color) || colColorIndex(un)) % 6, index: abs.index,
+          });
+        }
+      } catch (e) {}
+    }
+    const lines = col.lines || [];
+    for (const u of (Array.isArray(col.users) ? col.users : [])) {
+      if (!u || !u.username || u.username === me || seen[u.username]) continue;
+      if (!(u.cursor && u.cursor.lineId)) continue;
       const idx = lines.findIndex((l) => l.id === u.cursor.lineId);
       if (idx < 0) continue;
       const off = Math.max(0, Math.min(Number(u.cursor.offset) || 0, lines[idx].text.length));
       let pos = off;
       for (let i = 0; i < idx; i++) pos += lines[i].text.length + 1;
+      items.push({ username: u.username, displayName: u.displayName || u.username, color: colColorIndex(u.username), index: pos });
+    }
+    if (!items.length) return;
+    let count = 0;
+    for (const it of items) {
+      if (count >= 8) break;
       let pt;
-      try { pt = ui.caretCoords(pos); } catch (e) { continue; }
+      try { pt = ui.caretCoords(it.index); } catch (e) { continue; }
       if (!pt) continue;
       const x = pt.left - pr.left;
       const y = pt.top - pr.top;
       if (y < -48 || y > pr.height + 48) continue;
       const mk = document.createElement('div');
-      mk.className = 'vx-doc-rcaret is-c' + colColorIndex(u.username);
+      mk.className = 'vx-doc-rcaret is-c' + it.color;
       mk.style.transform = 'translate3d(' + Math.round(x) + 'px,' + Math.round(y) + 'px,0)';
       mk.style.height = Math.max(14, Math.round(pt.height || 24)) + 'px';
       const lb = document.createElement('span');
       lb.className = 'vx-doc-rcaret-label';
-      lb.textContent = u.displayName || u.username;
+      lb.textContent = it.displayName || it.username;
       mk.appendChild(lb);
       layer.appendChild(mk);
       count++;
     }
+  }
+  /* ── Stage 15: sheet shell, version history, paragraph comments ───────── */
+  function colSheetShell(ed, titleText, ariaLabel, extraCls, slot) {
+    const scrim = document.createElement('div');
+    scrim.className = 'vx-docs-picker-scrim';
+    scrim.setAttribute('role', 'dialog');
+    scrim.setAttribute('aria-modal', 'true');
+    scrim.setAttribute('aria-label', ariaLabel);
+    const panel = document.createElement('div');
+    panel.className = 'vx-docs-picker ' + (extraCls || '') + ' vx-docs-glass';
+    const head = document.createElement('div');
+    head.className = 'vx-docs-picker-head';
+    const h3 = document.createElement('h3');
+    h3.className = 'vx-docs-picker-title';
+    h3.textContent = titleText;
+    const xBtn = document.createElement('button');
+    xBtn.type = 'button';
+    xBtn.className = 'vx-docs-picker-x';
+    xBtn.setAttribute('aria-label', 'بستن');
+    xBtn.setAttribute('title', 'بستن');
+    xBtn.appendChild(iconNode('x'));
+    head.appendChild(h3);
+    head.appendChild(xBtn);
+    panel.appendChild(head);
+    scrim.appendChild(panel);
+    let closed = false;
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+      if (e.key === 'Tab') trapTab(e, panel);
+    };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKey, true);
+      scrim.remove();
+      if (ed.picker === sheetObj) ed.picker = null;
+      if (slot && ed.col && ed.col[slot] === sheetObj) ed.col[slot] = null;
+    };
+    const sheetObj = { close: close, el: scrim, refresh: () => {} };
+    xBtn.onclick = close;
+    scrim.addEventListener('click', (e) => { if (e.target === scrim) close(); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(scrim);
+    paintIcons(scrim);
+    ed.picker = sheetObj;
+    if (slot && ed.col) ed.col[slot] = sheetObj;
+    return { scrim: scrim, panel: panel, head: head, sheetObj: sheetObj, close: close, isClosed: () => closed };
+  }
+  function colParagraphBlocks(text) {
+    const src = String(text == null ? '' : text);
+    const blocks = [];
+    const re = /[^\n](?:[^\n]|\n(?![ \t]*\n))*/g;
+    let m;
+    while ((m = re.exec(src))) {
+      blocks.push({ start: m.index, end: m.index + m[0].length, text: m[0] });
+      if (re.lastIndex === m.index) re.lastIndex++;
+    }
+    return blocks;
+  }
+  function colParagraphAtCursor(ed) {
+    const ta = ed && ed.ui && ed.ui.ta;
+    if (!ta) return 0;
+    const blocks = colParagraphBlocks(ta.value || '');
+    if (!blocks.length) return 0;
+    const pos = Math.max(0, Math.min(Number(ta.selectionStart) || 0, (ta.value || '').length));
+    for (let i = 0; i < blocks.length; i++) {
+      if (pos >= blocks[i].start && pos <= blocks[i].end) return i;
+    }
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (pos >= blocks[i].start) return i;
+    }
+    return 0;
+  }
+  function colParagraphInfo(ed, index) {
+    const ta = ed && ed.ui && ed.ui.ta;
+    const blocks = colParagraphBlocks((ta && ta.value) || '');
+    if (!blocks.length) return { index: 0, quote: '', exists: false };
+    const idx = Math.max(0, Math.min(Number(index) || 0, blocks.length - 1));
+    const quote = blocks[idx].text.replace(/\s+/g, ' ').trim().slice(0, 300);
+    return { index: idx, quote: quote, exists: true, count: blocks.length };
+  }
+  function colVersionSourceLabel(src) {
+    const s = String(src || '');
+    if (s === 'create') return 'ایجاد';
+    if (s === 'init') return 'نسخهٔ اولیه';
+    if (s === 'yjs' || s === 'op') return 'ویرایش زنده';
+    if (s === 'rest' || s === 'edit') return 'ذخیره';
+    if (s === 'restore') return 'بازیابی';
+    return 'ویرایش';
+  }
+  function colApplyDocSnapshotLocal(ed, doc) {
+    if (!ed || ed.destroyed || !doc) return;
+    const ui = ed.ui;
+    if (ui) {
+      if (ui.titleIn) ui.titleIn.value = doc.title || '';
+      if (ui.ta) ui.ta.value = doc.markdown || '';
+      if (ui.updatePreview) ui.updatePreview();
+    }
+    const col = ed.col;
+    if (col) {
+      col.lines = colNormalizeLines(doc.lines, doc.markdown || '');
+      if (Array.isArray(doc.comments)) {
+        col.comments = doc.comments.slice();
+        col.commentCount = col.comments.filter((c) => c && !c.resolved).length;
+      }
+      if (doc.groupId !== undefined) col.groupId = doc.groupId || null;
+      if (doc.groupName !== undefined) col.groupName = doc.groupName || null;
+      if (doc.groupRole !== undefined) col.groupRole = doc.groupRole || null;
+      if (col.yjs) {
+        colYDestroy(ed);
+        col.joined = false;
+        col.joining = false;
+        if (col.id) colJoin(ed);
+      }
+    }
+    if (ed.server) {
+      Object.assign(ed.server, {
+        title: doc.title || 'بدون عنوان', markdown: doc.markdown || '',
+        rev: Number.isInteger(doc.rev) ? doc.rev : ed.server.rev,
+        updatedAt: doc.updatedAt || Date.now(),
+        versionCount: Number(doc.versionCount) || ed.server.versionCount || 0,
+      });
+    }
+    ed.rev = ed.savedRev || 0;
+    if (col && col.id) clearDraft(col.id);
+    if (col && col.commentsSheet && col.commentsSheet.refresh) col.commentsSheet.refresh();
+    colUpdateAuxButtons(ed);
+    updateDocCache(doc);
+  }
+  function openHistorySheet(host) {
+    const ed = host && host.ed ? host.ed : host;
+    if (!ed || ed.destroyed || !ed.col) return null;
+    const docId = ed.col.id || ed.id;
+    if (!docId) return null;
+    const shell = colSheetShell(ed, 'تاریخچهٔ نسخه‌ها', 'تاریخچهٔ نسخه‌ها', 'vx-docs-history-sheet', 'historySheet');
+    const panel = shell.panel;
+    const close = shell.close;
+    const note = document.createElement('div');
+    note.className = 'vx-docs-collab-note';
+    note.textContent = 'زمان‌نما را جابه‌جا کنید تا نسخه‌های سند را ببینید. بازیابی، نسخهٔ انتخاب‌شده را به‌عنوان یک تغییر تازه ثبت می‌کند.';
+    const timeWrap = document.createElement('div');
+    timeWrap.className = 'vx-docs-history-slider-wrap';
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.className = 'vx-docs-history-slider';
+    slider.min = '0';
+    slider.max = '0';
+    slider.step = '1';
+    slider.value = '0';
+    slider.setAttribute('aria-label', 'زمان نسخه‌های سند');
+    const whenEl = document.createElement('div');
+    whenEl.className = 'vx-docs-history-when';
+    whenEl.textContent = 'در حال بارگذاری نسخه‌ها…';
+    timeWrap.appendChild(slider);
+    timeWrap.appendChild(whenEl);
+    const list = document.createElement('div');
+    list.className = 'vx-docs-history-list vx-docs-picker-list';
+    const previewWrap = document.createElement('div');
+    previewWrap.className = 'vx-docs-history-preview-wrap';
+    const previewLabel = document.createElement('div');
+    previewLabel.className = 'vx-docs-history-preview-label';
+    previewLabel.textContent = 'پیش‌نمایش نسخه';
+    const previewMeta = document.createElement('div');
+    previewMeta.className = 'vx-docs-history-preview-meta';
+    const preview = document.createElement('pre');
+    preview.className = 'vx-docs-history-preview';
+    preview.setAttribute('dir', 'auto');
+    preview.textContent = '';
+    previewWrap.appendChild(previewLabel);
+    previewWrap.appendChild(previewMeta);
+    previewWrap.appendChild(preview);
+    const foot = document.createElement('div');
+    foot.className = 'vx-docs-sheet-foot';
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.className = 'vx-docs-sheet-btn is-primary';
+    restoreBtn.appendChild(iconNode('rotate-ccw'));
+    const restoreTxt = document.createElement('span');
+    restoreTxt.textContent = 'بازیابی این نسخه';
+    restoreBtn.appendChild(restoreTxt);
+    foot.appendChild(restoreBtn);
+    panel.appendChild(note);
+    panel.appendChild(timeWrap);
+    panel.appendChild(list);
+    panel.appendChild(previewWrap);
+    panel.appendChild(foot);
+    paintIcons(panel);
+    let versions = [];
+    let selected = -1;
+    let loading = true;
+    let restoring = false;
+    let previewSeq = 0;
+    const cache = new Map();
+    function canRestore() { return !!(ed.col && ed.col.canEdit) && !ed.destroyed; }
+    function updateRestoreBtn() {
+      const v = selected >= 0 ? versions[selected] : null;
+      restoreBtn.disabled = restoring || !v || !canRestore();
+      restoreTxt.textContent = restoring ? 'در حال بازیابی…' : 'بازیابی این نسخه';
+      if (v && !canRestore()) restoreBtn.title = 'فقط خواندنی — امکان بازیابی ندارید';
+      else restoreBtn.title = '';
+    }
+    function renderList() {
+      list.textContent = '';
+      if (!versions.length) {
+        const empty = document.createElement('div');
+        empty.className = 'vx-docs-picker-empty';
+        empty.textContent = loading ? 'در حال بارگذاری نسخه‌ها…' : 'هنوز نسخه‌ای ثبت نشده است';
+        list.appendChild(empty);
+        return;
+      }
+      versions.forEach((v, i) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'vx-docs-history-item' + (i === selected ? ' is-active' : '');
+        btn.setAttribute('aria-pressed', i === selected ? 'true' : 'false');
+        const ic = document.createElement('span');
+        ic.className = 'vx-docs-history-item-ic';
+        ic.appendChild(iconNode('clock'));
+        const txt = document.createElement('span');
+        txt.className = 'vx-docs-history-item-txt';
+        const t1 = document.createElement('span');
+        t1.className = 'vx-docs-history-item-title';
+        const who = v.by ? colUserDisplayShort(v.by) : '';
+        t1.textContent = 'نسخهٔ ' + toFa(i + 1) + (who ? (' · ' + who) : '');
+        const t2 = document.createElement('span');
+        t2.className = 'vx-docs-history-item-sub';
+        t2.textContent = (v.ts ? fmtWhen(v.ts) : '') + ' · ' + colVersionSourceLabel(v.source);
+        txt.appendChild(t1);
+        txt.appendChild(t2);
+        btn.appendChild(ic);
+        btn.appendChild(txt);
+        btn.addEventListener('click', () => select(i));
+        list.appendChild(btn);
+      });
+    }
+    function colUserDisplayShort(un) {
+      const info = colUserInfo(un);
+      return (info && (info.displayName || info.username)) || un;
+    }
+    async function select(i) {
+      if (!versions.length) return;
+      selected = Math.max(0, Math.min(i, versions.length - 1));
+      slider.value = String(selected);
+      const v = versions[selected];
+      const pos = (selected + 1) + ' از ' + versions.length;
+      whenEl.textContent = (v && v.ts ? fmtWhen(v.ts) : '') + ' · ' + pos;
+      renderList();
+      updateRestoreBtn();
+      const seq = ++previewSeq;
+      let full = cache.get(v.id);
+      if (!full) {
+        previewMeta.textContent = 'در حال بارگذاری…';
+        try {
+          const r = await api('/api/docs/' + encodeURIComponent(docId) + '/versions/' + encodeURIComponent(v.id));
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || !d.version) throw new Error((d && d.error) || 'نسخه بارگذاری نشد');
+          full = d.version;
+          cache.set(v.id, full);
+        } catch (e) {
+          if (seq !== previewSeq || shell.isClosed()) return;
+          previewMeta.textContent = (e && e.message) || 'خطای شبکه';
+          preview.textContent = '';
+          return;
+        }
+      }
+      if (seq !== previewSeq || shell.isClosed()) return;
+      previewMeta.textContent = (full.title || 'بدون عنوان') + (full.by ? (' · ' + colUserDisplayShort(full.by)) : '') + (full.ts ? (' · ' + fmtWhen(full.ts)) : '');
+      preview.textContent = String(full.markdown || '') || 'این نسخه خالی است.';
+    }
+    slider.addEventListener('input', () => { select(Number(slider.value) || 0); });
+    restoreBtn.onclick = async () => {
+      if (restoring || !canRestore() || selected < 0 || !versions[selected]) return;
+      const v = versions[selected];
+      let ok = true;
+      try {
+        if (window.VXShared && typeof window.VXShared.confirmDialog === 'function') {
+          ok = await window.VXShared.confirmDialog({
+            title: 'بازیابی نسخه',
+            text: 'نسخهٔ «' + (v.title || 'بدون عنوان') + '» جایگزین متن فعلی سند می‌شود. متن فعلی در تاریخچه می‌ماند.',
+            ok: 'بازیابی', cancel: 'انصراف', danger: true,
+          });
+        }
+      } catch (e) { ok = true; }
+      if (!ok || shell.isClosed() || ed.destroyed) return;
+      restoring = true;
+      updateRestoreBtn();
+      try {
+        const r = await api('/api/docs/' + encodeURIComponent(docId) + '/versions/' + encodeURIComponent(v.id) + '/restore', { method: 'POST', body: JSON.stringify({}) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.doc) throw new Error((d && d.error) || 'بازیابی ناموفق بود');
+        if (!(ed.col && ed.col.joined && ed.col.yjs)) colApplyDocSnapshotLocal(ed, d.doc);
+        else if (ed.server) { ed.server.versionCount = Number(d.doc.versionCount) || ed.server.versionCount || 0; }
+        say('نسخه بازیابی شد');
+        close();
+      } catch (e) {
+        restoring = false;
+        updateRestoreBtn();
+        say((e && e.message) || 'بازیابی ناموفق بود');
+      }
+    };
+    shell.sheetObj.refresh = () => { if (!shell.isClosed()) renderList(); };
+    renderList();
+    updateRestoreBtn();
+    (async () => {
+      try {
+        const r = await api('/api/docs/' + encodeURIComponent(docId) + '/versions');
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !Array.isArray(d.versions)) throw new Error((d && d.error) || 'تاریخچه بارگذاری نشد');
+        if (shell.isClosed() || ed.destroyed) return;
+        loading = false;
+        versions = d.versions.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        if (ed.server) ed.server.versionCount = versions.length;
+        if (!versions.length) {
+          whenEl.textContent = 'نسخه‌ای ثبت نشده است';
+          renderList();
+          updateRestoreBtn();
+          return;
+        }
+        slider.max = String(versions.length - 1);
+        renderList();
+        await select(versions.length - 1);
+      } catch (e) {
+        loading = false;
+        if (shell.isClosed() || ed.destroyed) return;
+        whenEl.textContent = (e && e.message) || 'تاریخچه بارگذاری نشد';
+        renderList();
+        updateRestoreBtn();
+      }
+    })();
+    return shell.sheetObj;
+  }
+  function openCommentsSheet(host) {
+    const ed = host && host.ed ? host.ed : host;
+    if (!ed || ed.destroyed || !ed.col) return null;
+    const docId = ed.col.id || ed.id;
+    if (!docId) return null;
+    const shell = colSheetShell(ed, 'نظرات پاراگراف‌ها', 'نظرات پاراگراف‌ها', 'vx-docs-comments-sheet', 'commentsSheet');
+    const panel = shell.panel;
+    const note = document.createElement('div');
+    note.className = 'vx-docs-collab-note';
+    note.textContent = 'روی هر پاراگراف می‌توانید نظر بنویسید؛ همهٔ خوانندگان سند نظرها را می‌بینند و نویسنده یا ویرایشگران می‌توانند آن‌ها را حل‌شده علامت بزنند.';
+    const composer = document.createElement('div');
+    composer.className = 'vx-docs-comment-composer';
+    const pRow = document.createElement('div');
+    pRow.className = 'vx-docs-comment-prow';
+    const pLabel = document.createElement('label');
+    pLabel.className = 'vx-docs-comment-plabel';
+    const pTxt = document.createElement('span');
+    pTxt.textContent = 'پاراگراف';
+    const pNum = document.createElement('input');
+    pNum.type = 'number';
+    pNum.className = 'vx-docs-comment-pnum';
+    pNum.min = '0';
+    pNum.max = '4999';
+    pNum.step = '1';
+    pNum.value = '0';
+    pNum.setAttribute('aria-label', 'شمارهٔ پاراگراف');
+    pLabel.appendChild(pTxt);
+    pLabel.appendChild(pNum);
+    const pJump = document.createElement('button');
+    pJump.type = 'button';
+    pJump.className = 'vx-docs-comment-jump';
+    pJump.textContent = 'پاراگراف نشانگر';
+    pJump.title = 'شمارهٔ پاراگراف محل نشانگر را انتخاب کن';
+    pRow.appendChild(pLabel);
+    pRow.appendChild(pJump);
+    const quoteEl = document.createElement('div');
+    quoteEl.className = 'vx-docs-comment-quote';
+    const input = document.createElement('textarea');
+    input.className = 'vx-docs-comment-input';
+    input.rows = 2;
+    input.maxLength = 2000;
+    input.placeholder = 'نظر خود را دربارهٔ این پاراگراف بنویسید…';
+    input.setAttribute('aria-label', 'متن نظر');
+    const sendRow = document.createElement('div');
+    sendRow.className = 'vx-docs-comment-sendrow';
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'vx-docs-sheet-btn is-primary';
+    sendBtn.appendChild(iconNode('send'));
+    const sendTxt = document.createElement('span');
+    sendTxt.textContent = 'افزودن نظر';
+    sendBtn.appendChild(sendTxt);
+    sendRow.appendChild(sendBtn);
+    composer.appendChild(pRow);
+    composer.appendChild(quoteEl);
+    composer.appendChild(input);
+    composer.appendChild(sendRow);
+    const list = document.createElement('div');
+    list.className = 'vx-docs-comments-list vx-docs-picker-list';
+    panel.appendChild(note);
+    panel.appendChild(composer);
+    panel.appendChild(list);
+    paintIcons(panel);
+    let sending = false;
+    let busyId = '';
+    function paragraphValue() {
+      const n = Number(pNum.value);
+      if (!Number.isFinite(n)) return 0;
+      return Math.max(0, Math.min(Math.trunc(n), 4999));
+    }
+    function updateQuote() {
+      const info = colParagraphInfo(ed, paragraphValue());
+      quoteEl.textContent = info.quote ? ('«' + info.quote + (info.quote.length >= 300 ? '…' : '') + '»') : 'این پاراگراف خالی است یا وجود ندارد.';
+      quoteEl.classList.toggle('is-empty', !info.quote);
+    }
+    pNum.addEventListener('input', updateQuote);
+    pJump.addEventListener('click', () => {
+      pNum.value = String(colParagraphAtCursor(ed));
+      updateQuote();
+    });
+    function currentComments() {
+      return Array.isArray(ed.col && ed.col.comments) ? ed.col.comments : [];
+    }
+    function canResolve(c) {
+      const me = colMyName();
+      return !!c && (c.author === me || !!(ed.col && ed.col.canEdit));
+    }
+    function canDelete(c) {
+      const me = colMyName();
+      return !!c && (c.author === me || !!(ed.col && (ed.col.isOwner || ed.col.canEdit)));
+    }
+    function applyComments(comments) {
+      if (!ed.col || ed.destroyed) return;
+      if (Array.isArray(comments)) {
+        ed.col.comments = comments.slice();
+        ed.col.commentCount = ed.col.comments.filter((c) => c && !c.resolved).length;
+      }
+      colUpdateAuxButtons(ed);
+      if (!shell.isClosed()) draw();
+    }
+    async function resolveComment(c, resolved) {
+      if (!c || busyId) return;
+      busyId = c.id;
+      try {
+        const r = await api('/api/docs/' + encodeURIComponent(docId) + '/comments/' + encodeURIComponent(c.id), {
+          method: 'PATCH', body: JSON.stringify({ resolved: !!resolved }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error((d && d.error) || 'تغییر وضعیت نظر ناموفق بود');
+        applyComments(d.comments);
+      } catch (e) { say((e && e.message) || 'تغییر وضعیت نظر ناموفق بود'); }
+      finally { busyId = ''; }
+    }
+    async function deleteComment(c) {
+      if (!c || busyId) return;
+      let ok = true;
+      try {
+        if (window.VXShared && typeof window.VXShared.confirmDialog === 'function') {
+          ok = await window.VXShared.confirmDialog({
+            title: 'حذف نظر', text: 'این نظر برای همیشه حذف می‌شود.',
+            ok: 'حذف', cancel: 'انصراف', danger: true,
+          });
+        }
+      } catch (e) { ok = true; }
+      if (!ok) return;
+      busyId = c.id;
+      try {
+        const r = await api('/api/docs/' + encodeURIComponent(docId) + '/comments/' + encodeURIComponent(c.id), { method: 'DELETE' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error((d && d.error) || 'حذف نظر ناموفق بود');
+        applyComments(d.comments);
+      } catch (e) { say((e && e.message) || 'حذف نظر ناموفق بود'); }
+      finally { busyId = ''; }
+    }
+    async function submitComment() {
+      if (sending || shell.isClosed()) return;
+      const text = String(input.value || '').trim();
+      if (!text) { say('متن نظر را بنویسید'); try { input.focus(); } catch (e) {} return; }
+      if (text.length > 2000) { say('متن نظر بیش از حد طولانی است'); return; }
+      const paragraph = paragraphValue();
+      const info = colParagraphInfo(ed, paragraph);
+      sending = true;
+      sendBtn.disabled = true;
+      sendTxt.textContent = 'در حال ارسال…';
+      try {
+        const r = await api('/api/docs/' + encodeURIComponent(docId) + '/comments', {
+          method: 'POST',
+          body: JSON.stringify({ paragraph: paragraph, quote: info.quote || '', text: text }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error((d && d.error) || 'ثبت نظر ناموفق بود');
+        input.value = '';
+        applyComments(d.comments);
+        say('نظر ثبت شد');
+      } catch (e) {
+        say((e && e.message) || 'ثبت نظر ناموفق بود');
+      } finally {
+        sending = false;
+        sendBtn.disabled = false;
+        sendTxt.textContent = 'افزودن نظر';
+      }
+    }
+    sendBtn.onclick = submitComment;
+    input.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); submitComment(); }
+    });
+    function draw() {
+      if (shell.isClosed()) return;
+      const listEl = list;
+      listEl.textContent = '';
+      const items = currentComments().slice().sort((a, b) => {
+        const ar = a && a.resolved ? 1 : 0, br = b && b.resolved ? 1 : 0;
+        if (ar !== br) return ar - br;
+        return (a.paragraph || 0) - (b.paragraph || 0) || (a.createdAt || 0) - (b.createdAt || 0);
+      });
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'vx-docs-picker-empty';
+        empty.textContent = 'هنوز نظری ثبت نشده است. اولین نظر را دربارهٔ یک پاراگراف بنویسید.';
+        listEl.appendChild(empty);
+        return;
+      }
+      for (const c of items) {
+        if (!c) continue;
+        const card = document.createElement('div');
+        card.className = 'vx-docs-comment' + (c.resolved ? ' is-resolved' : '');
+        const top = document.createElement('div');
+        top.className = 'vx-docs-comment-top';
+        const who = document.createElement('span');
+        who.className = 'vx-docs-comment-author';
+        who.textContent = c.authorName || c.author || 'کاربر';
+        const meta = document.createElement('span');
+        meta.className = 'vx-docs-comment-meta';
+        meta.textContent = 'پاراگراف ' + toFa((Number(c.paragraph) || 0) + 1) + (c.createdAt ? (' · ' + fmtWhen(c.createdAt)) : '');
+        top.appendChild(who);
+        top.appendChild(meta);
+        if (c.resolved) {
+          const badge = document.createElement('span');
+          badge.className = 'vx-docs-comment-resolved';
+          badge.textContent = 'حل‌شده';
+          top.appendChild(badge);
+        }
+        card.appendChild(top);
+        if (c.quote) {
+          const q = document.createElement('div');
+          q.className = 'vx-docs-comment-quote';
+          q.textContent = '«' + c.quote + '»';
+          card.appendChild(q);
+        }
+        const body = document.createElement('div');
+        body.className = 'vx-docs-comment-text';
+        body.setAttribute('dir', 'auto');
+        body.textContent = String(c.text || '');
+        card.appendChild(body);
+        const actions = document.createElement('div');
+        actions.className = 'vx-docs-comment-actions';
+        if (canResolve(c)) {
+          const rb = document.createElement('button');
+          rb.type = 'button';
+          rb.className = 'vx-docs-comment-btn';
+          rb.appendChild(iconNode(c.resolved ? 'rotate-ccw' : 'check'));
+          const rt = document.createElement('span');
+          rt.textContent = c.resolved ? 'بازگشایی' : 'حل شد';
+          rb.appendChild(rt);
+          rb.disabled = !!busyId;
+          rb.onclick = () => resolveComment(c, !c.resolved);
+          actions.appendChild(rb);
+        }
+        if (canDelete(c)) {
+          const db = document.createElement('button');
+          db.type = 'button';
+          db.className = 'vx-docs-comment-btn is-danger';
+          db.appendChild(iconNode('trash-2'));
+          const dt = document.createElement('span');
+          dt.textContent = 'حذف';
+          db.appendChild(dt);
+          db.disabled = !!busyId;
+          db.onclick = () => deleteComment(c);
+          actions.appendChild(db);
+        }
+        if (actions.childNodes.length) card.appendChild(actions);
+        listEl.appendChild(card);
+      }
+      paintIcons(listEl);
+    }
+    shell.sheetObj.refresh = () => { if (!shell.isClosed()) draw(); };
+    draw();
+    const p0 = colParagraphAtCursor(ed);
+    pNum.value = String(p0);
+    updateQuote();
+    (async () => {
+      try {
+        const r = await api('/api/docs/' + encodeURIComponent(docId) + '/comments');
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !Array.isArray(d.comments)) return;
+        if (shell.isClosed() || ed.destroyed) return;
+        applyComments(d.comments);
+      } catch (e) {}
+    })();
+    return shell.sheetObj;
   }
   function openCollabSheet(host) {
     const ed = host && host.ed ? host.ed : host;
@@ -2121,8 +3230,74 @@
     searchWrap.appendChild(searchIn);
     const list = document.createElement('div');
     list.className = 'vx-docs-picker-list vx-docs-collab-list';
+    const groupWrap = document.createElement('div');
+    groupWrap.className = 'vx-docs-group-row';
+    const groupLabel = document.createElement('label');
+    groupLabel.className = 'vx-docs-group-label';
+    groupLabel.textContent = 'گروه سند — اعضای گروه فقط خواندنی، مدیران گروه می‌توانند ویرایش کنند';
+    const groupSel = document.createElement('select');
+    groupSel.className = 'vx-docs-group-select';
+    groupSel.setAttribute('aria-label', 'انتخاب گروه سند');
+    groupLabel.appendChild(groupSel);
+    groupWrap.appendChild(groupLabel);
+    const fillGroups = () => {
+      if (closed) return;
+      const curId = (ed.col && ed.col.groupId) || '';
+      const curName = (ed.col && ed.col.groupName) || '';
+      groupSel.textContent = '';
+      const opt0 = document.createElement('option');
+      opt0.value = '';
+      opt0.textContent = 'بدون گروه';
+      groupSel.appendChild(opt0);
+      const gs = (appState() && Array.isArray(appState().groups)) ? appState().groups : [];
+      let found = false;
+      for (const g of gs) {
+        if (!g || !g.id) continue;
+        const o = document.createElement('option');
+        o.value = g.id;
+        o.textContent = g.name || 'گروه';
+        if (g.id === curId) { found = true; o.selected = true; }
+        groupSel.appendChild(o);
+      }
+      if (curId && !found) {
+        const o = document.createElement('option');
+        o.value = curId;
+        o.textContent = curName || 'گروه فعلی';
+        o.selected = true;
+        groupSel.appendChild(o);
+      }
+      try { groupSel.value = curId; } catch (e) {}
+    };
+    fillGroups();
+    groupSel.addEventListener('change', async () => {
+      if (!ed.col || !ed.col.id) return;
+      const gid = groupSel.value || null;
+      groupSel.disabled = true;
+      try {
+        const r = await api('/api/docs/' + encodeURIComponent(ed.col.id) + '/group', { method: 'PUT', body: JSON.stringify({ groupId: gid }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.doc) throw new Error((d && d.error) || 'ذخیرهٔ گروه ناموفق بود');
+        ed.col.groupId = d.doc.groupId || null;
+        ed.col.groupName = d.doc.groupName || null;
+        ed.col.groupRole = d.doc.groupRole || null;
+        if (ed.server) { ed.server.groupId = ed.col.groupId; ed.server.groupName = ed.col.groupName; ed.server.groupRole = ed.col.groupRole; }
+        say(gid ? 'سند به گروه پیوند شد' : 'پیوند گروه برداشته شد');
+        fillGroups();
+        colRenderPresence(ed);
+        updateDocCache(Object.assign({}, ed.server || {}, {
+          id: ed.col.id, owner: ed.col.owner, canEdit: !!ed.col.canEdit, isOwner: !!ed.col.isOwner,
+          groupId: ed.col.groupId, groupName: ed.col.groupName, groupShared: !!ed.col.groupId,
+        }));
+      } catch (e) {
+        say((e && e.message) || 'ذخیرهٔ گروه ناموفق بود');
+        fillGroups();
+      } finally {
+        groupSel.disabled = false;
+      }
+    });
     panel.appendChild(head);
     panel.appendChild(note);
+    panel.appendChild(groupWrap);
     panel.appendChild(searchWrap);
     panel.appendChild(list);
     scrim.appendChild(panel);
@@ -2212,6 +3387,7 @@
     };
     const render = () => {
       if (closed) return;
+      try { fillGroups(); } catch (e) {}
       list.textContent = '';
       const members = currentMembers();
       const secOwner = document.createElement('div');
@@ -2396,7 +3572,17 @@
       return;
     }
     if (type === 'doc-op') { colOnRemoteOp(ed, d); return; }
+    if (type === 'doc-y') { colYApplyIncoming(ed, d); return; }
     if (type === 'doc-ack') { colHandleAck(ed, d); return; }
+    if (type === 'doc-comments') {
+      if (Array.isArray(d.comments)) {
+        col.comments = d.comments.slice();
+        col.commentCount = col.comments.filter((c) => c && !c.resolved).length;
+        colUpdateAuxButtons(ed);
+        if (col.commentsSheet && col.commentsSheet.refresh) col.commentsSheet.refresh();
+      }
+      return;
+    }
     if (type === 'doc-presence') {
       col.users = Array.isArray(d.users) ? d.users : [];
       colRenderPresence(ed);
@@ -2408,7 +3594,27 @@
       col.collaborators = Array.isArray(d.collaborators) ? d.collaborators.slice() : [];
       col.owner = d.owner || col.owner;
       col.isOwner = ed.isOwner = !!col.owner && col.owner === colMyName();
-      if (ed.server) ed.server.collaborators = col.collaborators.slice();
+      if (d.groupId !== undefined) {
+        col.groupId = d.groupId || null;
+        if (col.groupId) {
+          const gs = (appState() && Array.isArray(appState().groups)) ? appState().groups : [];
+          const g = gs.find((x) => x && x.id === col.groupId);
+          col.groupName = (g && g.name) || (d.groupName !== undefined ? d.groupName : col.groupName) || null;
+        } else {
+          col.groupName = null;
+          col.groupRole = null;
+        }
+      } else if (d.groupName !== undefined) {
+        col.groupName = d.groupName || null;
+      }
+      if (d.groupRole !== undefined) col.groupRole = d.groupRole;
+      if (ed.server) {
+        ed.server.collaborators = col.collaborators.slice();
+        ed.server.groupId = col.groupId;
+        ed.server.groupName = col.groupName;
+        ed.server.groupRole = col.groupRole;
+      }
+      colSyncYLocalUser(ed);
       colUpdateShareBtn(ed);
       colRenderPresence(ed);
       if (col.shareSheet && col.shareSheet.refresh) col.shareSheet.refresh();
@@ -2416,7 +3622,24 @@
     }
     if (type === 'doc-role') {
       if (Array.isArray(d.collaborators)) col.collaborators = d.collaborators.slice();
-      if (ed.server) ed.server.collaborators = col.collaborators.slice();
+      if (d.groupId !== undefined) {
+        col.groupId = d.groupId || null;
+        if (col.groupId) {
+          const gs = (appState() && Array.isArray(appState().groups)) ? appState().groups : [];
+          const g = gs.find((x) => x && x.id === col.groupId);
+          if (g && g.name) col.groupName = g.name;
+        } else {
+          col.groupName = null;
+        }
+      }
+      if (d.groupRole !== undefined) col.groupRole = d.groupRole;
+      else if (d.canEdit) col.groupRole = 'admin';
+      if (ed.server) {
+        ed.server.collaborators = col.collaborators.slice();
+        ed.server.groupId = col.groupId;
+        ed.server.groupName = col.groupName;
+        ed.server.groupRole = col.groupRole;
+      }
       colApplyReadonly(ed, !!d.canEdit);
       colUpdateShareBtn(ed);
       colRenderPresence(ed);
@@ -2437,14 +3660,17 @@
       return;
     }
     if (type === 'doc-error') {
+      const wasJoined = !!col.joined;
       col.joining = false;
-      col.joined = false;
+      /* A rejected join leaves us unjoined; an error for an in-flight frame while we
+         are already in the room must not tear down the live session. */
+      if (!wasJoined) col.joined = false;
       if (d.error) {
         try { if (ed.ui && ed.ui.setStatus) ed.ui.setStatus(d.error, 'error'); } catch (e) {}
         say(d.error);
       }
       colRenderPresence(ed);
-      colResolveFlush(ed);
+      if (!wasJoined) colResolveFlush(ed);
       return;
     }
   }
@@ -2452,6 +3678,16 @@
     const ed = C.activeEd;
     if (!ed || !ed.col) return { active: false };
     const col = ed.col;
+    const yUsers = [];
+    if (col.yjs && col.awareness) {
+      try {
+        for (const [, st] of col.awareness.getStates()) {
+          if (st && st.user && st.user.username) {
+            yUsers.push({ username: st.user.username, name: st.user.name || '', color: Number(st.user.color) || 0, canEdit: !!st.user.canEdit, cursor: st.cursor || null });
+          }
+        }
+      } catch (e) {}
+    }
     return {
       active: true, id: col.id, joined: !!col.joined, canEdit: !!col.canEdit,
       isOwner: !!col.isOwner, pending: col.pending ? col.pending.size : 0,
@@ -2460,6 +3696,16 @@
       collaborators: (col.collaborators || []).slice(),
       savedRev: ed.savedRev, revLocal: ed.rev,
       text: (ed.ui && ed.ui.ta && ed.ui.ta.value) || '',
+      yjs: !!col.yjs, ySynced: !!col.ySynced, yText: (col.ytext && col.ytext.toString()) || '',
+      yUsers: yUsers,
+      groupId: col.groupId || null, groupName: col.groupName || null, groupRole: col.groupRole || null,
+      comments: Array.isArray(col.comments) ? col.comments.length : 0,
+      commentCount: Number(col.commentCount) || 0,
+      versionCount: ed.server && Number(ed.server.versionCount) ? Number(ed.server.versionCount) : 0,
+      canComment: !!(ed.id || col.id),
+      hasHistory: !!(ed.id || col.id),
+      historyOpen: !!(ed.col && ed.col.historySheet),
+      commentsOpen: !!(ed.col && ed.col.commentsSheet),
     };
   }
 
@@ -2470,6 +3716,9 @@
   C.onSocketOpen = onSocketOpen;
   C.onSocketClose = onSocketClose;
   C.openCollabSheet = openCollabSheet;
+  C.openHistorySheet = openHistorySheet;
+  C.openCommentsSheet = openCommentsSheet;
+  C.YjsSupport = colYBundle;
   C.debugState = debugState;
   C.leave = collabLeave;
   window.VXDocCollab = C;

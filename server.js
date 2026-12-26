@@ -30,6 +30,11 @@ function entCap(user, key, dflt) {
 const { AccessToken } = require('livekit-server-sdk');
 const log = require('./server/logger');
 const vxQr = require('./public/qr.js');
+const Y = require('yjs');
+const ySync = require('y-protocols/sync');
+const yAwareness = require('y-protocols/awareness');
+const yEncoding = require('lib0/encoding');
+const yDecoding = require('lib0/decoding');
 
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
@@ -3946,7 +3951,25 @@ const DOC_TITLE_MAX = 120;
 const DOC_COLLAB_MAX = 20;
 const DOC_LINES_MAX = 2000;
 const DOC_OP_TEXT_MAX = 40000;
+const DOC_VERSIONS_MAX = 40;
+const DOC_VERSION_PREVIEW_MAX = 120;
+const DOC_COMMENTS_MAX = 200;
+const DOC_COMMENT_TEXT_MAX = 2000;
+const DOC_COMMENT_QUOTE_MAX = 300;
+const DOC_PARAGRAPH_MAX = 5000;
+const DOC_Y_TEXT = 'markdown';
+const DOC_Y_UPDATE_MAX = 200 * 1024;
+const DOC_Y_FRAME_B64_MAX = 300 * 1024;
+const DOC_Y_STATE_B64_MAX = 300 * 1024;
+const DOC_JOIN_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_JOIN_RATE_MAX || '60', 10) || 60);
+const DOC_OP_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_OP_RATE_MAX || '900', 10) || 900);
+const DOC_Y_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_Y_RATE_MAX || '600', 10) || 600);
+const DOC_Y_AW_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_Y_AW_RATE_MAX || '900', 10) || 900);
+const DOC_CURSOR_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_CURSOR_RATE_MAX || '600', 10) || 600);
+const DOC_COMMENT_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_COMMENT_RATE_MAX || '30', 10) || 30);
+const DOC_RESTORE_RATE_MAX = Math.max(1, parseInt(process.env.VX_DOC_RESTORE_RATE_MAX || '20', 10) || 20);
 const docSubs = new Map(); // docId -> Map<ws, { username, canEdit, cursor }>
+const docYStates = new Map(); // docId -> { ydoc, awareness, owners: Map<clientId, ws>, last }
 let _docSaveTimer = null;
 function scheduleDocSave() {
   if (_docSaveTimer) return;
@@ -3990,21 +4013,49 @@ function ensureDocLines(doc) {
 function docLinesCopy(doc) {
   return ensureDocLines(doc).map((l) => ({ id: l.id, text: l.text }));
 }
+function docColorIndex(un) {
+  const str = String(un || '');
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = ((h * 31) + str.charCodeAt(i)) >>> 0;
+  return h % 6;
+}
+function docGroupOf(doc) {
+  const gid = doc && doc.groupId ? String(doc.groupId).slice(0, 64) : '';
+  if (!gid) return null;
+  return findGroup(gid) || null;
+}
 function canEditDoc(doc, username) {
   if (!doc || !username) return false;
   if (doc.owner === username) return true;
-  return Array.isArray(doc.collaborators) && doc.collaborators.includes(username);
+  if (Array.isArray(doc.collaborators) && doc.collaborators.includes(username)) return true;
+  const g = docGroupOf(doc);
+  if (g && isGroupAdmin(g, username)) return true;
+  return false;
+}
+function docGroupRoleLabel(doc, username) {
+  const g = docGroupOf(doc);
+  if (!g || !username) return null;
+  const m = memberOf(g, username);
+  if (!m) return null;
+  if (m.role === 'owner' || m.role === 'admin') return 'admin';
+  return 'member';
 }
 function docPublic(d, withBody, viewer) {
+  const g = docGroupOf(d);
   const out = {
     id: d.id, owner: d.owner, title: d.title || 'بدون عنوان', summary: d.summary || '',
     createdAt: d.createdAt || 0, updatedAt: d.updatedAt || 0,
     rev: Number.isInteger(d.rev) ? d.rev : 0,
     collaborators: Array.isArray(d.collaborators) ? d.collaborators.slice() : [],
+    groupId: d.groupId || null,
+    groupName: g ? (g.name || 'گروه') : null,
+    commentCount: Array.isArray(d.comments) ? d.comments.filter((c) => c && !c.resolved).length : 0,
+    versionCount: Array.isArray(d.versions) ? d.versions.length : 0,
   };
   if (viewer) {
     out.canEdit = canEditDoc(d, viewer);
     out.isOwner = d.owner === viewer;
+    out.groupRole = docGroupRoleLabel(d, viewer);
   }
   if (withBody) {
     out.markdown = d.markdown || '';
@@ -4016,6 +4067,8 @@ function canReadDoc(doc, username) {
   if (!doc) return false;
   if (doc.owner === username) return true;
   if (Array.isArray(doc.collaborators) && doc.collaborators.includes(username)) return true;
+  const g = docGroupOf(doc);
+  if (g && memberOf(g, username)) return true;
   const u = db.users.find((x) => x.username === username);
   if (u && u.isAdmin) return true;
   for (const fp of (Array.isArray(db.feedPosts) ? db.feedPosts : [])) {
@@ -4029,6 +4082,366 @@ function canReadDoc(doc, username) {
     for (const m of arr) if (m && m.kind === 'doc' && m.doc && m.doc.id === doc.id) return true;
   }
   return false;
+}
+function docComputeLineOps(oldLines, newText, prefix) {
+  const src = (Array.isArray(oldLines) && oldLines.length)
+    ? oldLines.map((l) => ({ id: l.id, text: l.text }))
+    : [{ id: 'l0', text: '' }];
+  const newTexts = String(newText == null ? '' : newText).split('\n');
+  const oldN = src.length, newN = newTexts.length;
+  let p = 0;
+  while (p < oldN && p < newN && src[p].text === newTexts[p]) p++;
+  let s = 0;
+  while (s < (oldN - p) && s < (newN - p) && src[oldN - 1 - s].text === newTexts[newN - 1 - s]) s++;
+  const oldMid = src.slice(p, oldN - s);
+  const newMid = newTexts.slice(p, newN - s);
+  const ops = [];
+  const out = src.slice(0, p).map((l) => ({ id: l.id, text: l.text }));
+  const base = String(prefix || 'y') + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36);
+  const pair = Math.min(oldMid.length, newMid.length);
+  for (let i = 0; i < pair; i++) {
+    const id = oldMid[i].id;
+    if (oldMid[i].text !== newMid[i]) ops.push({ kind: 'line-set', id, text: newMid[i] });
+    out.push({ id, text: newMid[i] });
+  }
+  for (let i = pair; i < oldMid.length; i++) ops.push({ kind: 'line-delete', id: oldMid[i].id });
+  let afterId = out.length ? out[out.length - 1].id : '';
+  for (let i = pair; i < newMid.length; i++) {
+    const id = base + '-' + i + '-' + Math.floor(Math.random() * 46656).toString(36);
+    ops.push({ kind: 'line-insert', afterId: afterId || '', id, text: newMid[i] });
+    out.push({ id, text: newMid[i] });
+    afterId = id;
+  }
+  for (let i = oldN - s; i < oldN; i++) out.push({ id: src[i].id, text: src[i].text });
+  return { ops, lines: out };
+}
+function docPushVersion(doc, by, source, opts) {
+  opts = opts || {};
+  if (!Array.isArray(doc.versions)) doc.versions = [];
+  const title = doc.title || 'بدون عنوان';
+  const markdown = String(doc.markdown || '');
+  const last = doc.versions[doc.versions.length - 1];
+  const ts = Number(opts.ts) || Date.now();
+  const byName = String(by || doc.owner || '').slice(0, 60);
+  const src = String(source || 'edit').slice(0, 24);
+  const rev = Number.isInteger(opts.rev) ? opts.rev : (Number.isInteger(doc.rev) ? doc.rev : 0);
+  if (!opts.force && last && last.title === title && last.markdown === markdown) return null;
+  /* Coalesce rapid keystrokes from the same Yjs editor into one history entry. */
+  if (!opts.force && src === 'yjs' && last && last.source === 'yjs' && last.by === byName && (ts - (last.ts || 0)) < 2500 && last.id) {
+    last.rev = rev; last.title = title; last.markdown = markdown; last.ts = ts;
+    return last;
+  }
+  const v = {
+    id: crypto.randomBytes(8).toString('hex'),
+    rev,
+    title, markdown,
+    ts,
+    by: byName,
+    source: src,
+  };
+  doc.versions.push(v);
+  if (doc.versions.length > DOC_VERSIONS_MAX) doc.versions.splice(0, doc.versions.length - DOC_VERSIONS_MAX);
+  return v;
+}
+function docEnsureHistory(doc) {
+  if (!doc) return [];
+  if (!Array.isArray(doc.versions)) doc.versions = [];
+  if (!doc.versions.length) {
+    docPushVersion(doc, doc.owner || '', 'init', {
+      force: true, ts: doc.createdAt || doc.updatedAt || Date.now(), rev: Number.isInteger(doc.rev) ? doc.rev : 1,
+    });
+  }
+  return doc.versions;
+}
+function docVersionPublic(v) {
+  const md = String((v && v.markdown) || '');
+  return {
+    id: v.id, rev: Number.isInteger(v.rev) ? v.rev : 0, title: v.title || 'بدون عنوان',
+    ts: Number(v.ts) || 0, by: v.by || '', source: v.source || 'edit',
+    size: md.length, preview: docSummaryText(md).slice(0, DOC_VERSION_PREVIEW_MAX),
+  };
+}
+function docVersionFull(v) {
+  return {
+    id: v.id, rev: Number.isInteger(v.rev) ? v.rev : 0, title: v.title || 'بدون عنوان',
+    ts: Number(v.ts) || 0, by: v.by || '', source: v.source || 'edit',
+    markdown: String(v.markdown || ''),
+  };
+}
+function docCommentsPublic(doc) {
+  const arr = Array.isArray(doc && doc.comments) ? doc.comments : [];
+  return arr.map((c) => ({
+    id: c.id, paragraph: c.paragraph, quote: c.quote || '', text: c.text || '',
+    author: c.author || '', authorName: c.authorName || c.author || '',
+    createdAt: c.createdAt || 0, updatedAt: c.updatedAt || c.createdAt || 0,
+    resolved: !!c.resolved, resolvedBy: c.resolvedBy || null, resolvedAt: c.resolvedAt || null,
+  }));
+}
+function docBroadcastComments(doc) {
+  if (!doc || !doc.id) return;
+  docBroadcast(doc.id, { type: 'doc-comments', docId: doc.id, comments: docCommentsPublic(doc) });
+}
+function docUserDisplayName(username) {
+  const u = db.users.find((x) => x.username === username);
+  return (u && (u.displayName || u.username)) || username || '';
+}
+function docB64Encode(u8) {
+  return Buffer.from(u8).toString('base64');
+}
+function docB64Decode(s) {
+  if (typeof s !== 'string' || !s || s.length > DOC_Y_FRAME_B64_MAX) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(s) || s.length % 4 !== 0) return null;
+  let buf;
+  try { buf = Buffer.from(s, 'base64'); } catch (e) { return null; }
+  if (!buf || !buf.length || buf.length > DOC_Y_UPDATE_MAX) return null;
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+function docYEncodeStep1(ydoc) {
+  const enc = yEncoding.createEncoder();
+  yEncoding.writeVarUint(enc, 0);
+  ySync.writeSyncStep1(enc, ydoc);
+  return yEncoding.toUint8Array(enc);
+}
+function docYEncodeStep2(ydoc, sv) {
+  const enc = yEncoding.createEncoder();
+  yEncoding.writeVarUint(enc, 0);
+  ySync.writeSyncStep2(enc, ydoc, sv);
+  return yEncoding.toUint8Array(enc);
+}
+function docYEncodeUpdate(update) {
+  const enc = yEncoding.createEncoder();
+  yEncoding.writeVarUint(enc, 0);
+  ySync.writeUpdate(enc, update);
+  return yEncoding.toUint8Array(enc);
+}
+function docYEncodeAwarenessPayload(payload) {
+  const enc = yEncoding.createEncoder();
+  yEncoding.writeVarUint(enc, 1);
+  yEncoding.writeVarUint8Array(enc, payload);
+  return yEncoding.toUint8Array(enc);
+}
+function docYLoadState(doc) {
+  if (!doc || !doc.id) return null;
+  const key = String(doc.id);
+  const existing = docYStates.get(key);
+  if (existing) { existing.last = Date.now(); return existing; }
+  const ydoc = new Y.Doc();
+  let loaded = false;
+  if (typeof doc.yUpdate === 'string' && doc.yUpdate.length && doc.yUpdate.length <= DOC_Y_STATE_B64_MAX) {
+    try {
+      const raw = Buffer.from(doc.yUpdate, 'base64');
+      if (raw.length && raw.length <= DOC_Y_UPDATE_MAX) { Y.applyUpdate(ydoc, raw); loaded = true; }
+    } catch (e) { loaded = false; }
+  }
+  const loadMd = String(doc.markdown != null
+    ? doc.markdown
+    : (ensureDocLines(doc), docLinesCopy(doc).map((l) => l.text).join('\n')));
+  if (!loaded) {
+    if (loadMd) ydoc.getText(DOC_Y_TEXT).insert(0, loadMd);
+  } else {
+    /* A persisted Y state might be stale (e.g. it exceeded the persistence cap):
+       the REST markdown is authoritative for the plain document body. */
+    const yt = ydoc.getText(DOC_Y_TEXT);
+    if (yt.toString() !== loadMd) {
+      ydoc.transact(() => {
+        if (yt.length) yt.delete(0, yt.length);
+        if (loadMd) yt.insert(0, loadMd);
+      }, 'server-sync');
+    }
+  }
+  const awareness = new yAwareness.Awareness(ydoc);
+  awareness.setLocalState(null);
+  if (awareness._checkInterval && awareness._checkInterval.unref) awareness._checkInterval.unref();
+  const st = { ydoc, awareness, owners: new Map(), last: Date.now() };
+  docYStates.set(key, st);
+  if (typeof doc.yUpdate !== 'string' || !doc.yUpdate) {
+    try { doc.yUpdate = docB64Encode(Y.encodeStateAsUpdate(ydoc)); } catch (e) {}
+  }
+  return st;
+}
+function docYPersist(doc, st) {
+  if (!doc || !st) return;
+  try {
+    const b64 = docB64Encode(Y.encodeStateAsUpdate(st.ydoc));
+    if (b64.length <= DOC_Y_STATE_B64_MAX) doc.yUpdate = b64;
+  } catch (e) {}
+  scheduleDocSave();
+}
+function docYSetMarkdown(st, nextMd) {
+  if (!st) return null;
+  const ytext = st.ydoc.getText(DOC_Y_TEXT);
+  const prev = ytext.toString();
+  if (prev === nextMd) return null;
+  const before = Y.encodeStateVector(st.ydoc);
+  st.ydoc.transact(() => {
+    if (ytext.length) ytext.delete(0, ytext.length);
+    if (nextMd) ytext.insert(0, nextMd);
+  }, 'server-set');
+  return Y.encodeStateAsUpdate(st.ydoc, before);
+}
+function docYRevertText(st, oldMd) {
+  if (!st) return;
+  const ytext = st.ydoc.getText(DOC_Y_TEXT);
+  st.ydoc.transact(() => {
+    if (ytext.length) ytext.delete(0, ytext.length);
+    if (oldMd) ytext.insert(0, oldMd);
+  }, 'server-revert');
+}
+function docYLoadAwarenessItems(bytes) {
+  const dec = yDecoding.createDecoder(bytes);
+  const n = yDecoding.readVarUint(dec);
+  if (n > 64) throw new Error('awareness');
+  const items = [];
+  for (let i = 0; i < n; i++) {
+    const clientId = yDecoding.readVarUint(dec);
+    const clock = yDecoding.readVarUint(dec);
+    const json = yDecoding.readVarString(dec);
+    if (typeof json !== 'string' || json.length > 4096) throw new Error('awareness');
+    let state;
+    try { state = JSON.parse(json); } catch (e) { throw new Error('awareness'); }
+    if (state !== null && (typeof state !== 'object' || Array.isArray(state))) throw new Error('awareness');
+    items.push({ clientId, clock, state });
+  }
+  if (yDecoding.hasContent(dec)) throw new Error('awareness');
+  return items;
+}
+function docYCleanRelPos(p) {
+  if (p === null || p === undefined) return null;
+  if (typeof p !== 'object' || Array.isArray(p)) return null;
+  let s;
+  try { s = JSON.stringify(p); } catch (e) { return null; }
+  if (!s || s.length > 500) return null;
+  const out = {
+    type: (typeof p.type === 'string' || p.type === null) ? p.type : null,
+    tname: (typeof p.tname === 'string') ? p.tname.slice(0, 40) : null,
+    item: null,
+    assoc: (p.assoc === -1) ? -1 : 0,
+  };
+  if (p.item && typeof p.item === 'object' && !Array.isArray(p.item)) {
+    const c = Number(p.item.client), k = Number(p.item.clock);
+    if (!Number.isFinite(c) || !Number.isFinite(k)) return null;
+    out.item = { client: Math.trunc(c), clock: Math.max(0, Math.trunc(k)) };
+  }
+  return out;
+}
+function docYSanitizeAwarenessState(state, username, canEdit) {
+  if (state === null) return null;
+  let cursor = null;
+  if (state && state.cursor && typeof state.cursor === 'object' && !Array.isArray(state.cursor)) {
+    const anchor = docYCleanRelPos(state.cursor.anchor);
+    const head = docYCleanRelPos(state.cursor.head);
+    if (anchor && head) cursor = { anchor, head };
+  }
+  return {
+    user: {
+      username, name: docUserDisplayName(username),
+      color: docColorIndex(username), canEdit: !!canEdit,
+    },
+    cursor,
+  };
+}
+function docYEncodeAwarenessItems(items) {
+  const enc = yEncoding.createEncoder();
+  yEncoding.writeVarUint(enc, items.length);
+  for (const it of items) {
+    yEncoding.writeVarUint(enc, it.clientId);
+    yEncoding.writeVarUint(enc, it.clock);
+    yEncoding.writeVarString(enc, JSON.stringify(it.state));
+  }
+  return yEncoding.toUint8Array(enc);
+}
+function docYApplyClientAwareness(doc, st, ws, entry, bytes) {
+  const rawItems = docYLoadAwarenessItems(bytes);
+  const cleanItems = [];
+  const MAX_AW_CLIENTS_PER_WS = 8;
+  let ownedByWs = 0;
+  for (const owner of st.owners.values()) if (owner === ws) ownedByWs++;
+  for (const it of rawItems) {
+    if (!Number.isFinite(it.clientId) || !Number.isFinite(it.clock)) continue;
+    const owner = st.owners.get(it.clientId);
+    if (owner && owner !== ws) continue; // cannot move another connection's cursor
+    if (!owner) {
+      if (ownedByWs >= MAX_AW_CLIENTS_PER_WS) {
+        /* Evict this connection's oldest registered awareness client ID. */
+        const oldId = [...st.owners.entries()].find(([, o]) => o === ws);
+        if (oldId) {
+          st.owners.delete(oldId[0]);
+          try { yAwareness.removeAwarenessStates(st.awareness, [oldId[0]], 'evict'); } catch (e) {}
+          ownedByWs--;
+        } else continue;
+      }
+      st.owners.set(it.clientId, ws);
+      ownedByWs++;
+    }
+    cleanItems.push({
+      clientId: it.clientId, clock: it.clock,
+      state: docYSanitizeAwarenessState(it.state, entry.username, entry.canEdit),
+    });
+  }
+  if (!cleanItems.length) return null;
+  const sanitized = docYEncodeAwarenessItems(cleanItems);
+  yAwareness.applyAwarenessUpdate(st.awareness, sanitized, 'remote');
+  return docYEncodeAwarenessPayload(sanitized);
+}
+function docYRemoveAwareness(docId, ws) {
+  const st = docYStates.get(String(docId || ''));
+  if (!st) return;
+  const ids = [];
+  for (const [cid, owner] of [...st.owners.entries()]) {
+    if (owner === ws) { st.owners.delete(cid); ids.push(cid); }
+  }
+  if (!ids.length) return;
+  yAwareness.removeAwarenessStates(st.awareness, ids, 'disconnect');
+  try {
+    const payload = yAwareness.encodeAwarenessUpdate(st.awareness, ids);
+    docBroadcast(docId, { type: 'doc-y', docId, data: docB64Encode(docYEncodeAwarenessPayload(payload)), from: 'server' });
+  } catch (e) {}
+}
+function docDeleteYState(docId) {
+  const key = String(docId || '');
+  const st = docYStates.get(key);
+  if (!st) return;
+  docYStates.delete(key);
+  try { if (st.awareness && st.awareness.destroy) st.awareness.destroy(); } catch (e) {}
+  try { if (st.ydoc && st.ydoc.destroy) st.ydoc.destroy(); } catch (e) {}
+}
+function docSyncSubscriptions(doc) {
+  if (!doc || !doc.id) return;
+  const docId = String(doc.id);
+  const map = docSubs.get(docId);
+  if (!map) return;
+  let changed = false;
+  for (const [subWs, info] of [...map.entries()]) {
+    const stillRead = canReadDoc(doc, info.username);
+    const nowEdit = canEditDoc(doc, info.username);
+    if (!stillRead) {
+      map.delete(subWs);
+      docYRemoveAwareness(docId, subWs);
+      wsSend(subWs, { type: 'doc-revoked', docId, reason: 'access' });
+      changed = true;
+    } else if (info.canEdit !== nowEdit) {
+      info.canEdit = nowEdit;
+      wsSend(subWs, {
+        type: 'doc-role', docId, canEdit: nowEdit,
+        collaborators: Array.isArray(doc.collaborators) ? doc.collaborators.slice() : [],
+        groupId: doc.groupId || null,
+        groupRole: docGroupRoleLabel(doc, info.username),
+      });
+      changed = true;
+    }
+  }
+  if (!map.size) docSubs.delete(docId);
+  if (changed) docBroadcastPresence(docId);
+}
+function docSyncGroupDocs(g) {
+  if (!g) return;
+  for (const d of Object.values(db.docs || {})) {
+    if (d && d.groupId === g.id) docSyncSubscriptions(d);
+  }
+}
+function docYSendError(ws, docId, opId, error) {
+  if (opId) wsSend(ws, { type: 'doc-ack', docId, opId, ok: false, error });
+  else wsSend(ws, { type: 'doc-error', docId, error });
 }
 function docApplyOps(doc, ops) {
   if (!Array.isArray(ops) || !ops.length || ops.length > 200) return { ok: false, error: 'عملیات نامعتبر' };
@@ -4121,11 +4534,20 @@ function docBroadcastPresence(docId, exceptWs) {
 app.get('/api/docs', auth, (req, res) => {
   const me = req.user.username;
   const list = Object.values(db.docs || {})
-    .filter((d) => d && (d.owner === me || (Array.isArray(d.collaborators) && d.collaborators.includes(me))))
+    .filter((d) => {
+      if (!d) return false;
+      if (d.owner === me || (Array.isArray(d.collaborators) && d.collaborators.includes(me))) return true;
+      const g = docGroupOf(d);
+      return !!(g && memberOf(g, me));
+    })
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
     .map((d) => {
       const p = docPublic(d, false, me);
-      if (d.owner !== me) p.sharedWithMe = true;
+      if (d.owner !== me) {
+        p.sharedWithMe = true;
+        const g = docGroupOf(d);
+        if (g && memberOf(g, me)) p.groupShared = true;
+      }
       return p;
     });
   res.json({ docs: list });
@@ -4136,12 +4558,25 @@ app.post('/api/docs', auth, (req, res) => {
   const title = String((req.body || {}).title || '').trim().slice(0, DOC_TITLE_MAX) || 'بدون عنوان';
   const markdown = String((req.body || {}).markdown || '');
   if (markdown.length > DOC_MD_MAX) return res.status(413).json({ error: 'متن سند بیش از حد طولانی است' });
+  if (markdown.split('\n').length > DOC_LINES_MAX) return res.status(413).json({ error: 'تعداد خطوط بیش از حد مجاز است' });
+  const gidRaw = String((req.body || {}).groupId || '').trim().slice(0, 64);
+  let groupId = null;
+  if (gidRaw) {
+    const g = findGroup(gidRaw);
+    if (!g) return res.status(400).json({ error: 'گروه پیدا نشد' });
+    if (!memberOf(g, req.user.username) && !req.user.isAdmin) return res.status(403).json({ error: 'عضو این گروه نیستید' });
+    groupId = g.id;
+  }
   const now = Date.now();
   const doc = {
     id: crypto.randomUUID(), owner: req.user.username, title, markdown, summary: docSummaryText(markdown),
     createdAt: now, updatedAt: now, collaborators: [], rev: 1,
     lines: docLinesFromMarkdown(markdown, 'r1'),
+    groupId, comments: [], versions: [],
   };
+  docPushVersion(doc, req.user.username, 'create', { force: true, ts: now, rev: 1 });
+  const st = docYLoadState(doc);
+  docYPersist(doc, st);
   if (!db.docs || typeof db.docs !== 'object') db.docs = {};
   db.docs[doc.id] = doc;
   saveDB();
@@ -4162,6 +4597,8 @@ app.put('/api/docs/:id', auth, (req, res) => {
   const title = String((req.body || {}).title || '').trim().slice(0, DOC_TITLE_MAX) || 'بدون عنوان';
   const markdown = String((req.body || {}).markdown || '');
   if (markdown.length > DOC_MD_MAX) return res.status(413).json({ error: 'متن سند بیش از حد طولانی است' });
+  const mdLines = markdown.split('\n');
+  if (mdLines.length > DOC_LINES_MAX) return res.status(413).json({ error: 'تعداد خطوط بیش از حد مجاز است' });
   doc.title = title;
   doc.markdown = markdown;
   doc.summary = docSummaryText(markdown);
@@ -4169,10 +4606,17 @@ app.put('/api/docs/:id', auth, (req, res) => {
   doc.rev = (Number.isInteger(doc.rev) ? doc.rev : 0) + 1;
   doc.lines = docLinesFromMarkdown(markdown, 'r' + doc.rev);
   if (!Array.isArray(doc.collaborators)) doc.collaborators = [];
+  docPushVersion(doc, req.user.username, 'rest');
+  const st = docYLoadState(doc);
+  const yUpd = docYSetMarkdown(st, markdown);
+  docYPersist(doc, st);
   saveDB();
+  if (yUpd) docBroadcast(doc.id, { type: 'doc-y', docId: doc.id, data: docB64Encode(docYEncodeUpdate(yUpd)), from: req.user.username });
   docBroadcast(doc.id, {
     type: 'doc-reload', docId: doc.id, rev: doc.rev, title: doc.title, markdown: doc.markdown,
     lines: docLinesCopy(doc), updatedAt: doc.updatedAt, by: req.user.username,
+    owner: doc.owner, collaborators: Array.isArray(doc.collaborators) ? doc.collaborators.slice() : [],
+    groupId: doc.groupId || null, hasY: true,
   });
   res.json({ ok: true, doc: docPublic(doc, true, req.user.username) });
 });
@@ -4194,25 +4638,154 @@ app.put('/api/docs/:id/collab', auth, (req, res) => {
     if (list.length > DOC_COLLAB_MAX) return res.status(400).json({ error: 'حداکثر ' + DOC_COLLAB_MAX + ' همکار مجاز است' });
   }
   doc.collaborators = list;
-  const map = docSubs.get(doc.id);
-  if (map) {
-    for (const [subWs, info] of [...map.entries()]) {
-      const stillRead = canReadDoc(doc, info.username);
-      const nowEdit = canEditDoc(doc, info.username);
-      if (!stillRead) {
-        map.delete(subWs);
-        wsSend(subWs, { type: 'doc-revoked', docId: doc.id, reason: 'access' });
-      } else if (info.canEdit !== nowEdit) {
-        info.canEdit = nowEdit;
-        wsSend(subWs, { type: 'doc-role', docId: doc.id, canEdit: nowEdit, collaborators: list.slice() });
-      }
-    }
-    if (!map.size) docSubs.delete(doc.id);
-  }
+  docSyncSubscriptions(doc);
   saveDB();
-  docBroadcast(doc.id, { type: 'doc-members', docId: doc.id, owner: doc.owner, collaborators: list.slice() });
+  docBroadcast(doc.id, {
+    type: 'doc-members', docId: doc.id, owner: doc.owner, collaborators: list.slice(),
+    groupId: doc.groupId || null,
+  });
   docBroadcastPresence(doc.id);
   res.json({ ok: true, doc: docPublic(doc, false, req.user.username) });
+});
+app.put('/api/docs/:id/group', auth, (req, res) => {
+  if (!authRateDbOk('doc-write:' + req.user.username, 60, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (doc.owner !== req.user.username) return res.status(403).json({ error: 'فقط نویسنده می‌تواند گروه سند را تعیین کند' });
+  const gidRaw = String((req.body || {}).groupId == null ? '' : (req.body || {}).groupId).trim().slice(0, 64);
+  let g = null;
+  if (gidRaw) {
+    g = findGroup(gidRaw);
+    if (!g) return res.status(400).json({ error: 'گروه پیدا نشد' });
+    if (!memberOf(g, req.user.username) && !req.user.isAdmin) return res.status(403).json({ error: 'عضو این گروه نیستید' });
+  }
+  doc.groupId = g ? g.id : null;
+  saveDB();
+  docSyncSubscriptions(doc);
+  docBroadcast(doc.id, {
+    type: 'doc-members', docId: doc.id, owner: doc.owner,
+    collaborators: Array.isArray(doc.collaborators) ? doc.collaborators.slice() : [],
+    groupId: doc.groupId || null, groupName: g ? (g.name || 'گروه') : null,
+  });
+  docBroadcastPresence(doc.id);
+  res.json({ ok: true, doc: docPublic(doc, false, req.user.username) });
+});
+app.get('/api/docs/:id/versions', auth, (req, res) => {
+  if (!authRateOk('doc-read:' + req.user.username, 240, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (!canReadDoc(doc, req.user.username)) return res.status(403).json({ error: 'دسترسی به این سند ندارید' });
+  const list = docEnsureHistory(doc);
+  scheduleDocSave();
+  res.json({ versions: list.map(docVersionPublic), currentRev: Number.isInteger(doc.rev) ? doc.rev : 0 });
+});
+app.get('/api/docs/:id/versions/:vid', auth, (req, res) => {
+  if (!authRateOk('doc-read:' + req.user.username, 240, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (!canReadDoc(doc, req.user.username)) return res.status(403).json({ error: 'دسترسی به این سند ندارید' });
+  const list = docEnsureHistory(doc);
+  const v = list.find((x) => x && x.id === String(req.params.vid || ''));
+  if (!v) return res.status(404).json({ error: 'نسخه پیدا نشد' });
+  res.json({ version: docVersionFull(v) });
+});
+app.post('/api/docs/:id/versions/:vid/restore', auth, (req, res) => {
+  if (!authRateDbOk('doc-restore:' + req.user.username, DOC_RESTORE_RATE_MAX, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (!canEditDoc(doc, req.user.username)) return res.status(403).json({ error: 'فقط نویسنده یا همکاران می‌توانند سند را بازیابی کنند' });
+  const list = docEnsureHistory(doc);
+  const v = list.find((x) => x && x.id === String(req.params.vid || ''));
+  if (!v) return res.status(404).json({ error: 'نسخه پیدا نشد' });
+  const md = String(v.markdown || '');
+  if (md.length > DOC_MD_MAX) return res.status(413).json({ error: 'متن سند بیش از حد طولانی است' });
+  if (md.split('\n').length > DOC_LINES_MAX) return res.status(413).json({ error: 'تعداد خطوط بیش از حد مجاز است' });
+  doc.title = String(v.title || 'بدون عنوان').trim().slice(0, DOC_TITLE_MAX) || 'بدون عنوان';
+  doc.markdown = md;
+  doc.summary = docSummaryText(md);
+  doc.updatedAt = Date.now();
+  doc.rev = (Number.isInteger(doc.rev) ? doc.rev : 0) + 1;
+  doc.lines = docLinesFromMarkdown(md, 'rs' + doc.rev);
+  if (!Array.isArray(doc.collaborators)) doc.collaborators = [];
+  docPushVersion(doc, req.user.username, 'restore');
+  const st = docYLoadState(doc);
+  const yUpd = docYSetMarkdown(st, md);
+  docYPersist(doc, st);
+  saveDB();
+  if (yUpd) docBroadcast(doc.id, { type: 'doc-y', docId: doc.id, data: docB64Encode(docYEncodeUpdate(yUpd)), from: req.user.username });
+  docBroadcast(doc.id, {
+    type: 'doc-reload', docId: doc.id, rev: doc.rev, title: doc.title, markdown: doc.markdown,
+    lines: docLinesCopy(doc), updatedAt: doc.updatedAt, by: req.user.username, restoredFrom: v.id, hasY: true,
+    owner: doc.owner, collaborators: Array.isArray(doc.collaborators) ? doc.collaborators.slice() : [],
+    groupId: doc.groupId || null,
+  });
+  res.json({ ok: true, doc: docPublic(doc, true, req.user.username), restoredFrom: v.id });
+});
+app.get('/api/docs/:id/comments', auth, (req, res) => {
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (!canReadDoc(doc, req.user.username)) return res.status(403).json({ error: 'دسترسی به این سند ندارید' });
+  res.json({ comments: docCommentsPublic(doc) });
+});
+app.post('/api/docs/:id/comments', auth, (req, res) => {
+  if (!authRateDbOk('doc-comment:' + req.user.username, DOC_COMMENT_RATE_MAX, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  if (!canReadDoc(doc, req.user.username)) return res.status(403).json({ error: 'دسترسی به این سند ندارید' });
+  const body = req.body || {};
+  const paragraph = Number(body.paragraph);
+  if (!Number.isInteger(paragraph) || paragraph < 0 || paragraph >= DOC_PARAGRAPH_MAX) return res.status(400).json({ error: 'شماره پاراگراف نامعتبر است' });
+  const quote = String(body.quote == null ? '' : body.quote).trim().slice(0, DOC_COMMENT_QUOTE_MAX);
+  const text = String(body.text == null ? '' : body.text).trim();
+  if (!text) return res.status(400).json({ error: 'متن نظر خالی است' });
+  if (text.length > DOC_COMMENT_TEXT_MAX) return res.status(413).json({ error: 'متن نظر بیش از حد طولانی است' });
+  if (!Array.isArray(doc.comments)) doc.comments = [];
+  if (doc.comments.length >= DOC_COMMENTS_MAX) return res.status(400).json({ error: 'حداکثر ' + DOC_COMMENTS_MAX + ' نظر مجاز است' });
+  const now = Date.now();
+  const c = {
+    id: crypto.randomBytes(8).toString('hex'), paragraph, quote, text,
+    author: req.user.username, authorName: docUserDisplayName(req.user.username),
+    createdAt: now, updatedAt: now, resolved: false, resolvedBy: null, resolvedAt: null,
+  };
+  doc.comments.push(c);
+  saveDB();
+  docBroadcastComments(doc);
+  res.json({ ok: true, comment: docCommentsPublic({ comments: [c] })[0], comments: docCommentsPublic(doc) });
+});
+app.patch('/api/docs/:id/comments/:cid', auth, (req, res) => {
+  if (!authRateDbOk('doc-comment:' + req.user.username, DOC_COMMENT_RATE_MAX, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  const arr = Array.isArray(doc.comments) ? doc.comments : [];
+  const c = arr.find((x) => x && x.id === String(req.params.cid || ''));
+  if (!c) return res.status(404).json({ error: 'نظر پیدا نشد' });
+  if (c.author !== req.user.username && !canEditDoc(doc, req.user.username)) return res.status(403).json({ error: 'اجازهٔ تغییر این نظر را ندارید' });
+  const resolved = !!(req.body || {}).resolved;
+  c.resolved = resolved;
+  c.resolvedBy = resolved ? req.user.username : null;
+  c.resolvedAt = resolved ? Date.now() : null;
+  c.updatedAt = Date.now();
+  saveDB();
+  docBroadcastComments(doc);
+  res.json({ ok: true, comment: docCommentsPublic({ comments: [c] })[0], comments: docCommentsPublic(doc) });
+});
+app.delete('/api/docs/:id/comments/:cid', auth, (req, res) => {
+  if (!authRateDbOk('doc-comment:' + req.user.username, DOC_COMMENT_RATE_MAX, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  if ((db.userFlags[req.user.username] || {}).restricted) return res.status(403).json({ error: 'دسترسی شما محدود شده است' });
+  const doc = db.docs && db.docs[String(req.params.id || '')];
+  if (!doc) return res.status(404).json({ error: 'سند پیدا نشد' });
+  const arr = Array.isArray(doc.comments) ? doc.comments : [];
+  const c = arr.find((x) => x && x.id === String(req.params.cid || ''));
+  if (!c) return res.status(404).json({ error: 'نظر پیدا نشد' });
+  if (c.author !== req.user.username && doc.owner !== req.user.username && !canEditDoc(doc, req.user.username)) return res.status(403).json({ error: 'اجازهٔ حذف این نظر را ندارید' });
+  doc.comments = arr.filter((x) => x && x.id !== c.id);
+  saveDB();
+  docBroadcastComments(doc);
+  res.json({ ok: true, comments: docCommentsPublic(doc) });
 });
 app.delete('/api/docs/:id', auth, (req, res) => {
   if (!authRateDbOk('doc-write:' + req.user.username, 60, 60 * 1000)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
@@ -4222,6 +4795,7 @@ app.delete('/api/docs/:id', auth, (req, res) => {
   delete db.docs[doc.id];
   docBroadcast(doc.id, { type: 'doc-deleted', docId: doc.id, by: req.user.username });
   docSubs.delete(doc.id);
+  docDeleteYState(doc.id);
   saveDB();
   res.json({ ok: true });
 });
@@ -7046,6 +7620,7 @@ app.post('/api/groups/:id/join', auth, (req, res) => {
     g.members.push({ username: req.user.username, role: 'member' });
     saveDB();
     broadcastGroups();
+    docSyncGroupDocs(g);
   }
   res.json({ ok: true });
 });
@@ -7057,6 +7632,7 @@ app.post('/api/groups/:id/leave', auth, (req, res) => {
   g.members = g.members.filter((m) => m.username !== req.user.username);
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7068,6 +7644,7 @@ app.post('/api/groups/:id/delete', auth, (req, res) => {
   delete db.messages['group:' + g.id];
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7100,6 +7677,7 @@ app.post('/api/groups/:id/members', auth, (req, res) => {
   saveDB();
   notifyUser(uname, { type: 'added-to', groupId: g.id, name: g.name, type2: g.type });
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7115,6 +7693,7 @@ app.post('/api/groups/:id/role', auth, (req, res) => {
   m.role = role;
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7129,6 +7708,7 @@ app.post('/api/groups/:id/kick', auth, (req, res) => {
   g.members = g.members.filter((x) => x.username !== uname);
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7197,6 +7777,7 @@ app.post('/api/groups/join/:token', auth, (req, res) => {
   if (link) link.uses = (link.uses || 0) + 1;
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true, group: groupPayload });
 });
 
@@ -7478,6 +8059,7 @@ app.post('/api/groups/:id/admins/:username', auth, (req, res) => {
   gsLogPush(g, req.user.username, 'promote', uname);
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7495,6 +8077,7 @@ app.delete('/api/groups/:id/admins/:username', auth, (req, res) => {
   gsLogPush(g, req.user.username, 'demote', uname);
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7623,6 +8206,7 @@ app.post('/api/groups/:id/join-requests/:username', auth, (req, res) => {
   gsLogPush(g, req.user.username, action === 'approve' ? 'join-approve' : 'join-reject', uname);
   saveDB();
   broadcastGroups();
+  if (action === 'approve') docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7651,6 +8235,7 @@ app.post('/api/groups/:id/banned/:username', auth, (req, res) => {
   }
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -7709,6 +8294,7 @@ app.post('/api/groups/:id/transfer', auth, (req, res) => {
   gsLogPush(g, req.user.username, 'transfer', uname);
   saveDB();
   broadcastGroups();
+  docSyncGroupDocs(g);
   res.json({ ok: true });
 });
 
@@ -8823,25 +9409,45 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
-    // ---- Collaborative docs (Stage 8): live line ops + presence ----
-    if (data.type === 'doc-join' || data.type === 'doc-op' || data.type === 'doc-cursor' || data.type === 'doc-leave') {
+    // ---- Collaborative docs (Stage 8 + Stage 15 Yjs): live Yjs sync, legacy line ops, awareness + presence ----
+    if (data.type === 'doc-join' || data.type === 'doc-op' || data.type === 'doc-y' || data.type === 'doc-cursor' || data.type === 'doc-leave') {
       const docId = String(data.docId || '').slice(0, 80);
       const doc = docId && db.docs && db.docs[docId];
       if (!doc) return wsSend(ws, { type: 'doc-error', docId, error: 'سند پیدا نشد' });
       if (data.type === 'doc-join') {
-        if (!wsRateOk(username, 'doc-join', 60, 60 * 1000)) return wsSend(ws, { type: 'doc-error', docId, error: 'درخواست زیاد — کمی صبر کن' });
+        if (!wsRateOk(username, 'doc-join', DOC_JOIN_RATE_MAX, 60 * 1000)) return wsSend(ws, { type: 'doc-error', docId, error: 'درخواست زیاد — کمی صبر کن' });
         if (!canReadDoc(doc, username)) return wsSend(ws, { type: 'doc-error', docId, error: 'دسترسی به این سند ندارید' });
         ensureDocLines(doc);
+        docEnsureHistory(doc);
+        const st = docYLoadState(doc);
+        if (st) docYPersist(doc, st);
+        const canEditNow = canEditDoc(doc, username);
         let map = docSubs.get(docId);
         if (!map) { map = new Map(); docSubs.set(docId, map); }
-        map.set(ws, { username, canEdit: canEditDoc(doc, username), cursor: null });
+        map.set(ws, { username, canEdit: canEditNow, cursor: null });
+        let yStateB64 = '';
+        try {
+          const full = Y.encodeStateAsUpdate(st.ydoc);
+          if (full && full.length && full.length <= DOC_Y_UPDATE_MAX) yStateB64 = docB64Encode(full);
+        } catch (e) {}
         wsSend(ws, {
           type: 'doc-snapshot', docId, rev: Number.isInteger(doc.rev) ? doc.rev : 0,
           title: doc.title || 'بدون عنوان', lines: docLinesCopy(doc), markdown: doc.markdown || '',
           updatedAt: doc.updatedAt || 0, owner: doc.owner,
           collaborators: Array.isArray(doc.collaborators) ? doc.collaborators.slice() : [],
-          canEdit: canEditDoc(doc, username),
+          canEdit: canEditNow, groupId: doc.groupId || null,
+          groupName: (docGroupOf(doc) && docGroupOf(doc).name) || null,
+          groupRole: docGroupRoleLabel(doc, username),
+          hasY: true, yState: yStateB64,
         });
+        try {
+          wsSend(ws, { type: 'doc-y', docId, data: docB64Encode(docYEncodeStep1(st.ydoc)), from: 'server' });
+          const awIds = [...st.awareness.getStates().keys()];
+          if (awIds.length) {
+            const aw = yAwareness.encodeAwarenessUpdate(st.awareness, awIds);
+            wsSend(ws, { type: 'doc-y', docId, data: docB64Encode(docYEncodeAwarenessPayload(aw)), from: 'server' });
+          }
+        } catch (e) {}
         docBroadcastPresence(docId);
         return;
       }
@@ -8850,11 +9456,13 @@ wss.on('connection', (ws, req) => {
       if (!entry) return wsSend(ws, { type: 'doc-error', docId, error: 'ابتدا وارد سند شوید' });
       if (data.type === 'doc-leave') {
         map.delete(ws);
+        docYRemoveAwareness(docId, ws);
         if (!map.size) docSubs.delete(docId);
         else docBroadcastPresence(docId);
         return;
       }
       if (data.type === 'doc-cursor') {
+        if (!wsRateOk(username, 'doc-cursor', DOC_CURSOR_RATE_MAX, 60 * 1000)) return;
         entry.cursor = {
           lineId: String(data.lineId || '').slice(0, 80),
           offset: Math.max(0, Math.min(Number(data.offset) || 0, 100000)),
@@ -8862,20 +9470,118 @@ wss.on('connection', (ws, req) => {
         docBroadcastPresence(docId, ws);
         return;
       }
+      if (data.type === 'doc-y') {
+        const opId = typeof data.opId === 'string' ? data.opId.slice(0, 64) : '';
+        let bytes = null;
+        try { bytes = docB64Decode(data.data); } catch (e) { bytes = null; }
+        if (!bytes) return docYSendError(ws, docId, opId, 'دادهٔ همگام‌سازی نامعتبر است');
+        let st = null;
+        try { st = docYLoadState(doc); } catch (e) { st = null; }
+        if (!st) return docYSendError(ws, docId, opId, 'خطای سند');
+        try {
+          const dec = yDecoding.createDecoder(bytes);
+          const msgType = yDecoding.readVarUint(dec);
+          if (msgType === 0) {
+            if (!wsRateOk(username, 'doc-y', DOC_Y_RATE_MAX, 60 * 1000)) {
+              if (opId) wsSend(ws, { type: 'doc-ack', docId, opId, ok: false, code: 'rate', error: 'کمی آرام‌تر' });
+              return;
+            }
+            const syncType = yDecoding.readVarUint(dec);
+            if (syncType === 0) {
+              const replyEnc = yEncoding.createEncoder();
+              yEncoding.writeVarUint(replyEnc, 0);
+              ySync.readSyncStep1(dec, replyEnc, st.ydoc);
+              if (yEncoding.length(replyEnc) > 1) {
+                wsSend(ws, { type: 'doc-y', docId, data: docB64Encode(yEncoding.toUint8Array(replyEnc)), from: 'server' });
+              }
+              return;
+            }
+            if (syncType !== 1 && syncType !== 2) return docYSendError(ws, docId, opId, 'پیام نامعتبر است');
+            const upd = yDecoding.readVarUint8Array(dec);
+            if (!upd || !upd.length || upd.length > DOC_Y_UPDATE_MAX) return docYSendError(ws, docId, opId, 'به‌روزرسانی نامعتبر است');
+            const oldMd = st.ydoc.getText(DOC_Y_TEXT).toString();
+            let nextMd = '';
+            try {
+              const probe = new Y.Doc();
+              Y.applyUpdate(probe, Y.encodeStateAsUpdate(st.ydoc));
+              Y.applyUpdate(probe, upd);
+              nextMd = probe.getText(DOC_Y_TEXT).toString();
+              probe.destroy();
+            } catch (e) { return docYSendError(ws, docId, opId, 'به‌روزرسانی نامعتبر است'); }
+            /* Read-only viewers answer the server's sync step1 with a no-op update; accept it silently. */
+            if (nextMd === oldMd) {
+              if (opId) wsSend(ws, { type: 'doc-ack', docId, opId, ok: true, rev: Number.isInteger(doc.rev) ? doc.rev : 0, noop: true });
+              return;
+            }
+            if (!canEditDoc(doc, username)) return docYSendError(ws, docId, opId, 'فقط نویسنده یا همکاران می‌توانند ویرایش کنند');
+            if (nextMd.length > DOC_MD_MAX) return docYSendError(ws, docId, opId, 'متن سند بیش از حد طولانی است');
+            if (nextMd.split('\n').length > DOC_LINES_MAX) return docYSendError(ws, docId, opId, 'تعداد خطوط بیش از حد مجاز است');
+            const before = Y.encodeStateVector(st.ydoc);
+            Y.applyUpdate(st.ydoc, upd, 'remote');
+            const delta = Y.encodeStateAsUpdate(st.ydoc, before);
+            const rev = (Number.isInteger(doc.rev) ? doc.rev : 0) + 1;
+            doc.rev = rev;
+            doc.markdown = nextMd;
+            doc.summary = docSummaryText(nextMd);
+            doc.updatedAt = Date.now();
+            const prevLines = docLinesCopy(doc);
+            const computed = docComputeLineOps(prevLines, nextMd, 'y');
+            doc.lines = computed.lines;
+            docPushVersion(doc, username, 'yjs');
+            docYPersist(doc, st);
+            if (opId) wsSend(ws, { type: 'doc-ack', docId, opId, ok: true, rev });
+            if (delta && delta.length) {
+              docBroadcast(docId, { type: 'doc-y', docId, data: docB64Encode(docYEncodeUpdate(delta)), from: username, rev }, ws);
+            }
+            if (computed.ops.length) {
+              const meUser = db.users.find((u) => u.username === username);
+              docBroadcast(docId, {
+                type: 'doc-op', docId, rev, ops: computed.ops, title: doc.title, markdown: doc.markdown,
+                summary: doc.summary, updatedAt: doc.updatedAt, by: username,
+                name: (meUser && (meUser.displayName || meUser.username)) || username, y: true,
+              }, ws);
+            }
+            return;
+          }
+          if (msgType === 1) {
+            if (!wsRateOk(username, 'doc-y-aw', DOC_Y_AW_RATE_MAX, 60 * 1000)) return;
+            const payload = yDecoding.readVarUint8Array(dec);
+            if (!payload || !payload.length || payload.length > 16 * 1024) return docYSendError(ws, docId, opId, 'پیام نامعتبر است');
+            if (yDecoding.hasContent(dec)) return docYSendError(ws, docId, opId, 'پیام نامعتبر است');
+            const outPayload = docYApplyClientAwareness(doc, st, ws, entry, payload);
+            if (outPayload) {
+              docBroadcast(docId, { type: 'doc-y', docId, data: docB64Encode(outPayload), from: username }, ws);
+            }
+            if (opId) wsSend(ws, { type: 'doc-ack', docId, opId, ok: true });
+            return;
+          }
+          return docYSendError(ws, docId, opId, 'پیام نامعتبر است');
+        } catch (e) {
+          return docYSendError(ws, docId, opId, 'پیام همگام‌سازی نامعتبر است');
+        }
+      }
       if (data.type === 'doc-op') {
         const opId = typeof data.opId === 'string' ? data.opId.slice(0, 64) : '';
-        if (!wsRateOk(username, 'doc-op', 900, 60 * 1000)) return wsSend(ws, { type: 'doc-ack', docId, opId, ok: false, error: 'کمی آرام‌تر' });
+        if (!wsRateOk(username, 'doc-op', DOC_OP_RATE_MAX, 60 * 1000)) return wsSend(ws, { type: 'doc-ack', docId, opId, ok: false, error: 'کمی آرام‌تر' });
         if (!canEditDoc(doc, username)) return wsSend(ws, { type: 'doc-ack', docId, opId, ok: false, error: 'فقط نویسنده یا همکاران می‌توانند ویرایش کنند', rev: Number.isInteger(doc.rev) ? doc.rev : 0 });
         const ops = Array.isArray(data.ops) ? data.ops : (data.op ? [data.op] : null);
         const r = docApplyOps(doc, ops);
         if (!r.ok) return wsSend(ws, { type: 'doc-ack', docId, opId, ok: false, error: r.error, rev: Number.isInteger(doc.rev) ? doc.rev : 0 });
+        const st = docYLoadState(doc);
+        let yUpd = null;
+        try { yUpd = docYSetMarkdown(st, doc.markdown); } catch (e) { yUpd = null; }
+        docPushVersion(doc, username, 'op');
+        docYPersist(doc, st);
         scheduleDocSave();
         wsSend(ws, { type: 'doc-ack', docId, opId, ok: true, rev: doc.rev });
+        if (yUpd && yUpd.length) {
+          docBroadcast(docId, { type: 'doc-y', docId, data: docB64Encode(docYEncodeUpdate(yUpd)), from: username, rev: doc.rev }, ws);
+        }
         const meUser = db.users.find((u) => u.username === username);
         docBroadcast(docId, {
           type: 'doc-op', docId, rev: doc.rev, ops, title: doc.title, markdown: doc.markdown,
           summary: doc.summary, updatedAt: doc.updatedAt, by: username,
-          name: (meUser && (meUser.displayName || meUser.username)) || username,
+          name: (meUser && (meUser.displayName || meUser.username)) || username, y: true,
         }, ws);
         return;
       }
@@ -8905,6 +9611,7 @@ wss.on('connection', (ws, req) => {
     const _leftDocs = [];
     for (const [dx, map] of docSubs) {
       if (map.delete(ws)) {
+        try { docYRemoveAwareness(dx, ws); } catch (e) {}
         if (!map.size) docSubs.delete(dx);
         else _leftDocs.push(dx);
       }

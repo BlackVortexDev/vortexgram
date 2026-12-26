@@ -6,12 +6,13 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "node scripts/check-repo-secrets.js && node scripts/test-logger.js && node --test --test-concurrency=1 tests/db.test.js tests/forward.test.js tests/feed.test.js tests/call-media.test.js tests/stories.test.js tests/smart.test.js tests/stage13.test.js tests/threads.test.js tests/docs-collab.test.js tests/spaces.test.js tests/stage14-spaces.test.js tests/stage14-smart.test.js tests/stage14-chips.test.js tests/stage14-toast.test.js tests/identity.test.js tests/toasts.test.js tests/security.test.js tests/ai.test.js tests/aifeatures.test.js tests/bots.test.js tests/settings.test.js tests/entitlements.test.js tests/calls.test.js tests/access-control.test.js tests/ws-ratelimit.test.js tests/csp-hash.test.js tests/deeplinks-invites.test.js tests/stage15-invite-base.test.js tests/stage15-spaces-ui.test.js tests/stage15-spaces-infra.test.js",
+    "test": "node scripts/check-repo-secrets.js && node scripts/test-logger.js && node --test --test-concurrency=1 tests/db.test.js tests/forward.test.js tests/feed.test.js tests/call-media.test.js tests/stories.test.js tests/smart.test.js tests/stage13.test.js tests/threads.test.js tests/docs-collab.test.js tests/spaces.test.js tests/stage14-spaces.test.js tests/stage14-smart.test.js tests/stage14-chips.test.js tests/stage14-toast.test.js tests/identity.test.js tests/toasts.test.js tests/security.test.js tests/ai.test.js tests/aifeatures.test.js tests/bots.test.js tests/settings.test.js tests/entitlements.test.js tests/calls.test.js tests/access-control.test.js tests/ws-ratelimit.test.js tests/csp-hash.test.js tests/deeplinks-invites.test.js tests/stage15-invite-base.test.js tests/stage15-spaces-ui.test.js tests/stage15-spaces-infra.test.js tests/stage15-docs.test.js",
     "db:migrate": "node server/db/migrate.js up",
     "db:migrate:down": "node server/db/migrate.js down",
     "db:status": "node server/db/migrate.js status",
     "db:seed": "node migrate-pg.js",
     "lint:theme": "node scripts/lint-theme.js",
+    "vendor:yjs": "node scripts/build-yjs-vendor.js",
     "tokens:build": "node scripts/build-tokens.js && node scripts/tokenize-css.js && node scripts/flatten-surfaces.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -29,11 +30,14 @@
     "express": "^4.19.2",
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.3.0",
+    "lib0": "^0.2.121",
     "livekit-client": "^2.23.0",
     "livekit-server-sdk": "^2.19.2",
     "multer": "^2.5.0",
     "pg": "^8.13.1",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "@capacitor/android": "^8.6.2",
@@ -41,6 +45,7 @@
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.64.1",
     "embedded-postgres": "^18.4.0-beta.17",
+    "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
     "globals": "^17.14.0",
     "prettier": "^3.10.1",
