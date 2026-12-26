@@ -654,16 +654,18 @@
     el.innerHTML = '<header class="vx-docs-top">'
       + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="back" aria-label="بازگشت" title="بازگشت">' + icn('chevron-right') + '</button>'
       + '<div class="vx-docs-title-pill vx-docs-glass">'
-      + '<input type="text" class="vx-docs-title-input" maxlength="120" placeholder="عنوان سند…" aria-label="عنوان سند" autocomplete="off" spellcheck="false" />'
+      + '<input type="text" class="vx-docs-title-input" dir="auto" maxlength="120" placeholder="عنوان سند…" aria-label="عنوان سند" autocomplete="off" spellcheck="false" />'
       + '</div>'
       + '<div class="vx-docs-trailing">'
-      + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="share" aria-label="اشتراک و دعوت همکاران" title="اشتراک و دعوت" hidden>' + icn('user-plus') + '</button>'
       + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="more" aria-label="گزینه‌های بیشتر سند" title="بیشتر" aria-haspopup="menu" aria-expanded="false">' + icn('more-horizontal') + '</button>'
+      + '</div>'
+      + '</header>'
+      + '<div class="vx-docs-aux" hidden>'
+      + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="share" aria-label="اشتراک و دعوت همکاران" title="اشتراک و دعوت" hidden>' + icn('user-plus') + '</button>'
       + '<button type="button" class="vx-docs-circle" data-act="history" aria-label="تاریخچهٔ نسخه‌ها" title="تاریخچهٔ نسخه‌ها" hidden></button>'
       + '<button type="button" class="vx-docs-circle" data-act="comments" aria-label="نظرات" title="نظرات" hidden></button>'
       + '<button type="button" class="vx-docs-circle" data-act="send" aria-label="ارسال به چت" title="ارسال به چت" hidden></button>'
       + '</div>'
-      + '</header>'
       + '<div class="vx-docs-metabar">'
       + '<div class="vx-docs-modes" role="group" aria-label="حالت نمایش">'
       + '<button type="button" class="vx-docs-mode" data-mode="write" aria-pressed="false">' + icn('edit-3') + '<span>نوشتن</span></button>'
@@ -1181,8 +1183,10 @@
       try { collabOnLocalInput(ed); } catch (e) {}
       try { collabOnCursor(ed); } catch (e) {}
     };
+    const syncTitleTip = () => { try { titleIn.title = String(titleIn.value || ''); } catch (e) {} };
     const onTitleInput = () => {
       if (ed.destroyed) return;
+      syncTitleTip();
       ed.rev++;
       if (!(ed.col && ed.col.joined)) writeDraft(ed.id, titleIn.value, ta.value);
       setStatus('در حال ذخیره…', 'saving');
@@ -1381,20 +1385,23 @@
         else unresolved = Number(ed.col.commentCount) || 0;
       }
       const items = [];
+      if (ed.isOwner) {
+        items.push({ id: 'share', icon: 'user-plus', label: 'همکاران و دعوت', disabled: !hasId, onSelect: () => { try { shareBtn.click(); } catch (e) {} } });
+      }
       if (hasId) {
         items.push({ id: 'history', icon: 'history', label: 'تاریخچهٔ نسخه‌ها', onSelect: () => { if (ed.picker) return; try { ed.picker = openHistorySheet(ed); } catch (e) {} } });
         items.push({ id: 'comments', icon: 'message-square', label: unresolved ? ('نظرات (' + toFa(unresolved) + ')') : 'نظرات', onSelect: () => { if (ed.picker) return; try { ed.picker = openCommentsSheet(ed); } catch (e) {} } });
       }
-      items.push({ id: 'export-md', icon: 'download', label: 'خروجی Markdown', separatorBefore: hasId, disabled: !String(ta.value || '').trim(), onSelect: exportMarkdown });
+      items.push({ id: 'export-md', icon: 'download', label: 'خروجی Markdown', separatorBefore: items.length > 0, disabled: !String(ta.value || '').trim(), onSelect: exportMarkdown });
       items.push({ id: 'export-pdf', icon: 'printer', label: 'خروجی PDF / چاپ', onSelect: () => { try { window.print(); } catch (e) {} } });
       items.push({ id: 'export-copy', icon: 'copy', label: 'کپی متن', disabled: !String(ta.value || '').trim(), onSelect: copyMarkdown });
       items.push({ id: 'send', icon: 'send', label: 'ارسال به چت', separatorBefore: true, onSelect: () => { try { sendBtn.click(); } catch (e) {} } });
-      if (ed.isOwner && hasId) {
-        items.push({ id: 'share', icon: 'user-plus', label: 'همکاران و دعوت', separatorBefore: true, onSelect: () => { try { shareBtn.click(); } catch (e) {} } });
-      }
       try {
-        if (typeof vxMenu === 'function') vxMenu(moreBtn, items, 'گزینه‌های بیشتر سند');
-        else if (window.VXMenu && VXMenu.open) VXMenu.open({ anchor: moreBtn, items: items, ariaLabel: 'گزینه‌های بیشتر سند' });
+        const closeMenu = () => { try { moreBtn.setAttribute('aria-expanded', 'false'); } catch (e) {} };
+        moreBtn.setAttribute('aria-expanded', 'true');
+        const extra = { onClose: closeMenu };
+        if (typeof vxMenu === 'function') vxMenu(moreBtn, items, 'گزینه‌های بیشتر سند', extra);
+        else if (window.VXMenu && VXMenu.open) VXMenu.open(Object.assign({ anchor: moreBtn, items: items, ariaLabel: 'گزینه‌های بیشتر سند' }, extra));
       } catch (e) {}
     };
     moreBtn.onclick = openMoreMenu;
@@ -1483,6 +1490,7 @@
         }
         titleIn.value = d.doc.title || '';
         ta.value = d.doc.markdown || '';
+        syncTitleTip();
         titleIn.disabled = !ed.owner;
         ta.readOnly = !ed.owner;
         const draft = readDraft(editingId);
@@ -1517,6 +1525,7 @@
       const draft = readDraft(null);
       if (draft && (draft.markdown || draft.title)) {
         titleIn.value = draft.title || '';
+        syncTitleTip();
         ta.value = draft.markdown || '';
         ed.rev = 1;
         showDraftBar(true);
@@ -2392,7 +2401,7 @@
       groupId: col.groupId, groupName: col.groupName, groupRole: col.groupRole,
     });
     if (ui.titleIn && String(ui.titleIn.value || '') !== String(snap.title || '')) {
-      if (document.activeElement !== ui.titleIn || !localDirty) ui.titleIn.value = snap.title || '';
+      if (document.activeElement !== ui.titleIn || !localDirty) { ui.titleIn.value = snap.title || ''; try { ui.titleIn.title = ui.titleIn.value; } catch (e) {} }
     }
     colApplyReadonly(ed, snap.canEdit !== false);
     const yBound = colYBind(ed, snap);

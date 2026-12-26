@@ -1,0 +1,67 @@
+// Stage 17 — Persian UX/security upgrades.
+// Run: node --test --test-concurrency=1 tests/stage17-ux.test.js
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+
+test('stage17 item 1: docs editor header has max 3 pills, ellipsis title (min 40% screen) and ⋯ menu with invite/history/comments/export', () => {
+  const docs = read('public/docs.js');
+  const css = read('public/tg/docs.css');
+  const html = read('public/index.html');
+  const sw = read('public/sw.js');
+
+  // Header markup: back + title pill + trailing (only the ⋯ button visible).
+  const topStart = docs.indexOf("el.innerHTML = '<header class=\"vx-docs-top\">'");
+  assert.ok(topStart >= 0, 'editor header template present');
+  const topEnd = docs.indexOf("+ '<div class=\"vx-docs-metabar\">'", topStart);
+  assert.ok(topEnd > topStart, 'metabar follows header');
+  const headerHtml = docs.slice(topStart, topEnd);
+  const visibleInHeader = (headerHtml.match(/<button\b(?![^>]*\bhidden\b)[^>]*data-act=/g) || []);
+  assert.strictEqual(visibleInHeader.length, 2, 'only back and ⋯ buttons are visible in the header');
+  assert.ok(headerHtml.includes('data-act="back"') && headerHtml.includes('data-act="more"'), 'back and more present');
+  assert.ok(headerHtml.includes('vx-docs-title-pill') && headerHtml.includes('vx-docs-title-input'), 'title pill present');
+  // secondary actions moved into a hidden aux container (not extra header pills)
+  assert.ok(headerHtml.includes('vx-docs-aux') && /vx-docs-aux[^>]*hidden/.test(headerHtml), 'aux actions container hidden');
+  for (const act of ['share', 'history', 'comments', 'send']) {
+    assert.ok(new RegExp('data-act="' + act + '"[^>]*hidden').test(headerHtml), act + ' kept hidden outside header');
+  }
+  assert.ok(css.includes('.vx-docs-aux { display: none !important; }'), 'aux container never renders as a pill');
+
+  // Title pill: min 40% of screen + ellipsis/nowrap/overflow on the input.
+  const pillCss = css.slice(css.indexOf('.vx-docs-title-pill {'), css.indexOf('.vx-docs-title-input {'));
+  assert.ok(/min-inline-size:\s*40vw/.test(pillCss), 'title pill min width is 40% of the viewport');
+  assert.ok(/flex:\s*1 1 40vw/.test(pillCss), 'title pill grows from the 40vw base');
+  const inputCss = css.slice(css.indexOf('.vx-docs-title-input {'), css.indexOf('.vx-docs-title-input::placeholder'));
+  assert.ok(/text-overflow:\s*ellipsis/.test(inputCss), 'title truncates with ellipsis');
+  assert.ok(/white-space:\s*nowrap/.test(inputCss), 'title stays on one line');
+  assert.ok(/overflow:\s*hidden/.test(inputCss), 'title clips inside the pill');
+  assert.ok(docs.includes('dir="auto" maxlength="120"') || docs.includes('class="vx-docs-title-input" dir="auto"'), 'title input handles RTL/LTR');
+  assert.ok(docs.includes('syncTitleTip') && docs.includes('titleIn.title = String(titleIn.value'), 'full title exposed as tooltip');
+
+  // ⋯ menu consolidates invite/history/comments/export and announces state.
+  const menuStart = docs.indexOf('const openMoreMenu = () => {');
+  const menuEnd = docs.indexOf('moreBtn.onclick = openMoreMenu;', menuStart);
+  const menu = docs.slice(menuStart, menuEnd);
+  for (const label of ['همکاران و دعوت', 'تاریخچهٔ نسخه‌ها', 'نظرات', 'خروجی Markdown', 'خروجی PDF / چاپ', 'کپی متن', 'ارسال به چت']) {
+    assert.ok(menu.includes(label), '⋯ menu item missing: ' + label);
+  }
+  assert.ok(menu.includes("id: 'share'") && menu.includes('disabled: !hasId'), 'invite lives in the ⋯ menu');
+  assert.ok(docs.includes("moreBtn.setAttribute('aria-expanded', 'true')") && docs.includes("moreBtn.setAttribute('aria-expanded', 'false')"), 'expanded state announced');
+  assert.ok(docs.includes('aria-haspopup="menu" aria-expanded="false"'), 'menu trigger semantics');
+
+  // Badge sits fully inside the button edge, not floating.
+  const badgeCss = css.slice(css.indexOf('.vx-docs-circle[data-count]'), css.indexOf('.vx-docs-group-row'));
+  assert.ok(/inset-block-end:\s*4px/.test(badgeCss) && /inset-inline-end:\s*4px/.test(badgeCss), 'badge anchored inside the button edge');
+  assert.ok(!/top:\s*-/.test(badgeCss) && !/inset-inline-end:\s*-/.test(badgeCss), 'badge uses no negative/floating offsets');
+  assert.ok(!/top:\s*2px/.test(badgeCss) || /inset-block-end:/.test(badgeCss), 'old top-corner placement removed');
+
+  // Asset versions + SW cache stay in sync.
+  assert.ok(html.includes('docs.js?v=6') && html.includes('tg/docs.css?v=5'), 'docs assets bumped');
+  assert.ok(sw.includes('/docs.js?v=6') && sw.includes('/tg/docs.css?v=5'), 'SW shell matches docs asset versions');
+  assert.ok(/vortex-v(\d+)/.test(sw), 'SW cache version present');
+});
