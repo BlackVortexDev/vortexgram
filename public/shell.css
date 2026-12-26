@@ -889,9 +889,9 @@ body, #app, #chat-list-column, #conversation {
 .vx-palette-scrim { position: absolute; inset: 0; background: var(--scrim); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); }
 .vx-palette-box {
   position: relative;
-  margin-top: clamp(48px, 12vh, 140px);
-  width: min(640px, calc(100vw - 28px));
-  max-height: min(560px, 72vh);
+  margin-top: clamp(32px, 8vh, 96px);
+  width: min(900px, calc(100vw - 28px));
+  max-height: min(680px, 84vh);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -915,22 +915,69 @@ body, #app, #chat-list-column, #conversation {
 }
 .vx-palette-search input::placeholder { color: var(--outline); }
 
-.vx-palette-list { overflow-y: auto; overscroll-behavior: contain; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+/* Stage 16: glass type/chat/date filters + split list/live preview. */
+.vx-palette-filters {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--vx-glass-stroke);
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+}
+.vx-palette-filters::-webkit-scrollbar { display: none; }
+.vx-palette-select {
+  flex: 0 0 auto; min-height: 44px; padding: 0 30px 0 12px;
+  border-radius: var(--tg-r-pill, 999px);
+  border: 1px solid var(--vx-glass-stroke);
+  background: var(--vx-glass-bg, var(--surface-container));
+  color: var(--on-surface); font: inherit; font-size: var(--vx-fs-sm);
+  -webkit-appearance: none; appearance: none; cursor: pointer;
+  background-image: none;
+}
+.vx-palette-select:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+[data-power="saver"] .vx-palette-select { -webkit-backdrop-filter: none; backdrop-filter: none; }
+.vx-palette-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.vx-palette-list { flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
 .vx-palette-group { font-size: var(--vx-fs-xs); font-weight: var(--tg-fw-bold); letter-spacing: .03em; color: var(--outline); padding: 10px 10px 4px; }
 .vx-palette-item {
   display: flex; align-items: center; gap: 12px;
-  width: 100%; box-sizing: border-box;
-  padding: 10px 12px; border-radius: var(--vx-r-md);
+  width: 100%; box-sizing: border-box; min-height: 44px;
+  padding: 8px 12px; border-radius: var(--vx-r-md);
   border: 1px solid transparent; background: transparent;
   color: var(--on-surface); text-align: start; font: inherit; cursor: pointer;
 }
 .vx-palette-item .icon { width: 18px; height: 18px; color: var(--on-surface-variant); flex: 0 0 auto; }
-.vx-palette-item .vx-palette-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vx-palette-ic { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.msg.vx-search-hit > .bubble { outline: 2px solid var(--primary); outline-offset: 2px; }
+.vx-palette-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.vx-palette-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vx-palette-sub { display: block; font-size: var(--vx-fs-xs); color: var(--on-surface-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vx-palette-item .vx-palette-hint { font-size: var(--vx-fs-xs); color: var(--outline); flex: 0 0 auto; }
 .vx-palette-item:hover { background: var(--surface-container-high); }
 .vx-palette-item[aria-selected="true"] { background: rgba(var(--primary-rgb), .16); border-color: rgba(var(--primary-rgb), .34); }
 .vx-palette-item[aria-selected="true"] .icon { color: var(--primary); }
+.vx-palette-item mark, .vx-palette-preview mark {
+  background: color-mix(in srgb, var(--primary) 28%, transparent);
+  color: inherit; border-radius: 3px; padding: 0 1px;
+}
+.vx-palette-preview { flex: 0 0 320px; max-width: 42%; overflow-y: auto; overscroll-behavior: contain; padding: 14px 16px; border-inline-start: 1px solid var(--vx-glass-stroke); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.vx-palette-preview:empty { display: none; }
+.vxp-pv-kind { align-self: flex-start; font-size: var(--vx-fs-xs); padding: 2px 8px; border-radius: var(--tg-r-pill, 999px); background: var(--tg-accent-soft, var(--surface-container-high)); color: var(--primary); }
+.vxp-pv-title { margin: 0; font-size: var(--vx-fs-md); font-weight: var(--tg-fw-bold); color: var(--on-surface); overflow-wrap: anywhere; }
+.vxp-pv-sub { font-size: var(--vx-fs-xs); color: var(--outline); overflow-wrap: anywhere; }
+.vxp-pv-body { margin: 0; font-size: var(--vx-fs-sm); line-height: 1.8; color: var(--on-surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.vxp-pv-meta { font-size: var(--vx-fs-xs); color: var(--on-surface-variant); }
+.vxp-pv-open { margin-top: auto; align-self: flex-start; min-height: 44px; padding: 0 16px; border-radius: var(--tg-r-pill, 999px); border: 1px solid var(--vx-glass-stroke); background: var(--primary); color: var(--on-primary, var(--tg-text)); font: inherit; font-weight: var(--tg-fw-bold); cursor: pointer; }
+.vxp-pv-open:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.vx-palette-status { padding: 12px; text-align: center; font-size: var(--vx-fs-xs); color: var(--outline); }
 .vx-palette-empty { padding: 22px 14px; text-align: center; color: var(--outline); font-size: var(--vx-fs-md); }
+@media (max-width: 767px) {
+  .vx-palette-box { margin-top: max(8px, env(safe-area-inset-top, 0px)); width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .vx-palette-body { flex-direction: column; }
+  .vx-palette-list { flex: 1 1 auto; }
+  .vx-palette-preview { flex: 0 0 auto; max-width: none; max-height: 34dvh; border-inline-start: 0; border-top: 1px solid var(--vx-glass-stroke); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vx-palette-box { animation: none; }
+}
+[data-motion="reduced"] .vx-palette-box { animation: none; }
 
 .vx-palette-foot { display: flex; gap: 14px; align-items: center; padding: 9px 14px; border-top: 1px solid var(--vx-glass-stroke); font-size: var(--vx-fs-xs); color: var(--outline); }
 .vx-palette-foot span { display: inline-flex; align-items: center; gap: 4px; }

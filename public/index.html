@@ -26,7 +26,7 @@
 <link rel="stylesheet" href="telegram-tokens.css?v=11" />
 <link rel="stylesheet" href="design-system.css?v=23" />
   <link rel="stylesheet" href="tokens.css?v=12" />
-  <link rel="stylesheet" href="shell.css?v=34" />
+  <link rel="stylesheet" href="shell.css?v=35" />
 <link rel="stylesheet" href="group-settings.css?v=21" />
 <link rel="stylesheet" href="components.css?v=10" />
   <link rel="stylesheet" href="user-profile.css?v=5" />
@@ -364,18 +364,40 @@
     <div id="scrim" class="hidden"></div>
   </div>
 
-  <div id="vx-palette" class="vx-palette hidden" role="dialog" aria-modal="true" aria-label="جست‌وجو و دستورها">
+  <div id="vx-palette" class="vx-palette hidden" role="dialog" aria-modal="true" aria-label="جست‌وجوی سراسری و دستورها">
     <div class="vx-palette-scrim" data-palette-close></div>
     <div class="vx-palette-box">
       <div class="vx-palette-search">
         <i data-lucide="search" class="icon" aria-hidden="true"></i>
-        <input id="vx-palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="vx-palette-list" aria-autocomplete="list" aria-label="جست‌وجوی دستور یا گفت‌وگو" placeholder="دستور یا گفت‌وگو…" autocomplete="off" spellcheck="false" />
-        <kbd class="vx-kbd">Esc</kbd>
+        <input id="vx-palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="vx-palette-list" aria-autocomplete="list" aria-label="جست‌وجوی چت، پیام، نوشته، فید یا دستور" placeholder="جست‌وجوی چت، پیام، نوشته، فید یا دستور…" autocomplete="off" spellcheck="false" />
+        <kbd class="vx-kbd">Ctrl K</kbd>
       </div>
-      <div id="vx-palette-list" class="vx-palette-list" role="listbox" aria-label="دستورها"></div>
+      <div id="vx-palette-filters" class="vx-palette-filters" role="group" aria-label="پالایه‌های جست‌وجو">
+        <select id="vx-palette-type" class="vx-palette-select" aria-label="نوع نتیجه">
+          <option value="all">همه</option>
+          <option value="chats">چت‌ها</option>
+          <option value="messages">پیام‌ها</option>
+          <option value="docs">نوشته‌ها</option>
+          <option value="feed">فید</option>
+          <option value="commands">دستورها</option>
+        </select>
+        <select id="vx-palette-chat" class="vx-palette-select" aria-label="گفت‌وگو">
+          <option value="">همهٔ گفت‌وگوها</option>
+        </select>
+        <select id="vx-palette-date" class="vx-palette-select" aria-label="بازهٔ زمانی">
+          <option value="any">همهٔ زمان‌ها</option>
+          <option value="today">امروز</option>
+          <option value="7d">۷ روز اخیر</option>
+          <option value="30d">۳۰ روز اخیر</option>
+        </select>
+      </div>
+      <div class="vx-palette-body">
+        <div id="vx-palette-list" class="vx-palette-list" role="listbox" aria-label="نتیجه‌های جست‌وجو"></div>
+        <aside id="vx-palette-preview" class="vx-palette-preview" aria-live="polite" aria-label="پیش‌نمایش زنده"></aside>
+      </div>
       <div class="vx-palette-foot" aria-hidden="true">
         <span><kbd class="vx-kbd">↑</kbd><kbd class="vx-kbd">↓</kbd> حرکت</span>
-        <span><kbd class="vx-kbd">Enter</kbd> اجرا</span>
+        <span><kbd class="vx-kbd">Enter</kbd> باز کردن</span>
         <span><kbd class="vx-kbd">Esc</kbd> بستن</span>
       </div>
     </div>
@@ -386,7 +408,7 @@
   <script src="sanitize.js?v=3"></script>
 <script src="vendor/livekit-client.umd.js?v=7"></script>
 <script src="auth-neural.js?v=6"></script>
-<script src="app.js?v=335"></script>
+<script src="app.js?v=336"></script>
 <script src="tg/menu.js?v=8"></script>
 <script src="group-settings.js?v=13"></script>
 <script src="tg/group-info.js?v=55"></script>
@@ -395,7 +417,7 @@
 <script src="vendor/dompurify.min.js?v=1"></script>
 <script src="vendor/yjs.bundle.js?v=1"></script>
 <script src="docs.js?v=5"></script>
-<script src="feed.js?v=3"></script>
+<script src="feed.js?v=4"></script>
 <script src="call-media.js?v=1"></script>
 <script src="stories.js?v=3"></script>
 <script src="smart.js?v=5"></script>

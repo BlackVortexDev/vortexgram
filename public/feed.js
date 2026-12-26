@@ -26,6 +26,7 @@
   ];
 
   var S = null;
+  var pendingPost = null;
 
   function freshState() {
     return {
@@ -1566,6 +1567,7 @@
       if (u.get('view') === 'feed' && u.get('post')) initialPost = u.get('post');
     } catch (e) {}
     if (initialPost) openThread(initialPost);
+    else if (pendingPost) { var pp = pendingPost; pendingPost = null; openThread(pp); }
     paint(S.page);
   }
 
@@ -1595,5 +1597,11 @@
     if (S.page && S.page.isConnected) updateOnline();
   });
 
-  window.VXFeed = { render: renderFeed, destroy: destroy };
+  function openPost(id) {
+    if (!id) return;
+    if (S) { openThread(id); return; }
+    pendingPost = id;
+  }
+
+  window.VXFeed = { render: renderFeed, destroy: destroy, openPost: openPost };
 })();

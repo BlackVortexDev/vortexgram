@@ -15551,28 +15551,138 @@ function vxInitResize() {
   });
 }
 
-/* ── command palette ── */
+/* ── command palette / Ctrl+K global search (Stage 16) ── */
 const VX_PALETTE_THEMES = [
   ['night', 'تیره'], ['day', 'روشن'], ['dark', 'AMOLED'],
 ];
 const VX_ADMIN_NAV = ['users', 'signups', 'stats', 'reports', 'audit'];
-let vxPalette = { open: false, items: [], active: 0, lastFocus: null };
+let vxPalette = {
+  open: false, items: [], active: 0, lastFocus: null,
+  seq: 0, timer: null, loading: false, error: '',
+  query: '', type: 'all', chat: '', date: 'any', server: null,
+};
 
+/* Persian-aware normalization + original-index match ranges (mirrors
+   server/search-util.js) so Persian/Arabic variants, digits and ZWNJ match
+   while highlights are drawn on the original plain text. */
+const VX_PAL_PERS = '۰۱۲۳۴۵۶۷۸۹';
+const VX_PAL_ARAB = '٠١٢٣٤٥٦٧٨٩';
+const VX_PAL_LAT = '0123456789';
+function vxPalFold(ch) {
+  if (!ch) return '';
+  let c = ch;
+  if (c === 'ي' || c === 'ى') c = 'ی';
+  else if (c === 'ك') c = 'ک';
+  else if (c === 'ة') c = 'ه';
+  const pd = VX_PAL_PERS.indexOf(c);
+  if (pd >= 0) return VX_PAL_LAT[pd];
+  const ad = VX_PAL_ARAB.indexOf(c);
+  if (ad >= 0) return VX_PAL_LAT[ad];
+  return c.toLowerCase();
+}
+function vxPalBuildNorm(text) {
+  const src = String(text == null ? '' : text);
+  let norm = '';
+  const map = [];
+  let lastSpace = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\u200C' || ch === '\u200D' || /[\u064B-\u0652\u0670\u0711\u0640]/.test(ch)) continue;
+    if (/\s/.test(ch)) {
+      if (!norm || lastSpace) continue;
+      norm += ' ';
+      map.push(i);
+      lastSpace = true;
+      continue;
+    }
+    lastSpace = false;
+    const folded = vxPalFold(ch);
+    for (let j = 0; j < folded.length; j++) { norm += folded[j]; map.push(i); }
+  }
+  while (norm.endsWith(' ')) { norm = norm.slice(0, -1); map.pop(); }
+  return { norm, map };
+}
+function vxPalNorm(text) { return vxPalBuildNorm(text).norm; }
+function vxPalTokens(q) {
+  const n = vxPalNorm(q);
+  return n ? n.split(' ').filter((w) => w.length > 0) : [];
+}
+function vxPalMatches(text, q) {
+  const words = vxPalTokens(q);
+  if (!words.length) return false;
+  const norm = vxPalNorm(text);
+  return words.every((w) => norm.includes(w));
+}
+function vxPalRanges(text, q) {
+  const src = String(text == null ? '' : text);
+  const words = vxPalTokens(q);
+  if (!src || !words.length) return [];
+  const { norm, map } = vxPalBuildNorm(src);
+  if (!norm) return [];
+  const ranges = [];
+  for (const w of words) {
+    let from = 0;
+    let guard = 0;
+    while (from <= norm.length && guard++ < 100) {
+      const idx = norm.indexOf(w, from);
+      if (idx < 0) break;
+      const s = map[idx];
+      const e = map[idx + w.length - 1] + 1;
+      if (Number.isFinite(s) && Number.isFinite(e) && e > s) ranges.push([s, e]);
+      from = idx + Math.max(1, w.length);
+    }
+  }
+  if (!ranges.length) return [];
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push([r[0], r[1]]);
+  }
+  return merged;
+}
+function vxPalHighlightInto(parent, text, q) {
+  const src = String(text == null ? '' : text);
+  const ranges = q ? vxPalRanges(src, q) : [];
+  if (!ranges.length) { parent.appendChild(document.createTextNode(src)); return; }
+  let pos = 0;
+  for (const [s, e] of ranges) {
+    if (s < pos) continue;
+    if (s > pos) parent.appendChild(document.createTextNode(src.slice(pos, s)));
+    const mk = document.createElement('mark');
+    mk.textContent = src.slice(s, e);
+    parent.appendChild(mk);
+    pos = e;
+  }
+  if (pos < src.length) parent.appendChild(document.createTextNode(src.slice(pos)));
+}
+function vxPalExcerpt(text, q, max) {
+  const src = String(text == null ? '' : text);
+  const limit = Math.max(40, Number(max) || 160);
+  if (src.length <= limit) return src;
+  const ranges = vxPalRanges(src, q);
+  if (!ranges.length) return src.slice(0, limit).trim() + '…';
+  const first = ranges[0][0];
+  let start = Math.max(0, first - Math.floor(limit * 0.3));
+  let end = Math.min(src.length, start + limit);
+  if (end - start < limit) start = Math.max(0, end - limit);
+  let out = src.slice(start, end);
+  if (start > 0) out = '…' + out;
+  if (end < src.length) out = out + '…';
+  return out;
+}
+
+/* Local command actions (palette commands category). */
 function vxPaletteBuild() {
   const acts = [];
-  const push = (group, label, icon, run, hint) => acts.push({ group, label, icon, run, hint });
-
+  const push = (group, label, icon, run, hint) => acts.push({ group: 'دستورها', sub: group, label, icon, run, hint });
   const isAdmin = !!(state.me && state.me.isAdmin);
   NAV.forEach((n) => {
     if (VX_ADMIN_NAV.includes(n.id) && !isAdmin) return;
     push('رفتن به', n.label, n.icon, () => switchNav(n.id));
   });
-
-  (state.dmRooms || []).slice(0, 30).forEach((rid) => push('گفت‌وگوها', roomTitle(rid), 'message-circle', () => openRoom(rid)));
-  (state.groups || []).slice(0, 30).forEach((g) => push('گروه‌ها و کانال‌ها', g.name, g.isChannel ? 'megaphone' : 'users', () => openRoom('group:' + g.id)));
-
   VX_PALETTE_THEMES.forEach(([id, label]) => push('تم', label, 'palette', () => { try { window.VXDesign.setTheme(id); } catch (e) {} }));
-
   const D = window.VXDesign;
   if (D) {
     push('نمایش', D.glass ? 'خاموش‌کردن افکت شیشه‌ای' : 'روشن‌کردن افکت شیشه‌ای', 'droplet', () => D.toggleGlass());
@@ -15580,7 +15690,6 @@ function vxPaletteBuild() {
     push('نمایش', D.reduceGlass ? 'خاموش‌کردن حالت سبک' : 'روشن‌کردن حالت سبک (بدون بلور)', 'zap', () => D.toggleReduceGlass());
     push('نمایش', 'حالت کم‌مصرف: ' + (D.effectivePower === 'saver' ? 'روشن' : 'خاموش'), 'gauge', () => D.setPower(D.effectivePower === 'saver' ? 'full' : 'saver'));
   }
-
   push('کارها', 'چت جدید', 'square-pen', () => { const b = $('cl-new'); if (b) b.click(); });
   push('کارها', 'گروه جدید', 'square-pen', () => startGroup());
   push('کارها', 'کانال جدید', 'megaphone', () => startGroup(true));
@@ -15588,37 +15697,266 @@ function vxPaletteBuild() {
   push('کارها', 'خروج از حساب', 'log-out', () => logout());
   return acts;
 }
+function vxPaletteCommandItems(q) {
+  const out = [];
+  vxPaletteBuild().forEach((a) => {
+    if (q && !vxPalMatches(a.label + ' ' + a.sub + ' ' + (a.hint || ''), q)) return;
+    out.push({
+      group: 'دستورها', id: 'cmd-' + out.length, icon: a.icon,
+      label: a.label, sub: a.sub || '',
+      run: a.run,
+      preview: { kindLabel: 'دستور', title: a.label, sub: a.sub || '', body: a.hint || 'برای اجرا Enter بزن یا کلیک کن.', meta: '' },
+    });
+  });
+  return out;
+}
+function vxPaletteLocalChatItems() {
+  const out = [];
+  const seen = new Set();
+  (state.dmRooms || []).slice(0, 30).forEach((rid) => {
+    if (!rid || seen.has(rid)) return;
+    seen.add(rid);
+    out.push(vxPaletteChatItem({ id: rid, roomId: rid, kind: 'dm', name: roomTitle(rid), subtitle: 'گفت‌وگوی خصوصی', lastAt: 0 }));
+  });
+  (state.groups || []).slice(0, 30).forEach((g) => {
+    const rid = 'group:' + g.id;
+    if (!g || seen.has(rid)) return;
+    seen.add(rid);
+    out.push(vxPaletteChatItem({ id: rid, roomId: rid, kind: 'group', name: g.name || 'گروه', subtitle: g.isChannel ? 'کانال' : 'گروه', lastAt: 0 }));
+  });
+  return out;
+}
+function vxPaletteChatItem(c) {
+  const name = String(c.name || 'گفت‌وگو');
+  const sub = String(c.subtitle || (c.kind === 'group' ? 'گروه' : 'گفت‌وگو'));
+  return {
+    group: 'چت‌ها', id: 'chat-' + c.id, icon: c.kind === 'group' ? 'users' : 'message-circle',
+    label: name, sub: sub,
+    run: () => { try { switchNav('chats'); openRoom(c.id); } catch (e) { toast('باز کردن گفت‌وگو ممکن نشد'); } },
+    preview: { kindLabel: 'چت', title: name, sub: sub, body: '', meta: c.lastAt ? ('آخرین فعالیت: ' + fmt(c.lastAt)) : '' },
+  };
+}
+function vxPaletteItemsFromServer(d, q) {
+  const cats = (d && d.categories) || {};
+  const type = vxPalette.type;
+  const out = [];
+  const want = (k) => type === 'all' || type === k;
+  if (want('chats')) {
+    (cats.chats || []).forEach((c) => out.push(vxPaletteChatItem(c)));
+  }
+  if (want('messages')) {
+    (cats.messages || []).forEach((m) => {
+      const roomName = String(m.roomName || 'گفت‌وگو');
+      const fromName = String(m.fromName || m.from || 'کاربر');
+      const snippet = String(m.snippet || vxPalExcerpt(m.content || '', q, 160));
+      const time = m.time || 0;
+      out.push({
+        group: 'پیام‌ها', id: 'msg-' + m.id, icon: m.kind && m.kind !== 'text' ? 'file-text' : 'message-square',
+        label: snippet, sub: roomName + ' · ' + fromName + (time ? ' · ' + fmt(time) : ''),
+        run: () => vxPaletteOpenMessage(m),
+        preview: {
+          kindLabel: 'پیام', title: fromName + ' در ' + roomName,
+          sub: time ? fmt(time) : '', body: String(m.content || m.snippet || ''),
+          meta: m.kind && m.kind !== 'text' ? ('نوع: ' + m.kind) : '', query: q,
+        },
+      });
+    });
+  }
+  if (want('docs')) {
+    (cats.docs || []).forEach((doc) => {
+      const title = String(doc.title || 'بدون عنوان');
+      const ownerName = String(doc.ownerName || doc.owner || '');
+      const updatedAt = doc.updatedAt || 0;
+      out.push({
+        group: 'نوشته‌ها', id: 'doc-' + doc.id, icon: 'file-text',
+        label: title, sub: (ownerName ? 'نویسنده: ' + ownerName : '') + (updatedAt ? (ownerName ? ' · ' : '') + fmt(updatedAt) : ''),
+        run: () => {
+          try { switchNav('docs'); } catch (e) {}
+          setTimeout(() => { try { if (window.VXDocs && window.VXDocs.openReader) window.VXDocs.openReader(doc.id); } catch (e) {} }, 60);
+        },
+        preview: {
+          kindLabel: doc.groupName ? ('نوشته · ' + doc.groupName) : 'نوشته', title: title,
+          sub: ownerName ? ('نویسنده: ' + ownerName) : '',
+          body: String(doc.snippet || doc.summary || ''), meta: updatedAt ? fmt(updatedAt) : '', query: q,
+        },
+      });
+    });
+  }
+  if (want('feed')) {
+    (cats.feed || []).forEach((p) => {
+      const authorName = String(p.authorName || p.author || 'کاربر');
+      const text = String(p.snippet || p.text || (p.doc && p.doc.title) || '');
+      const createdAt = p.createdAt || 0;
+      out.push({
+        group: 'فید', id: 'feed-' + p.id, icon: 'newspaper',
+        label: text || authorName, sub: authorName + (createdAt ? ' · ' + fmt(createdAt) : ''),
+        run: () => {
+          try { switchNav('feed'); } catch (e) {}
+          setTimeout(() => { try { if (window.VXFeed && window.VXFeed.openPost) window.VXFeed.openPost(p.id); } catch (e) {} }, 80);
+        },
+        preview: {
+          kindLabel: 'فید', title: authorName, sub: '@' + String(p.author || '') + (createdAt ? ' · ' + fmt(createdAt) : ''),
+          body: String(p.text || (p.doc && p.doc.title) || ''), meta: p.doc ? ('سند: ' + (p.doc.title || '')) : '', query: q,
+        },
+      });
+    });
+  }
+  return out;
+}
+function vxPaletteCompose() {
+  const q = vxPalette.query;
+  const type = vxPalette.type;
+  const groupKey = { chats: 'چت‌ها', messages: 'پیام‌ها', docs: 'نوشته‌ها', feed: 'فید', commands: 'دستورها' }[type] || '';
+  const wantCommands = type === 'all' || type === 'commands';
+  const cmds = wantCommands ? vxPaletteCommandItems(q) : [];
+  let items = [];
+  if (!q) {
+    const locals = (type === 'all' || type === 'chats') ? vxPaletteLocalChatItems() : [];
+    items = cmds.concat(locals);
+  } else {
+    const serverItems = (type !== 'commands' && vxPalette.server) ? vxPaletteItemsFromServer(vxPalette.server, q) : [];
+    const order = ['چت‌ها', 'پیام‌ها', 'نوشته‌ها', 'فید', 'دستورها'];
+    const buckets = {};
+    serverItems.concat(cmds).forEach((it) => {
+      if (groupKey && it.group !== groupKey) return;
+      (buckets[it.group] || (buckets[it.group] = [])).push(it);
+    });
+    order.forEach((g) => { if (buckets[g]) items = items.concat(buckets[g]); });
+  }
+  return items;
+}
+function vxPalettePreview() {
+  const el = $('vx-palette-preview');
+  if (!el) return;
+  el.textContent = '';
+  const a = vxPalette.items[vxPalette.active];
+  if (!a) return;
+  const pv = a.preview || {};
+  const q = pv.query || (vxPalette.query || '');
+  const kind = document.createElement('span');
+  kind.className = 'vxp-pv-kind'; kind.textContent = pv.kindLabel || a.group || '';
+  el.appendChild(kind);
+  const title = document.createElement('h3');
+  title.className = 'vxp-pv-title'; title.textContent = pv.title || a.label || '';
+  el.appendChild(title);
+  if (pv.sub) {
+    const sub = document.createElement('div');
+    sub.className = 'vxp-pv-sub'; sub.textContent = pv.sub;
+    el.appendChild(sub);
+  }
+  if (pv.meta) {
+    const meta = document.createElement('div');
+    meta.className = 'vxp-pv-meta'; meta.textContent = pv.meta;
+    el.appendChild(meta);
+  }
+  if (pv.body) {
+    const bodyText = String(pv.body).length > 600 ? String(pv.body).slice(0, 600) + '…' : String(pv.body);
+    const body = document.createElement('p');
+    body.className = 'vxp-pv-body';
+    vxPalHighlightInto(body, bodyText, q);
+    el.appendChild(body);
+  }
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'vxp-pv-open'; btn.textContent = 'باز کردن';
+  btn.onclick = () => vxPaletteRun(vxPalette.active);
+  el.appendChild(btn);
+}
 function vxPaletteRender() {
   const inp = $('vx-palette-input'), list = $('vx-palette-list');
   if (!inp || !list) return;
-  const q = (inp.value || '').trim().toLowerCase();
-  const all = vxPaletteBuild();
-  const filtered = q ? all.filter((a) => a.label.toLowerCase().indexOf(q) >= 0 || a.group.toLowerCase().indexOf(q) >= 0) : all;
-  vxPalette.items = filtered.slice(0, 60);
+  vxPalette.query = (inp.value || '').trim();
+  const typeSel = $('vx-palette-type');
+  const chatSel = $('vx-palette-chat');
+  const dateSel = $('vx-palette-date');
+  if (typeSel) vxPalette.type = typeSel.value || 'all';
+  if (chatSel) vxPalette.chat = chatSel.value || '';
+  if (dateSel) vxPalette.date = dateSel.value || 'any';
+  const items = vxPaletteCompose();
+  vxPalette.items = items.slice(0, 80);
   if (vxPalette.active >= vxPalette.items.length || vxPalette.active < 0) vxPalette.active = 0;
-
-  if (!vxPalette.items.length) {
-    list.innerHTML = '<div class="vx-palette-empty">چیزی پیدا نشد</div>';
-    inp.removeAttribute('aria-activedescendant');
-    return;
-  }
-  let html = '', lastGroup = null;
+  list.textContent = '';
+  const q = vxPalette.query;
+  let lastGroup = null;
   vxPalette.items.forEach((a, idx) => {
-    if (a.group !== lastGroup) { html += '<div class="vx-palette-group">' + esc(a.group) + '</div>'; lastGroup = a.group; }
-    html += '<button type="button" role="option" id="vxp-' + idx + '" class="vx-palette-item" data-idx="' + idx + '" aria-selected="' + (idx === vxPalette.active ? 'true' : 'false') + '">'
-      + ic(a.icon) + '<span class="vx-palette-label">' + esc(a.label) + '</span>'
-      + (a.hint ? '<span class="vx-palette-hint">' + esc(a.hint) + '</span>' : '') + '</button>';
+    if (a.group !== lastGroup) {
+      const gh = document.createElement('div');
+      gh.className = 'vx-palette-group'; gh.textContent = a.group;
+      list.appendChild(gh); lastGroup = a.group;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.setAttribute('role', 'option');
+    btn.id = 'vxp-' + idx; btn.className = 'vx-palette-item';
+    btn.dataset.idx = String(idx);
+    btn.setAttribute('aria-selected', idx === vxPalette.active ? 'true' : 'false');
+    const icn = document.createElement('span');
+    icn.className = 'vx-palette-ic'; icn.setAttribute('aria-hidden', 'true');
+    icn.innerHTML = ic(a.icon || 'search');
+    btn.appendChild(icn);
+    const main = document.createElement('span');
+    main.className = 'vx-palette-main';
+    const lb = document.createElement('span');
+    lb.className = 'vx-palette-label';
+    vxPalHighlightInto(lb, a.label, q);
+    main.appendChild(lb);
+    if (a.sub) {
+      const sb = document.createElement('span');
+      sb.className = 'vx-palette-sub'; sb.textContent = a.sub;
+      main.appendChild(sb);
+    }
+    btn.appendChild(main);
+    if (a.hint) {
+      const hn = document.createElement('span');
+      hn.className = 'vx-palette-hint'; hn.textContent = a.hint;
+      btn.appendChild(hn);
+    }
+    list.appendChild(btn);
   });
-  list.innerHTML = html;
-  inp.setAttribute('aria-activedescendant', 'vxp-' + vxPalette.active);
-  const cur = list.querySelector('[aria-selected="true"]');
-  if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+  if (vxPalette.loading) {
+    const st = document.createElement('div');
+    st.className = 'vx-palette-status vx-palette-loading';
+    st.textContent = 'در حال جست‌وجوی سرور…';
+    list.appendChild(st);
+  } else if (vxPalette.error) {
+    const er = document.createElement('div');
+    er.className = 'vx-palette-status vx-palette-error';
+    er.textContent = vxPalette.error;
+    list.appendChild(er);
+  } else if (!vxPalette.items.length) {
+    const em = document.createElement('div');
+    em.className = 'vx-palette-empty';
+    em.textContent = q ? 'چیزی پیدا نشد' : 'دستوری موجود نیست';
+    list.appendChild(em);
+  }
+  if (vxPalette.items.length) inp.setAttribute('aria-activedescendant', 'vxp-' + vxPalette.active);
+  else inp.removeAttribute('aria-activedescendant');
+  if (vxPalette.items.length) {
+    const cur = list.querySelector('[aria-selected="true"]');
+    if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+  }
   luc();
+  applyIcons(list);
+  vxPalettePreview();
+}
+function vxPaletteSetActive(idx) {
+  if (!vxPalette.items.length) return;
+  const n = vxPalette.items.length;
+  const next = ((idx % n) + n) % n;
+  if (next === vxPalette.active) { vxPalettePreview(); return; }
+  vxPalette.active = next;
+  const inp = $('vx-palette-input'), list = $('vx-palette-list');
+  if (list) {
+    list.querySelectorAll('.vx-palette-item').forEach((b) => {
+      const on = Number(b.dataset.idx) === next;
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on && b.scrollIntoView) b.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  if (inp) inp.setAttribute('aria-activedescendant', 'vxp-' + next);
+  vxPalettePreview();
 }
 function vxPaletteMove(delta) {
   if (!vxPalette.items.length) return;
-  vxPalette.active = (vxPalette.active + delta + vxPalette.items.length) % vxPalette.items.length;
-  vxPaletteRender();
+  vxPaletteSetActive(vxPalette.active + delta);
 }
 function vxPaletteRun(idx) {
   const a = vxPalette.items[idx];
@@ -15626,21 +15964,127 @@ function vxPaletteRun(idx) {
   vxPaletteClose();
   try { a.run(); } catch (e) { console.error('palette action failed', e); }
 }
+function vxPaletteOpenMessage(m) {
+  if (!m || !m.roomId || !m.id) return;
+  try { switchNav('chats'); } catch (e) {}
+  try { openRoom(m.roomId); } catch (e) { toast('باز کردن گفت‌وگو ممکن نشد'); return; }
+  const flash = (tries) => {
+    if (!state.room || state.room !== m.roomId) return;
+    const safeId = (window.CSS && CSS.escape) ? CSS.escape(String(m.id)) : String(m.id).replace(/"/g, '');
+    const target = document.querySelector('#messages .msg[data-id="' + safeId + '"]');
+    if (target) {
+      try { target.scrollIntoView({ block: 'center', behavior: vxReducedMotion() ? 'auto' : 'smooth' }); } catch (e) { try { target.scrollIntoView(); } catch (e2) {} }
+      target.classList.add('vx-search-hit');
+      setTimeout(() => { try { target.classList.remove('vx-search-hit'); } catch (e) {} }, 2400);
+      return;
+    }
+    if (tries > 0) { setTimeout(() => flash(tries - 1), 150); return; }
+    toast('این پیام قدیمی‌تر از تاریخچهٔ بارگذاری‌شده است');
+  };
+  setTimeout(() => flash(8), 60);
+}
+function vxPaletteFillChats() {
+  const sel = $('vx-palette-chat');
+  if (!sel) return;
+  const cur = sel.value;
+  const opts = [];
+  const seen = new Set();
+  (state.dmRooms || []).forEach((rid) => {
+    if (!rid || seen.has(rid)) return;
+    seen.add(rid);
+    opts.push({ value: rid, label: roomTitle(rid) });
+  });
+  (state.groups || []).forEach((g) => {
+    const rid = 'group:' + g.id;
+    if (!g || seen.has(rid)) return;
+    seen.add(rid);
+    opts.push({ value: rid, label: g.name || 'گروه' });
+  });
+  sel.textContent = '';
+  const all = document.createElement('option');
+  all.value = ''; all.textContent = 'همهٔ گفت‌وگوها';
+  sel.appendChild(all);
+  opts.forEach((o) => {
+    const op = document.createElement('option');
+    op.value = o.value; op.textContent = o.label;
+    sel.appendChild(op);
+  });
+  sel.value = cur && seen.has(cur) ? cur : '';
+}
+function vxPaletteRequest() {
+  const inp = $('vx-palette-input');
+  const q = (inp && inp.value || '').trim();
+  const type = ($('vx-palette-type') || {}).value || 'all';
+  const chat = ($('vx-palette-chat') || {}).value || '';
+  const date = ($('vx-palette-date') || {}).value || 'any';
+  vxPalette.query = q; vxPalette.type = type; vxPalette.chat = chat; vxPalette.date = date;
+  vxPalette.active = 0;
+  clearTimeout(vxPalette.timer);
+  vxPalette.timer = null;
+  const seq = ++vxPalette.seq;
+  if (!q || type === 'commands') {
+    vxPalette.server = null; vxPalette.loading = false; vxPalette.error = '';
+    vxPaletteRender();
+    return;
+  }
+  vxPalette.loading = true; vxPalette.error = '';
+  vxPaletteRender();
+  const url = '/api/search/global?q=' + encodeURIComponent(q)
+    + '&type=' + encodeURIComponent(type)
+    + '&chat=' + encodeURIComponent(chat)
+    + '&date=' + encodeURIComponent(date);
+  vxPalette.timer = setTimeout(() => {
+    vxPalette.timer = null;
+    api(url)
+      .then((r) => r.json().catch(() => ({})).then((d) => ({ ok: r.ok, status: r.status, d: d })))
+      .then((res) => {
+        if (seq !== vxPalette.seq || !vxPalette.open) return;
+        vxPalette.loading = false;
+        if (!res.ok) {
+          vxPalette.server = null;
+          vxPalette.error = (res.d && res.d.error) || (res.status === 429 ? 'جست‌وجوی زیاد — کمی صبر کن' : 'جست‌وجو ناموفق بود');
+        } else {
+          vxPalette.server = res.d || null;
+          vxPalette.error = '';
+        }
+        vxPaletteRender();
+      })
+      .catch(() => {
+        if (seq !== vxPalette.seq || !vxPalette.open) return;
+        vxPalette.loading = false;
+        vxPalette.server = null;
+        vxPalette.error = 'جست‌وجوی سرور ممکن نشد';
+        vxPaletteRender();
+      });
+  }, 150);
+}
 function vxPaletteOpen() {
   const el = $('vx-palette'); if (!el) return;
   vxPalette.lastFocus = document.activeElement;
+  vxPaletteFillChats();
   el.classList.remove('hidden');
   vxPalette.open = true;
   const inp = $('vx-palette-input');
   if (inp) inp.value = '';
+  const typeSel = $('vx-palette-type'); if (typeSel) typeSel.value = 'all';
+  const chatSel = $('vx-palette-chat'); if (chatSel) chatSel.value = '';
+  const dateSel = $('vx-palette-date'); if (dateSel) dateSel.value = 'any';
+  vxPalette.query = ''; vxPalette.type = 'all'; vxPalette.chat = ''; vxPalette.date = 'any';
+  vxPalette.server = null; vxPalette.loading = false; vxPalette.error = '';
   vxPalette.active = 0;
+  ++vxPalette.seq;
+  clearTimeout(vxPalette.timer); vxPalette.timer = null;
   vxPaletteRender();
   requestAnimationFrame(() => { try { if (inp) inp.focus(); } catch (e) {} });
 }
 function vxPaletteClose() {
   const el = $('vx-palette'); if (!el) return;
+  if (!vxPalette.open && el.classList.contains('hidden')) return;
   el.classList.add('hidden');
   vxPalette.open = false;
+  ++vxPalette.seq;
+  clearTimeout(vxPalette.timer); vxPalette.timer = null;
+  vxPalette.loading = false;
   const lf = vxPalette.lastFocus;
   if (lf && lf.focus) { try { lf.focus(); } catch (e) {} }
 }
@@ -15651,14 +16095,18 @@ function vxInitPalette() {
   el.querySelectorAll('[data-palette-close]').forEach((n) => n.addEventListener('click', vxPaletteClose));
   const openBtn = $('vx-palette-open');
   if (openBtn) openBtn.addEventListener('click', vxPaletteOpen);
-  inp.addEventListener('input', () => { vxPalette.active = 0; vxPaletteRender(); });
+  inp.addEventListener('input', vxPaletteRequest);
+  ['vx-palette-type', 'vx-palette-chat', 'vx-palette-date'].forEach((id) => {
+    const sel = $(id);
+    if (sel) sel.addEventListener('change', vxPaletteRequest);
+  });
   inp.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); vxPaletteMove(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); vxPaletteMove(-1); }
     else if (e.key === 'Enter') { e.preventDefault(); vxPaletteRun(vxPalette.active); }
     else if (e.key === 'Escape') { e.preventDefault(); vxPaletteClose(); }
-    else if (e.key === 'Home') { e.preventDefault(); vxPalette.active = 0; vxPaletteRender(); }
-    else if (e.key === 'End') { e.preventDefault(); vxPalette.active = vxPalette.items.length - 1; vxPaletteRender(); }
+    else if (e.key === 'Home') { e.preventDefault(); vxPaletteSetActive(0); }
+    else if (e.key === 'End') { e.preventDefault(); vxPaletteSetActive(vxPalette.items.length - 1); }
   });
   list.addEventListener('click', (e) => {
     const item = e.target.closest ? e.target.closest('.vx-palette-item') : null;
@@ -15668,7 +16116,7 @@ function vxInitPalette() {
     const item = e.target.closest ? e.target.closest('.vx-palette-item') : null;
     if (!item) return;
     const idx = parseInt(item.dataset.idx, 10);
-    if (Number.isFinite(idx) && idx !== vxPalette.active) { vxPalette.active = idx; vxPaletteRender(); }
+    if (Number.isFinite(idx) && idx !== vxPalette.active) vxPaletteSetActive(idx);
   });
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {

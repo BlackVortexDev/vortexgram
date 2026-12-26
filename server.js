@@ -3303,6 +3303,7 @@ const searchUtil = require('./server/search-util');
 // ---------- Smart Persian-aware message search (2.1) ----------
 app.get('/api/search/messages', auth, (req, res) => {
   if (!FEATURE_FLAGS.smart_search) return res.status(403).json({ error: 'ویژگی غیرفعال' });
+  if (!authRateOk('search:' + req.user.username, 40, 10 * 1000)) return res.status(429).json({ error: 'جست‌وجوی زیاد — کمی صبر کن', retryAfter: 10 });
   const q = String(req.query.q || '').trim();
   const userFilter = String(req.query.from || '').trim();
   const chatFilter = String(req.query.in || '').trim();
@@ -3322,7 +3323,8 @@ app.get('/api/search/messages', auth, (req, res) => {
     const pinnedIds = new Set(Array.isArray(db.pinned && db.pinned[room]) ? db.pinned[room] : []);
     const msgs = db.messages[room] || [];
     for (const m of msgs) {
-      if (!m || typeof m !== 'object') continue;
+      if (!m || typeof m !== 'object' || m.deleted) continue;
+      if (Array.isArray(m.hiddenFor) && m.hiddenFor.includes(myName)) continue;
       if (since && new Date(m.time || 0) < since) continue;
       if (until && new Date(m.time || 0) > until) continue;
       if (userFilter && (m.from || '').toLowerCase() !== userFilter.toLowerCase()) continue;
@@ -3345,9 +3347,8 @@ app.get('/api/search/messages', auth, (req, res) => {
         if (typeFilter === 'link' && !(m.content || '').includes('http')) continue;
       }
       const content = String(m.content || '');
-      const normContent = searchUtil.normalizePersian(content);
-      const matchWords = normQ.split(' ').filter(w => w.length > 1);
-      const matches = matchWords.length === 0 || matchWords.every(w => normContent.includes(w));
+      const matchWords = searchUtil.tokenizeQuery(q);
+      const matches = matchWords.length > 0 && searchUtil.matchesPersian(content + ' ' + String(m.name || ''), q);
       if (matches && q.length > 0) {
         results.push({ message: Object.assign({}, m, { highlightedContent: searchUtil.highlightMatches(content, q) }), roomId: room });
       }
@@ -3355,6 +3356,193 @@ app.get('/api/search/messages', auth, (req, res) => {
   }
   results.sort((a, b) => (b.message.time || 0) - (a.message.time || 0));
   res.json({ results: results.slice(0, 50), query: q, filters: { from: userFilter, in: chatFilter, type: typeFilter, since, until, hasReaction: wantReaction, pinned: wantPinned, mentionsMe: wantMention } });
+});
+
+/* ---------- Stage 16: unified Ctrl+K global search (permission-scoped) ---------- */
+function globalSearchUserName(username) {
+  const u = db.users.find((x) => x && x.username === username);
+  return u ? (u.displayName || u.username || username || '') : (username || '');
+}
+function globalSearchChatName(room, me) {
+  if (String(room).startsWith('group:')) {
+    const g = findGroup(String(room).slice(6));
+    return g ? (g.name || 'گروه') : 'گروه';
+  }
+  if (String(room).startsWith('dm:')) {
+    const other = String(room).slice(3).split('|').find((p) => p !== me) || '';
+    const u = db.users.find((x) => x && x.username === other);
+    return (u && (u.displayName || u.username)) || other;
+  }
+  return 'گفت‌وگو';
+}
+function globalSearchDocPlain(md) {
+  return String(md || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/^\s*\[[ xX]\]\s*/gm, '')
+    .replace(/[*_~|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+app.get('/api/search/global', auth, (req, res) => {
+  if (!FEATURE_FLAGS.smart_search) return res.status(403).json({ error: 'ویژگی غیرفعال' });
+  if (!authRateOk('search:' + req.user.username, 40, 10 * 1000)) {
+    return res.status(429).json({ error: 'جست‌وجوی زیاد — کمی صبر کن', retryAfter: 10 });
+  }
+  const me = req.user.username;
+  const q = String(req.query.q || '').trim().slice(0, 120);
+  const typeRaw = String(req.query.type || 'all').trim();
+  const type = ['all', 'chats', 'messages', 'docs', 'feed', 'commands'].includes(typeRaw) ? typeRaw : 'all';
+  const chat = String(req.query.chat || '').trim().slice(0, 80);
+  const dateRaw = String(req.query.date || 'any').trim();
+  const date = ['any', 'today', '7d', '30d'].includes(dateRaw) ? dateRaw : 'any';
+  const want = (k) => type === 'all' || type === k;
+  const empty = { chats: [], messages: [], docs: [], feed: [] };
+  if (!q) {
+    return res.json({ ok: true, query: '', normalized: '', filters: { type, chat, date, since: null }, categories: empty, counts: { chats: 0, messages: 0, docs: 0, feed: 0 } });
+  }
+  const normQ = searchUtil.normalizePersian(q);
+  if (!normQ) {
+    return res.json({ ok: true, query: q, normalized: '', filters: { type, chat, date, since: null }, categories: empty, counts: { chats: 0, messages: 0, docs: 0, feed: 0 } });
+  }
+  let since = null;
+  if (date !== 'any') {
+    const d = new Date();
+    if (date === 'today') d.setHours(0, 0, 0, 0);
+    else if (date === '7d') d.setDate(d.getDate() - 7);
+    else if (date === '30d') d.setDate(d.getDate() - 30);
+    since = d.getTime();
+  }
+  const out = { chats: [], messages: [], docs: [], feed: [] };
+
+  if (want('chats')) {
+    const list = [];
+    for (const g of (db.groups || [])) {
+      if (!g || !memberOf(g, me)) continue;
+      const rid = 'group:' + g.id;
+      if (chat && rid !== chat) continue;
+      const hay = [g.name || '', g.username || '', g.isChannel ? 'کانال' : 'گروه'].join(' ');
+      if (!searchUtil.matchesPersian(hay, q)) continue;
+      const arr = db.messages[rid] || [];
+      const last = arr.length ? arr[arr.length - 1] : null;
+      const lastAt = (last && Number(last.time)) || 0;
+      if (since && lastAt < since) continue;
+      list.push({
+        id: rid, roomId: rid, kind: 'group', name: g.name || 'گروه',
+        subtitle: (g.isChannel ? 'کانال' : 'گروه') + (g.username ? ' · @' + g.username : ''),
+        username: g.username || '', avatar: g.avatar || null, lastAt,
+      });
+    }
+    const seenDm = new Set();
+    for (const rid of Object.keys(db.messages || {})) {
+      if (!rid.startsWith('dm:') || seenDm.has(rid) || !canAccess(rid, me)) continue;
+      if (chat && rid !== chat) continue;
+      const other = rid.slice(3).split('|').find((p) => p !== me) || '';
+      if (!other) continue;
+      const u = db.users.find((x) => x && x.username === other);
+      const name = (u && (u.displayName || u.username)) || other;
+      if (!searchUtil.matchesPersian(name + ' ' + other, q)) continue;
+      const arr = db.messages[rid] || [];
+      const last = arr.length ? arr[arr.length - 1] : null;
+      const lastAt = (last && Number(last.time)) || 0;
+      if (since && lastAt < since) continue;
+      seenDm.add(rid);
+      list.push({
+        id: rid, roomId: rid, kind: 'dm', name, subtitle: '@' + other,
+        username: other, avatar: (u && u.avatar) || null, lastAt,
+      });
+    }
+    list.sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0) || String(a.name).localeCompare(String(b.name)));
+    out.chats = list.slice(0, 12);
+  }
+
+  if (want('messages')) {
+    const msgs = [];
+    for (const room of Object.keys(db.messages || {}).slice(0, 500)) {
+      if (!canAccess(room, me)) continue;
+      if (chat && room !== chat) continue;
+      const arr = db.messages[room] || [];
+      for (const m of arr) {
+        if (!m || typeof m !== 'object' || m.deleted) continue;
+        if (Array.isArray(m.hiddenFor) && m.hiddenFor.includes(me)) continue;
+        if (since && (Number(m.time) || 0) < since) continue;
+        const content = String(m.content || '');
+        const fname = String(m.name || '');
+        if (!searchUtil.matchesPersian(content + ' ' + fname, q)) continue;
+        msgs.push({
+          id: m.id, roomId: room, roomName: globalSearchChatName(room, me),
+          roomKind: room.startsWith('group:') ? 'group' : 'dm',
+          from: m.from || '', fromName: m.fromName || globalSearchUserName(m.from),
+          fromAvatar: m.fromAvatar || null, kind: m.kind || 'text',
+          time: Number(m.time) || 0, threadRootId: m.threadRootId || null,
+          content: content.slice(0, 2000),
+          name: fname || undefined,
+          snippet: searchUtil.excerpt(content || fname, q, 180),
+        });
+        if (msgs.length >= 80) break;
+      }
+      if (msgs.length >= 80) break;
+    }
+    msgs.sort((a, b) => (b.time || 0) - (a.time || 0));
+    out.messages = msgs.slice(0, 30);
+  }
+
+  if (want('docs')) {
+    const docs = [];
+    for (const d of Object.values(db.docs || {})) {
+      if (!d || !canReadDoc(d, me)) continue;
+      const updatedAt = Number(d.updatedAt || d.createdAt || 0);
+      if (since && updatedAt < since) continue;
+      const title = String(d.title || 'بدون عنوان');
+      const plain = globalSearchDocPlain(d.markdown || '');
+      const summary = String(d.summary || docSummaryText(d.markdown || ''));
+      if (!searchUtil.matchesPersian(title + ' ' + summary + ' ' + plain, q)) continue;
+      const bodySrc = searchUtil.matchesPersian(plain, q)
+        ? plain
+        : (searchUtil.matchesPersian(summary, q) ? summary : title);
+      docs.push({
+        id: d.id, title, owner: d.owner || '', ownerName: globalSearchUserName(d.owner),
+        summary, snippet: searchUtil.excerpt(bodySrc, q, 180), updatedAt,
+        groupName: (docGroupOf(d) || {}).name || null,
+      });
+    }
+    docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    out.docs = docs.slice(0, 12);
+  }
+
+  if (want('feed')) {
+    const ctx = feedCtx(me);
+    const posts = [];
+    for (const p of feedArr('feedPosts')) {
+      if (!p || !feedVisibleTo(p, ctx, { hideMuted: true })) continue;
+      const createdAt = Number(p.createdAt) || 0;
+      if (since && createdAt < since) continue;
+      const text = String(p.text || '');
+      const docTitle = (p.doc && p.doc.title) ? String(p.doc.title) : '';
+      if (!searchUtil.matchesPersian(text + ' ' + docTitle, q)) continue;
+      const bodySrc = searchUtil.matchesPersian(text, q) ? text : docTitle;
+      posts.push({
+        id: p.id, rootId: p.rootId || null, replyTo: p.replyTo || null,
+        author: p.author || '', authorName: globalSearchUserName(p.author),
+        text: text.slice(0, 2000),
+        doc: p.doc ? { id: p.doc.id, title: docTitle } : null,
+        snippet: searchUtil.excerpt(bodySrc || text || docTitle, q, 180), createdAt,
+      });
+    }
+    posts.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    out.feed = posts.slice(0, 12);
+  }
+
+  res.json({
+    ok: true, query: q, normalized: normQ,
+    filters: { type, chat, date, since },
+    categories: out,
+    counts: { chats: out.chats.length, messages: out.messages.length, docs: out.docs.length, feed: out.feed.length },
+  });
 });
 
 app.get('/api/admin/stats', auth, (req, res) => {

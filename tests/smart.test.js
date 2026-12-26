@@ -213,7 +213,7 @@ test('smart client version sync with index.html and service worker', () => {
   for (const asset of [
     'tg/smart.css?v=3',
     'smart.js?v=5',
-    'feed.js?v=3',
+    'feed.js?v=4',
     'stories.js?v=3',
   ]) {
     assert.ok(html.includes(asset), 'index.html references ' + asset);
