@@ -10181,6 +10181,8 @@ async function start() {
       // raw token; getSession() accepts those once and migrates them.
   try { if (db.sessions) for (const [k, v] of Object.entries(db.sessions)) sessions.set(k, v); } catch (e) {}
       normalizeSessions();
+    } else {
+      normalizeGroups();
     }
   } catch (e) {
     console.error('DB load failed:', e.message);
