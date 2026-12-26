@@ -2949,7 +2949,22 @@
     let sending = false;
     let chip = null;
     let selInfo = null;
+    let scrimEl = null;
     let destroyed = false;
+    function isNarrowPanel() { return window.innerWidth < 768; }
+    function ensurePanelScrim() {
+      if (scrimEl) return scrimEl;
+      scrimEl = document.createElement('div');
+      scrimEl.className = 'vx-docs-inline-scrim';
+      scrimEl.setAttribute('aria-hidden', 'true');
+      scrimEl.addEventListener('click', () => { try { close(); } catch (e) {} });
+      document.body.appendChild(scrimEl);
+      return scrimEl;
+    }
+    function removePanelScrim() {
+      if (scrimEl && scrimEl.parentNode) scrimEl.parentNode.removeChild(scrimEl);
+      scrimEl = null;
+    }
 
     function meName() { return colMyName(); }
     function canResolve(c) { return !!c && (c.author === meName() || !!(cfg.canModerate && cfg.canModerate())); }
@@ -3051,26 +3066,26 @@
     }
     function placePanel() {
       if (!panel) return;
+      /* Stage 17 item 2: paragraph comments never squeeze the editor.
+         <768px → fixed bottom sheet (max 70dvh) over a scrim;
+         ≥768px → fixed inline-end side panel (min 320px). Both mount on
+         document.body so the editor/preview layout stays untouched. */
       if (panel.parentNode) panel.parentNode.removeChild(panel);
-      const para = active ? active.paragraph : -1;
-      const anchor = article && para >= 0 ? article.querySelector('.vx-docs-pblock[data-p="' + para + '"]') : null;
-      const hostVisible = !!(cfg.getHostVisible && cfg.getHostVisible());
-      if (anchor && hostVisible) {
-        let top = anchor;
-        while (top.parentElement && top.parentElement !== article) top = top.parentElement;
-        if (top.parentElement === article) top.insertAdjacentElement('afterend', panel);
-        else article.appendChild(panel);
-        panel.classList.remove('is-docked');
-        try { panel.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-      } else if (writeHost) {
-        writeHost.appendChild(panel);
-        panel.classList.add('is-docked');
-      } else if (anchor && anchor.parentElement) {
-        anchor.insertAdjacentElement('afterend', panel);
-        panel.classList.remove('is-docked');
-      } else if (article) {
-        article.appendChild(panel);
-        panel.classList.remove('is-docked');
+      panel.classList.remove('is-docked', 'is-sheet', 'is-side');
+      if (isNarrowPanel()) {
+        ensurePanelScrim();
+        document.body.appendChild(panel);
+        panel.classList.add('is-sheet');
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-modal', 'true');
+        panel.setAttribute('aria-label', 'نظرات پاراگراف');
+      } else {
+        removePanelScrim();
+        document.body.appendChild(panel);
+        panel.classList.add('is-side');
+        panel.setAttribute('role', 'region');
+        panel.removeAttribute('aria-modal');
+        panel.setAttribute('aria-label', 'نظرات پاراگراف');
       }
     }
     async function resolveComment(c, resolved) {
@@ -3287,6 +3302,7 @@
       if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
       panel = null;
       active = null;
+      removePanelScrim();
       hideChip();
     }
     function refresh() {
@@ -3395,6 +3411,7 @@
     }
     const onDocDown = () => { if (chip && !chip.hidden) hideChip(); };
     const onWinScroll = () => { if (chip && !chip.hidden) hideChip(); };
+    const onWinResize = () => { if (active && panel) placePanel(); };
     if (article) {
       article.addEventListener('click', onArticleClick);
       article.addEventListener('mouseup', scheduleCheckSelection);
@@ -3411,6 +3428,7 @@
     document.addEventListener('mouseup', scheduleCheckSelection);
     document.addEventListener('keyup', scheduleCheckSelection);
     window.addEventListener('scroll', onWinScroll, true);
+    window.addEventListener('resize', onWinResize);
     return {
       decorate: decorate,
       open: function (paragraph, quote) { openPanel(paragraph, quote, null); },
@@ -3437,6 +3455,8 @@
         document.removeEventListener('mouseup', scheduleCheckSelection);
         document.removeEventListener('keyup', scheduleCheckSelection);
         window.removeEventListener('scroll', onWinScroll, true);
+        window.removeEventListener('resize', onWinResize);
+        removePanelScrim();
       },
     };
   }

@@ -61,7 +61,38 @@ test('stage17 item 1: docs editor header has max 3 pills, ellipsis title (min 40
   assert.ok(!/top:\s*2px/.test(badgeCss) || /inset-block-end:/.test(badgeCss), 'old top-corner placement removed');
 
   // Asset versions + SW cache stay in sync.
-  assert.ok(html.includes('docs.js?v=6') && html.includes('tg/docs.css?v=5'), 'docs assets bumped');
-  assert.ok(sw.includes('/docs.js?v=6') && sw.includes('/tg/docs.css?v=5'), 'SW shell matches docs asset versions');
+  assert.ok(html.includes('docs.js?v=7') && html.includes('tg/docs.css?v=6'), 'docs assets bumped');
+  assert.ok(sw.includes('/docs.js?v=7') && sw.includes('/tg/docs.css?v=6'), 'SW shell matches docs asset versions');
   assert.ok(/vortex-v(\d+)/.test(sw), 'SW cache version present');
+});
+
+test('stage17 item 2: doc paragraph comments are a <768px bottom sheet (max 70dvh) and a desktop side panel (min 320px) without squeezing the editor', () => {
+  const docs = read('public/docs.js');
+  const css = read('public/tg/docs.css');
+
+  // JS: responsive placement on body + scrim + resize cleanup.
+  assert.ok(docs.includes('function isNarrowPanel()') && docs.includes('window.innerWidth < 768'), '768px breakpoint');
+  assert.ok(docs.includes('ensurePanelScrim') && docs.includes('removePanelScrim'), 'mobile scrim managed');
+  const place = docs.slice(docs.indexOf('function placePanel() {'), docs.indexOf('async function resolveComment'));
+  assert.ok(place.includes("document.body.appendChild(panel)"), 'panel mounts on body, not inside the editor panes');
+  assert.ok(!place.includes('writeHost.appendChild(panel)') && !place.includes('insertAdjacentElement'), 'panel no longer compresses editor/preview');
+  assert.ok(place.includes("panel.classList.add('is-sheet')") && place.includes("panel.classList.add('is-side')"), 'sheet and side variants wired');
+  assert.ok(place.includes("panel.setAttribute('role', 'dialog')") && place.includes("panel.setAttribute('aria-modal', 'true')"), 'bottom sheet is modal dialog');
+  assert.ok(docs.includes('onWinResize') && docs.includes("window.addEventListener('resize', onWinResize)") && docs.includes("window.removeEventListener('resize', onWinResize)"), 'resize re-places and cleans up');
+  assert.ok(docs.includes('scrimEl.addEventListener') && docs.includes('removePanelScrim();'), 'scrim closes and is removed on close/destroy');
+
+  // CSS: sheet max 70dvh at <768px, side panel min 320px, token-only.
+  const cssCollab = css.slice(css.indexOf('COLLAB'));
+  assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(\s*\d/i.test(cssCollab), 'collab CSS remains token-only');
+  assert.ok(!/linear-gradient|radial-gradient/.test(css), 'no gradients');
+  const sheetCss = css.slice(css.indexOf('.vx-docs-inline-comments.is-sheet {'), css.indexOf('.vx-docs-inline-comments.is-side {'));
+  assert.ok(/position:\s*fixed/.test(sheetCss), 'sheet is fixed overlay');
+  assert.ok(/max-block-size:\s*70dvh/.test(sheetCss), 'sheet capped at 70% viewport height');
+  assert.ok(/inset-block-end:\s*0/.test(sheetCss), 'sheet docked to the bottom');
+  const sideCss = css.slice(css.indexOf('.vx-docs-inline-comments.is-side {'), css.indexOf('@media (max-width: 767px)', css.indexOf('.vx-docs-inline-comments.is-side {')));
+  assert.ok(/position:\s*fixed/.test(sideCss), 'desktop side panel is fixed');
+  assert.ok(/min-inline-size:\s*320px/.test(sideCss), 'desktop side panel is at least 320px wide');
+  assert.ok(css.includes('.vx-docs-inline-scrim') && /z-index:\s*calc\(var\(--z-viewer/.test(css), 'scrim uses token z-index');
+  assert.ok(/@media \(max-width: 767px\)[\s\S]*?\.vx-docs-comments-sheet\s*\{\s*max-block-size:\s*70dvh/.test(css), 'comments sheet also capped at 70dvh on mobile');
+  assert.ok(/@media \(min-width: 768px\)[\s\S]*?\.vx-docs-comments-sheet\s*\{\s*min-inline-size:\s*320px/.test(css), 'comments panel min width 320px on desktop');
 });
