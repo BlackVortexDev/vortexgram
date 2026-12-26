@@ -66,12 +66,42 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 4px;
   scrollbar-width: none;
-  padding-block: 2px;
+  /* Room for the 2px focus ring without clipping it. */
+  padding: 3px 4px;
+  margin: -3px -4px;
   min-inline-size: 0;
-  max-inline-size: 100%;
+  max-inline-size: calc(100% + 8px);
 }
 .smart-replies-row::-webkit-scrollbar { display: none; }
+.smart-replies-row.fade-left {
+  -webkit-mask-image: var(--tg-chips-fade-left);
+  mask-image: var(--tg-chips-fade-left);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+.smart-replies-row.fade-right {
+  -webkit-mask-image: var(--tg-chips-fade-right);
+  mask-image: var(--tg-chips-fade-right);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+.smart-replies-row.fade-left.fade-right {
+  -webkit-mask-image: var(--tg-chips-fade-both);
+  mask-image: var(--tg-chips-fade-both);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
 
 .smart-chip {
   position: relative;
@@ -79,8 +109,10 @@
   align-items: center;
   gap: 7px;
   flex: 0 0 auto;
+  min-inline-size: 0;
   min-block-size: 44px;
-  max-inline-size: min(86vw, 320px);
+  max-inline-size: min(80vw, 100%);
+  scroll-snap-align: start;
   padding: 8px 12px;
   border: 1px solid var(--tg-glass-border);
   border-radius: var(--tg-r-pill);
@@ -123,7 +155,9 @@
 .smart-chip-ic .icon,
 .smart-chip-ic svg { inline-size: 13px; block-size: 13px; }
 .smart-chip-txt {
+  flex: 1 1 auto;
   min-inline-size: 0;
+  max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1031,6 +1065,7 @@
 /* ───────────────────────────── reduced motion / contrast ──────────────────── */
 
 @media (prefers-reduced-motion: reduce) {
+  .smart-replies-row { scroll-behavior: auto; }
   .smart-sheet,
   .smart-chip,
   .smart-action-btn,

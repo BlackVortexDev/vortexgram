@@ -8,7 +8,7 @@
 //     (fetch / XHR / WebSocket / EventSource / importScripts / sendBeacon);
 //   * public/smart.js only talks to /smart-worker.js and uses textContent for
 //     model text; remote /api/ai endpoints stay opt-in in the cloud tab;
-//   * version sync between public/index.html and public/sw.js (CACHE v496);
+//   * version sync between public/index.html and public/sw.js (CACHE v497);
 //   * server delivery: worker is served with a JavaScript MIME type and the
 //     CSP still allows worker-src 'self' blob:.
 
@@ -211,8 +211,8 @@ test('smart client version sync with index.html and service worker', () => {
   assert.ok(cacheN >= 488, 'service worker cache is at least Stage 6');
 
   for (const asset of [
-    'tg/smart.css?v=2',
-    'smart.js?v=3',
+    'tg/smart.css?v=3',
+    'smart.js?v=4',
     'feed.js?v=3',
     'stories.js?v=3',
   ]) {
@@ -286,7 +286,7 @@ test('server serves the smart worker with JS MIME and worker-src CSP', async () 
     assert.ok(/script-src\s+'self'/.test(csp), "CSP script-src stays 'self'");
     assert.ok(!/script-src[^;]*unsafe-inline/.test(csp), 'no unsafe-inline scripts');
     const html = await page.text();
-    assert.ok(html.includes('smart.js?v=3') && html.includes('tg/smart.css?v=2'));
+    assert.ok(html.includes('smart.js?v=4') && html.includes('tg/smart.css?v=3'));
   } finally {
     try { child.kill(); } catch (e) {}
   }

@@ -207,7 +207,7 @@ test('stage 14 · item 1: server serves the real model asset with its exact byte
     assert.strictEqual(parsed.runtime, 'javascript-dictionary');
     const page = await fetch('http://127.0.0.1:' + PORT + '/app');
     const html = await page.text();
-    assert.ok(html.includes('smart.js?v=3'), 'index serves the bumped smart.js');
+    assert.ok(html.includes('smart.js?v=4'), 'index serves the bumped smart.js');
   } finally {
     try { child.kill(); } catch (e) {}
   }

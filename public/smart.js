@@ -61,7 +61,7 @@
     stats: { ops: 0, errors: 0, lastMs: 0 },
     chips: {
       el: null, rid: '', lastKey: '', lastId: '', items: [], loading: false,
-      dismissedFor: '', timer: null, seq: 0, error: '', bound: false
+      dismissedFor: '', timer: null, seq: 0, error: '', bound: false, rowRO: null
     },
     sheet: null,
     view: null,
@@ -917,9 +917,42 @@
 
   function hideChips() {
     var el = S.chips.el;
+    if (S.chips.rowRO) { try { S.chips.rowRO.disconnect(); } catch (e) {} S.chips.rowRO = null; }
     if (el) { el.classList.add('hidden'); el.innerHTML = ''; el.setAttribute('aria-busy', 'false'); }
     S.chips.items = [];
     S.chips.loading = false;
+  }
+
+  /* Smooth horizontal scroll row: fade only the edge(s) with hidden content.
+     Physical sides are computed so RTL and LTR both fade the right edge. */
+  function updateRowFades(row) {
+    if (!row || !row.classList) return;
+    var max = Math.max(0, row.scrollWidth - row.clientWidth);
+    var pos = Math.abs(row.scrollLeft || 0);
+    var rtl = false;
+    try { rtl = window.getComputedStyle ? window.getComputedStyle(row).direction === 'rtl' : false; } catch (e) {}
+    var hiddenStart = max > 1 && pos > 1;
+    var hiddenEnd = max > 1 && pos < max - 1;
+    var fadeRight = rtl ? hiddenStart : hiddenEnd;
+    var fadeLeft = rtl ? hiddenEnd : hiddenStart;
+    row.classList.toggle('fade-right', fadeRight);
+    row.classList.toggle('fade-left', fadeLeft);
+  }
+
+  function bindRowScroll(row) {
+    if (!row) return;
+    var update = function () { updateRowFades(row); };
+    row.addEventListener('scroll', update, { passive: true });
+    update();
+    try {
+      if (typeof ResizeObserver === 'function') {
+        var ro = new ResizeObserver(update);
+        ro.observe(row);
+        S.chips.rowRO = ro;
+      } else {
+        window.addEventListener('resize', update);
+      }
+    } catch (e) {}
   }
 
   function buildChipsMeta(tagText) {
@@ -941,6 +974,7 @@
   function renderChips(items, loading) {
     var el = ensureChipsEl();
     if (!el) return;
+    if (S.chips.rowRO) { try { S.chips.rowRO.disconnect(); } catch (e) {} S.chips.rowRO = null; }
     el.innerHTML = '';
     if (loading) {
       el.setAttribute('aria-busy', 'true');
@@ -953,6 +987,7 @@
       row.append(sk1, sk2);
       el.appendChild(row);
       el.classList.remove('hidden');
+      bindRowScroll(row);
       paint(el);
       return;
     }
@@ -982,6 +1017,7 @@
     });
     el.appendChild(list);
     el.classList.remove('hidden');
+    bindRowScroll(list);
     paint(el);
   }
 
