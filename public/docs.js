@@ -1650,7 +1650,9 @@
   function colYLocalUser(ed) {
     const col = ed && ed.col;
     const me = colMyName();
-    const info = colUserInfo(me) || {};
+    const s = appState();
+    const self = (s && s.me && s.me.username === me) ? s.me : {};
+    const info = colUserInfo(me) || self || {};
     return { username: me, name: info.displayName || me, color: colColorIndex(me), canEdit: !!(col && col.canEdit) };
   }
   function colSyncYLocalUser(ed) {

@@ -441,14 +441,14 @@ test('spaces client wiring, version sync, theme constraints and CSP', async () =
   }
 
   // version sync
-  assert.ok(html.includes('tg/spaces.css?v=2'), 'index links spaces.css');
-  assert.ok(html.includes('spaces.js?v=2'), 'index loads spaces.js');
-  assert.ok(html.includes('tg/group-info.js?v=54'), 'index loads group-info for Stage 14 space entry');
+  assert.ok(html.includes('tg/spaces.css?v=3'), 'index links spaces.css');
+  assert.ok(html.includes('spaces.js?v=3'), 'index loads spaces.js');
+  assert.ok(html.includes('tg/group-info.js?v=55'), 'index loads group-info for Stage 14 space entry');
   const appNum = Number((html.match(/app\.js\?v=(\d+)/) || [])[1] || 0);
   assert.ok(appNum >= 328, 'app.js bumped to at least 328');
   const cacheN = Number((sw.match(/vortex-v(\d+)/) || [])[1] || 0);
   assert.ok(cacheN >= 499, 'SW cache bumped to at least 499');
-  for (const entry of ['/tg/spaces.css?v=2', '/spaces.js?v=2', '/tg/group-info.js?v=54', '/app.js?v=' + appNum]) {
+  for (const entry of ['/tg/spaces.css?v=3', '/spaces.js?v=3', '/tg/group-info.js?v=55', '/app.js?v=' + appNum]) {
     assert.ok(sw.includes(entry), 'SHELL includes ' + entry);
   }
 
@@ -464,11 +464,11 @@ test('spaces client wiring, version sync, theme constraints and CSP', async () =
     assert.ok(!csp.includes("script-src 'self' 'unsafe-inline'"), 'no unsafe-inline added');
     assert.ok(csp.includes("worker-src 'self' blob:"), 'worker-src kept');
     const body = await r.text();
-    assert.ok(body.includes('spaces.js?v=2') && body.includes('tg/spaces.css?v=2'), 'served app references spaces assets');
-    const js = await fetch('http://127.0.0.1:' + (PORT + 1) + '/spaces.js?v=2', { headers: { 'Sec-Fetch-Dest': 'script' } });
+    assert.ok(body.includes('spaces.js?v=3') && body.includes('tg/spaces.css?v=3'), 'served app references spaces assets');
+    const js = await fetch('http://127.0.0.1:' + (PORT + 1) + '/spaces.js?v=3', { headers: { 'Sec-Fetch-Dest': 'script' } });
     assert.strictEqual(js.status, 200);
     assert.ok((js.headers.get('content-type') || '').includes('javascript'), 'spaces.js served as JS');
-    const cssRes = await fetch('http://127.0.0.1:' + (PORT + 1) + '/tg/spaces.css?v=2');
+    const cssRes = await fetch('http://127.0.0.1:' + (PORT + 1) + '/tg/spaces.css?v=3');
     assert.strictEqual(cssRes.status, 200);
     assert.ok((cssRes.headers.get('content-type') || '').includes('text/css'), 'spaces.css served as CSS');
   } finally {

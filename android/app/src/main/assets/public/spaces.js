@@ -84,7 +84,7 @@
   /* ── shared state ─────────────────────────────────────────────────────── */
   var S = {
     list: null,
-    listData: { spaces: [], vip: false, maxSpeakers: 12, maxMembers: 200, maxListeners: 20, waveBars: 24, transport: 'mesh' },
+    listData: { spaces: [], vip: false, maxSpeakers: 4, maxMembers: 200, maxListeners: 8, waveBars: 24, transport: 'mesh' },
     listLoading: false,
     listError: '',
     listLoaded: false,
@@ -122,11 +122,11 @@
       S.listData = {
         spaces: Array.isArray(d.spaces) ? d.spaces : [],
         vip: !!d.vip,
-        maxSpeakers: Number(d.maxSpeakers) || 12,
+        maxSpeakers: Number(d.maxSpeakers) || 4,
         maxMembers: Number(d.maxMembers) || 200,
-        maxListeners: Number(d.maxListeners) || 20,
+        maxListeners: Number(d.maxListeners) || 8,
         waveBars: Math.max(8, Math.min(32, Number(d.waveBars) || 24)),
-        transport: d.transport || 'mesh',
+        transport: d.transport === 'sfu' ? 'sfu' : 'mesh',
       };
       S.listLoading = false;
       S.listError = '';
@@ -347,7 +347,13 @@
       var txt = el('span', 'vx-spaces-toggle-txt');
       txt.appendChild(el('strong', '', 'پخش موسیقی VIP برای حاضرین'));
       txt.appendChild(el('small', '', 'آهنگ‌های صوتی کتابخانهٔ VIP به‌صورت همگام پخش می‌شود'));
-      vipRow.append(chk, track, txt);
+      var vipState = el('span', 'vx-spaces-toggle-state', chk.checked ? 'روشن' : 'خاموش');
+      vipState.dataset.state = chk.checked ? 'on' : 'off';
+      chk.addEventListener('change', function () {
+        vipState.textContent = chk.checked ? 'روشن' : 'خاموش';
+        vipState.dataset.state = chk.checked ? 'on' : 'off';
+      });
+      vipRow.append(chk, track, txt, vipState);
       fields.vipMusic = chk;
     } else {
       vipRow.classList.add('is-locked');
@@ -478,11 +484,11 @@
       S.listData = {
         spaces: spaces,
         vip: !!d.vip,
-        maxSpeakers: Number(d.maxSpeakers) || 12,
+        maxSpeakers: Number(d.maxSpeakers) || S.listData.maxSpeakers || 4,
         maxMembers: Number(d.maxMembers) || 200,
-        maxListeners: Number(d.maxListeners) || S.listData.maxListeners || 20,
+        maxListeners: Number(d.maxListeners) || S.listData.maxListeners || 8,
         waveBars: Math.max(8, Math.min(32, Number(d.waveBars) || S.listData.waveBars || 24)),
-        transport: d.transport || 'mesh',
+        transport: d.transport === 'sfu' ? 'sfu' : 'mesh',
       };
       var existing = null;
       for (var i = 0; i < spaces.length; i++) {
@@ -545,9 +551,31 @@
       me: myName(),
       wsReady: false,
       closed: false,
+      ending: false,
+      connReady: false,
+      connState: 'connecting',
+      net: {
+        offline: false,
+        rtcWeak: false,
+        sfuWeak: false,
+      },
+      sfu: {
+        room: null,
+        connecting: false,
+        connected: false,
+        syncing: false,
+        pendingSync: false,
+        published: false,
+        stage: null,
+        tokenSeq: 0,
+        connectTimer: null,
+        errorShown: false,
+      },
       root: null,
       refs: {},
       timers: {},
+      netOnline: null,
+      netOffline: null,
       media: {
         items: [],
         libraryLoaded: false,
@@ -581,10 +609,32 @@
         offeredTo: new Map(),
         pendingCand: new Map(),
         removing: false,
+        sfuAudios: new Map(),
+        sfuSources: new Map(),
       },
       keyHandler: null,
       restoreFocus: null,
     };
+  }
+
+  /* Stage 15 — glass connection badge driven by socket, browser online state,
+     ICE/RTC peer failure and LiveKit SFU reconnect events. */
+  function connView() {
+    if (!R) return { state: 'offline', label: 'آفلاین' };
+    var net = R.net || {};
+    if (!R.wsReady || net.offline) return { state: 'offline', label: 'آفلاین' };
+    if (net.rtcWeak || net.sfuWeak) return { state: 'weak', label: 'اتصال ضعیف' };
+    if (R.connReady) return { state: 'connected', label: 'متصل' };
+    return { state: 'connecting', label: 'در حال اتصال…' };
+  }
+  function refreshConnBadge() {
+    if (!R || !R.refs || !R.refs.conn) return;
+    var v = connView();
+    R.connState = v.state;
+    var badge = R.refs.conn;
+    badge.dataset.state = v.state;
+    badge.setAttribute('aria-label', 'وضعیت اتصال: ' + v.label);
+    if (R.refs.connTxt) R.refs.connTxt.textContent = v.label;
   }
 
   function openRoom(idOrObj) {
@@ -605,7 +655,19 @@
     rr.root = overlay;
     rr.restoreFocus = document.activeElement;
     rr.wsReady = wsOpen();
+    try { rr.net.offline = (typeof navigator !== 'undefined' && navigator.onLine === false); } catch (eOn) {}
     R = rr;
+    rr.netOnline = function () {
+      if (R !== rr || rr.closed) return;
+      rr.net.offline = false;
+      refreshConnBadge();
+    };
+    rr.netOffline = function () {
+      if (R !== rr || rr.closed) return;
+      rr.net.offline = true;
+      refreshConnBadge();
+    };
+    try { window.addEventListener('online', rr.netOnline); window.addEventListener('offline', rr.netOffline); } catch (eNet) {}
 
     buildRoomShell(overlay);
     overlay.hidden = false;
@@ -672,11 +734,15 @@
     var ok = wsSend({ type: 'space-join', spaceId: R.id });
     if (ok) { R.wsReady = true; setOffline(false); }
     else { R.wsReady = false; setOffline(true); }
+    refreshConnBadge();
   }
 
   function setOffline(off) {
-    if (!R || !R.refs || !R.refs.offline) return;
+    if (!R) return;
+    if (R.net) R.net.offline = !!off;
+    if (!R.refs || !R.refs.offline) { refreshConnBadge(); return; }
     R.refs.offline.hidden = !off;
+    refreshConnBadge();
   }
 
   function buildRoomShell(overlay) {
@@ -707,14 +773,20 @@
     var count = el('span', 'vx-space-count');
     sub.append(live, timer, count);
     heading.append(title, sub);
+    var connBadge = el('span', 'vx-space-conn');
+    connBadge.dataset.state = 'connecting';
+    connBadge.setAttribute('role', 'status');
+    connBadge.setAttribute('aria-live', 'polite');
+    connBadge.appendChild(el('span', 'vx-space-conn-dot'));
+    var connTxt = el('span', 'vx-space-conn-txt', 'در حال اتصال…');
+    connBadge.appendChild(connTxt);
     var editBtn = el('button', 'vx-space-circle');
     editBtn.type = 'button'; editBtn.dataset.a = 'edit';
     editBtn.setAttribute('aria-label', 'ویرایش اتاق');
     editBtn.appendChild(iconNode('pencil'));
-    var endTop = el('button', 'vx-space-pill-btn danger');
-    endTop.type = 'button'; endTop.dataset.a = 'end-top';
-    endTop.textContent = 'پایان اتاق';
-    top.append(closeBtn, heading, editBtn, endTop);
+    /* The single «پایان اتاق» action lives in the bottom dock; the header no
+       longer repeats it (on narrow phones the two buttons collided). */
+    top.append(closeBtn, heading, connBadge, editBtn);
     room.appendChild(top);
 
     var scopeBadge = el('div', 'vx-space-scope-badge');
@@ -780,7 +852,8 @@
     rr.refs.top = top; rr.refs.closeBtn = closeBtn;
     rr.refs.title = title; rr.refs.topic = topic; rr.refs.timer = timer; rr.refs.count = count;
     rr.refs.scopeBadge = scopeBadge; rr.refs.scopeBadgeTxt = scopeBadgeTxt;
-    rr.refs.editBtn = editBtn; rr.refs.endTop = endTop;
+    rr.refs.conn = connBadge; rr.refs.connTxt = connTxt;
+    rr.refs.editBtn = editBtn;
     rr.refs.scroll = scroll; rr.refs.stage = stage; rr.refs.queue = queue;
     rr.refs.listenersSec = listenerSec; rr.refs.lHead = lHead; rr.refs.listeners = listeners;
     rr.refs.music = music; rr.refs.fx = fxLayer; rr.refs.reactbar = reactbar; rr.refs.dock = dock;
@@ -827,7 +900,7 @@
     var isHost = sp.host === R.me;
     if (a === 'close' || a === 'leave') { closeRoom('leave'); return; }
     if (a === 'edit') { openEditSheet(); return; }
-    if (a === 'end' || a === 'end-top') { endRoom(); return; }
+    if (a === 'end') { endRoom(); return; }
     if (a === 'hand') {
       wsSend({ type: 'space-hand', spaceId: R.id, up: !me.handRaised });
       vibrate(10);
@@ -885,7 +958,7 @@
     }
     if (a === 'music-unlock') { unlockAudio(); return; }
     if (a === 'music-stop') { hostStop(true); return; }
-    if (!isHost && (a === 'demote' || a === 'approve' || a === 'reject' || a === 'kick' || a === 'host-mute' || a === 'end' || a === 'end-top' || a === 'mute-all')) return;
+    if (!isHost && (a === 'demote' || a === 'approve' || a === 'reject' || a === 'kick' || a === 'host-mute' || a === 'end' || a === 'mute-all')) return;
   }
 
   function onRoomInput(e) {
@@ -901,8 +974,44 @@
   }
 
   function endRoom() {
-    if (!R) return;
-    wsSend({ type: 'space-end', spaceId: R.id });
+    if (!R || R.ending) return;
+    var sp = R.space;
+    if (!sp || sp.host !== R.me) return;
+    R.ending = true;
+    var btn = R.refs && R.refs.dock ? R.refs.dock.querySelector('[data-a="end"]') : null;
+    if (btn) btn.disabled = true;
+    var ask = null;
+    try {
+      if (window.VXShared && typeof window.VXShared.confirmDialog === 'function') {
+        ask = window.VXShared.confirmDialog({
+          title: 'پایان اتاق؟',
+          text: 'اتاق برای همهٔ حاضرین بسته می‌شود و دیگر نمی‌توانند وارد شوند.',
+          ok: 'پایان اتاق',
+          cancel: 'انصراف',
+          danger: true,
+        });
+      } else if (typeof window.uConfirm === 'function') {
+        ask = window.uConfirm('اتاق برای همه بسته شود؟');
+      } else {
+        ask = Promise.resolve(window.confirm('اتاق برای همه بسته شود؟'));
+      }
+    } catch (e) { ask = Promise.resolve(false); }
+    Promise.resolve(ask).then(function (ok) {
+      if (!R) return;
+      if (!ok) {
+        R.ending = false;
+        var b2 = R.refs && R.refs.dock ? R.refs.dock.querySelector('[data-a="end"]') : null;
+        if (b2) b2.disabled = false;
+        return;
+      }
+      var sent = wsSend({ type: 'space-end', spaceId: R.id });
+      if (!sent) {
+        R.ending = false;
+        var b3 = R.refs && R.refs.dock ? R.refs.dock.querySelector('[data-a="end"]') : null;
+        if (b3) b3.disabled = false;
+        say('اتصال برقرار نیست — دوباره تلاش کن', 'error');
+      }
+    });
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
@@ -928,8 +1037,9 @@
       room.dataset.scopeType = sp.scopeType || 'public';
       room.dataset.transport = sp.transport || 'mesh';
       room.dataset.listeners = String(sp.listenersCount || 0);
-      room.dataset.maxListeners = String(sp.maxListeners || S.listData.maxListeners || 20);
+      room.dataset.maxListeners = String(sp.maxListeners || S.listData.maxListeners || 8);
     }
+    refreshConnBadge();
     paint(R.root);
   }
 
@@ -948,7 +1058,6 @@
     refs.count.textContent = toFa(sp.memberCount || 0) + ' نفر' + (lcap ? ' · ظرفیت شنونده ' + toFa(lcap) : '');
     var isHost = sp.host === R.me;
     refs.editBtn.hidden = !isHost;
-    refs.endTop.hidden = !isHost;
   }
 
   function renderStage() {
@@ -1125,6 +1234,20 @@
     b.appendChild(el('span', 'vx-space-dlabel', label));
     return b;
   }
+  /* Stage 15 — rail toggle buttons carry an explicit on/off visual state
+     (is-on/is-off + text chip) so the state is readable in both themes. */
+  function toggleDockBtn(a, icon, label, on, cls) {
+    var stateText = on ? 'روشن' : 'خاموش';
+    var b = el('button', 'vx-space-dbtn vx-space-togglebtn ' + (on ? 'is-on' : 'is-off') + (cls ? ' ' + cls : ''));
+    b.type = 'button'; b.dataset.a = a;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-label', label + ' — ' + stateText);
+    b.title = label + ': ' + stateText;
+    b.appendChild(iconNode(icon));
+    b.appendChild(el('span', 'vx-space-dlabel', label));
+    b.appendChild(el('span', 'vx-space-dstate', stateText));
+    return b;
+  }
 
   function renderDock() {
     var sp = R.space, dock = R.refs.dock;
@@ -1133,14 +1256,13 @@
     var me = memberOf(sp, R.me) || { role: 'listener', muted: false, handRaised: false };
     var isHost = sp.host === R.me;
     if (me.role === 'listener') {
-      var hand = dockBtn('hand', 'chevrons-up', me.handRaised ? 'دست پایین' : 'درخواست صحبت', me.handRaised ? 'is-on' : '');
-      hand.setAttribute('aria-pressed', me.handRaised ? 'true' : 'false');
+      var hand = toggleDockBtn('hand', 'chevrons-up', 'درخواست صحبت', !!me.handRaised);
       dock.appendChild(hand);
     } else {
       var hostMuted = !isHost && !!me.hostMuted;
-      var mbtn = dockBtn('mic', (me.muted || hostMuted) ? 'mic-off' : 'mic', hostMuted ? 'بی‌صدا توسط میزبان' : 'میکروفون', hostMuted ? 'is-muted is-locked' : (me.muted ? 'is-muted' : 'is-on'));
-      mbtn.setAttribute('aria-pressed', (me.muted || hostMuted) ? 'false' : 'true');
-      if (hostMuted) { mbtn.disabled = true; mbtn.title = 'میزبان میکروفون شما را بی‌صدا کرده است'; }
+      var micOn = !me.muted && !hostMuted;
+      var mbtn = toggleDockBtn('mic', micOn ? 'mic' : 'mic-off', hostMuted ? 'بی‌صدا توسط میزبان' : 'میکروفون', micOn, (me.muted || hostMuted) ? 'is-muted' : '');
+      if (hostMuted) { mbtn.classList.add('is-locked'); mbtn.disabled = true; mbtn.title = 'میزبان میکروفون شما را بی‌صدا کرده است'; }
       dock.appendChild(mbtn);
       if (!isHost) {
         dock.appendChild(dockBtn('stepdown', 'arrow-down', 'خروج از استیج'));
@@ -1150,10 +1272,11 @@
     react.setAttribute('aria-haspopup', 'true');
     dock.appendChild(react);
     if (isHost) {
-      var ma = dockBtn('mute-all', sp.mutedAll ? 'mic' : 'mic-off', sp.mutedAll ? 'رفع بی‌صدایی' : 'بی‌صدا کردن همه', sp.mutedAll ? 'is-on' : '');
-      ma.setAttribute('aria-pressed', sp.mutedAll ? 'true' : 'false');
+      var ma = toggleDockBtn('mute-all', sp.mutedAll ? 'mic' : 'mic-off', 'بی‌صدا کردن همه', !!sp.mutedAll);
       dock.appendChild(ma);
-      dock.appendChild(dockBtn('end', 'x', 'پایان اتاق', 'danger'));
+      var endBtn = dockBtn('end', 'x', 'پایان اتاق', 'danger');
+      if (R.ending) endBtn.disabled = true;
+      dock.appendChild(endBtn);
     }
     dock.appendChild(dockBtn('leave', 'log-out', 'خروج', 'ghost'));
   }
@@ -1651,8 +1774,9 @@
   function iceConfig() {
     var cfg = { iceServers: [] };
     try {
-      if (typeof CALL !== 'undefined' && CALL && Array.isArray(CALL.iceServers) && CALL.iceServers.length) {
-        cfg.iceServers = CALL.iceServers.slice();
+      if (typeof CALL !== 'undefined' && CALL) {
+        if (Array.isArray(CALL.iceServers) && CALL.iceServers.length) cfg.iceServers = CALL.iceServers.slice();
+        if (CALL.forceRelay) cfg.iceTransportPolicy = 'relay';
       }
     } catch (e) {}
     return cfg;
@@ -1660,16 +1784,245 @@
 
   function fetchIceConfig() {
     try {
-      if (typeof CALL !== 'undefined' && CALL && Array.isArray(CALL.iceServers) && CALL.iceServers.length) return;
+      if (typeof CALL !== 'undefined' && CALL && Array.isArray(CALL.iceServers) && CALL.iceServers.length) return Promise.resolve(iceConfig());
     } catch (e) {}
-    fetch('/api/calls/config').then(function (r) { return r.json(); }).then(function (d) {
+    return fetch('/api/calls/config').then(function (r) { return r.json(); }).then(function (d) {
       try {
         if (typeof CALL !== 'undefined' && CALL && d && Array.isArray(d.iceServers)) {
           CALL.iceServers = d.iceServers;
           CALL.forceRelay = !!d.forceRelay;
         }
       } catch (e) {}
-    }).catch(function () {});
+      return iceConfig();
+    }).catch(function () { return iceConfig(); });
+  }
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     SFU TRANSPORT (LiveKit, Stage 15)
+     When the server advertises transport:'sfu' the mesh peers above stay idle
+     and audio flows through LiveKit. Listeners get subscribe-only tokens;
+     stage members publish their microphone. If LiveKit is unreachable the
+     badge turns 'weak' and an honest error is shown (no silent mesh fallback,
+     because SFU rooms may exceed the mesh caps). */
+  function closeSfu() {
+    if (!R || !R.sfu) return;
+    var rr = R, sfu = rr.sfu, rtc = rr.rtc;
+    sfu.tokenSeq = (sfu.tokenSeq || 0) + 1;
+    if (sfu.connectTimer) { try { clearTimeout(sfu.connectTimer); } catch (eT) {} sfu.connectTimer = null; }
+    var room = sfu.room;
+    sfu.room = null; sfu.connecting = false; sfu.connected = false;
+    sfu.syncing = false; sfu.pendingSync = false; sfu.published = false; sfu.stage = null;
+    if (room) { try { room.disconnect(); } catch (eR) {} }
+    if (rtc) {
+      rtc.sfuAudios.forEach(function (entry) {
+        try {
+          if (entry && entry.track && typeof entry.track.detach === 'function') entry.track.detach().forEach(function (el) { try { el.remove(); } catch (e1) {} });
+          else if (entry && entry.el && entry.el.remove) entry.el.remove();
+        } catch (e2) {}
+      });
+      rtc.sfuAudios.clear();
+      rtc.sfuSources.forEach(function (src) { try { src.disconnect(); } catch (e3) {} });
+      rtc.sfuSources.clear();
+      Array.from(rtc.analysers.keys()).forEach(function (k) { if (k !== '__self__') removeAnalyser(k); });
+      removeAnalyser('__self__');
+    }
+    if (rr.net) { rr.net.sfuWeak = false; refreshConnBadge(); }
+  }
+
+  function attachSfuTrack(identity, track) {
+    if (!R || !track || track.kind !== 'audio' || !identity) return;
+    var rtc = R.rtc;
+    try {
+      var el = track.attach();
+      if (el) {
+        el.autoplay = true;
+        el.setAttribute('playsinline', '');
+        el.className = 'vx-space-remote-audio vx-space-sfu-audio';
+        el.dataset.user = identity;
+        if (R.refs.room) R.refs.room.appendChild(el);
+      }
+      var key = track.sid || (identity + '-' + Date.now());
+      rtc.sfuAudios.set(key, { el: el, track: track, identity: identity });
+      var mt = track.mediaStreamTrack;
+      if (mt) {
+        var oldSrc = rtc.sfuSources.get(identity);
+        if (oldSrc) { try { oldSrc.disconnect(); } catch (eOld) {} rtc.sfuSources.delete(identity); }
+        removeAnalyser(identity);
+        var ctx = ensureAudioCtx();
+        if (ctx) {
+          var src = ctx.createMediaStreamSource(new MediaStream([mt]));
+          rtc.sfuSources.set(identity, src);
+          setupAnalyser(identity, src, false);
+          startSpeakLoop();
+        }
+      }
+    } catch (e) {}
+  }
+
+  function detachSfuTrack(track, identity) {
+    if (!R || !R.rtc) return;
+    var rtc = R.rtc;
+    rtc.sfuAudios.forEach(function (entry, key) {
+      if (track && entry.track && entry.track !== track) return;
+      try {
+        if (entry.track && typeof entry.track.detach === 'function') entry.track.detach().forEach(function (el) { try { el.remove(); } catch (e1) {} });
+        else if (entry.el && entry.el.remove) entry.el.remove();
+      } catch (e2) {}
+      rtc.sfuAudios.delete(key);
+      var who = identity || (entry && entry.identity);
+      if (who) {
+        var src = rtc.sfuSources.get(who);
+        if (src) { try { src.disconnect(); } catch (e3) {} rtc.sfuSources.delete(who); }
+        removeAnalyser(who);
+      }
+    });
+  }
+
+  function setupSfuLocalAnalyser() {
+    if (!R || !R.sfu || !R.sfu.room) return;
+    try {
+      var lp = R.sfu.room.localParticipant;
+      var pubs = lp && lp.audioTrackPublications;
+      if (!pubs || typeof pubs.forEach !== 'function') return;
+      var track = null;
+      pubs.forEach(function (pub) { var t = pub && pub.track; if (t && t.mediaStreamTrack) track = t; });
+      if (!track || R.rtc.analysers.has('__self__')) return;
+      var ctx = ensureAudioCtx();
+      if (!ctx) return;
+      var src = ctx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack]));
+      R.rtc.sfuSources.set('__self__', src);
+      setupAnalyser('__self__', src, true);
+    } catch (e) {}
+  }
+
+  function syncSfuAudio() {
+    if (!R || !R.space) return;
+    var rr = R, sfu = rr.sfu, room = sfu.room;
+    if (!room || !sfu.connected) return;
+    if (sfu.syncing) { sfu.pendingSync = true; return; }
+    sfu.syncing = true;
+    var lp = room.localParticipant;
+    var onStage = amOnStage();
+    var promise = null;
+    try {
+      if (lp && typeof lp.setMicrophoneEnabled === 'function') {
+        promise = lp.setMicrophoneEnabled(onStage ? !effectiveMuted() : false);
+      }
+    } catch (e) {}
+    Promise.resolve(promise).catch(function () {}).then(function () {
+      if (R !== rr || rr.closed) return;
+      if (onStage) {
+        sfu.published = true;
+        if (!effectiveMuted()) setupSfuLocalAnalyser();
+        else removeAnalyser('__self__');
+        startSpeakLoop();
+      } else {
+        sfu.published = false;
+        removeAnalyser('__self__');
+      }
+      sfu.syncing = false;
+      if (sfu.pendingSync) { sfu.pendingSync = false; syncSfuAudio(); }
+    });
+  }
+
+  function connectSfu() {
+    if (!R || !R.space || R.closed || (R.space.transport || 'mesh') !== 'sfu') return;
+    var rr = R, sfu = rr.sfu;
+    if (sfu.connecting || sfu.room) return;
+    if (sfu.lastFailAt && Date.now() - sfu.lastFailAt < 4000) return;
+    var LK = window.LivekitClient || window.LiveKit;
+    if (!LK || typeof LK.Room !== 'function') {
+      sfu.lastFailAt = Date.now();
+      rr.net.sfuWeak = true;
+      refreshConnBadge();
+      if (!sfu.errorShown) { sfu.errorShown = true; say('کتابخانهٔ LiveKit بارگذاری نشد', 'error'); }
+      return;
+    }
+    sfu.connecting = true;
+    sfu.stage = amOnStage();
+    var seq = ++sfu.tokenSeq;
+    refreshConnBadge();
+    var fail = function (msg, weak) {
+      if (R !== rr || seq !== sfu.tokenSeq) return;
+      sfu.connecting = false; sfu.connected = false; sfu.lastFailAt = Date.now();
+      if (sfu.connectTimer) { try { clearTimeout(sfu.connectTimer); } catch (eT) {} sfu.connectTimer = null; }
+      var room = sfu.room;
+      sfu.room = null; sfu.published = false;
+      if (room) { try { room.disconnect(); } catch (eD) {} }
+      if (weak !== false && rr.net) rr.net.sfuWeak = true;
+      refreshConnBadge();
+      if (!sfu.errorShown && msg) { sfu.errorShown = true; say(msg, 'error'); }
+    };
+    fetchIceConfig().then(function (cfg) {
+      if (R !== rr || seq !== sfu.tokenSeq || rr.closed) return null;
+      return apiJson('/api/spaces/' + encodeURIComponent(rr.id) + '/livekit-token', { method: 'POST' }).then(function (res) {
+        if (R !== rr || seq !== sfu.tokenSeq || rr.closed) return null;
+        if (!res.ok || !res.d || !res.d.token) { fail((res.d && res.d.error) || 'توکن LiveKit دریافت نشد', true); return null; }
+        var wsUrl = res.d.wsUrl || res.d.livekitUrl || '';
+        if (!wsUrl) { fail('آدرس سرور LiveKit تنظیم نشده است', true); return null; }
+        var rtcConfig = {};
+        if (cfg && cfg.iceServers && cfg.iceServers.length) rtcConfig.iceServers = cfg.iceServers;
+        if (cfg && cfg.iceTransportPolicy) rtcConfig.iceTransportPolicy = cfg.iceTransportPolicy;
+        var roomOptions = { adaptiveStream: true, dynacast: true };
+        if (Object.keys(rtcConfig).length) roomOptions.rtcConfig = rtcConfig;
+        var lkRoom = new LK.Room(roomOptions);
+        sfu.room = lkRoom;
+        var RE = LK.RoomEvent || {};
+        var on = function (name, fn) {
+          try { lkRoom.on(RE[name] || name, function () { if (R !== rr || rr.closed) return; fn.apply(null, arguments); }); } catch (e) {}
+        };
+        on('Connected', function () {
+          if (sfu.room !== lkRoom) return;
+          sfu.connected = true; sfu.connecting = false; sfu.lastFailAt = 0;
+          rr.net.sfuWeak = false;
+          if (sfu.connectTimer) { try { clearTimeout(sfu.connectTimer); } catch (eT) {} sfu.connectTimer = null; }
+          refreshConnBadge();
+          try { if (typeof lkRoom.startAudio === 'function') { var p = lkRoom.startAudio(); if (p && p.catch) p.catch(function () {}); } } catch (eA) {}
+          syncSfuAudio();
+        });
+        on('Reconnecting', function () { rr.net.sfuWeak = true; refreshConnBadge(); });
+        on('SignalReconnecting', function () { rr.net.sfuWeak = true; refreshConnBadge(); });
+        on('Reconnected', function () { rr.net.sfuWeak = false; refreshConnBadge(); });
+        on('Disconnected', function () { if (sfu.room !== lkRoom) return; fail('', true); });
+        on('TrackSubscribed', function (track, pub, participant) {
+          if (sfu.room !== lkRoom) return;
+          attachSfuTrack(participant && participant.identity, track);
+        });
+        on('TrackUnsubscribed', function (track, pub, participant) {
+          detachSfuTrack(track, participant && participant.identity);
+        });
+        sfu.connectTimer = setTimeout(function () {
+          if (R !== rr || seq !== sfu.tokenSeq || sfu.room !== lkRoom || sfu.connected) return;
+          fail('اتصال به LiveKit در ۱۵ ثانیه برقرار نشد', true);
+        }, 15000);
+        return lkRoom.connect(wsUrl, res.d.token, { websocketTimeout: 15000, peerConnectionTimeout: 30000, maxRetries: 1 }).then(function () {
+          if (R !== rr || seq !== sfu.tokenSeq || rr.closed || sfu.room !== lkRoom) {
+            try { lkRoom.disconnect(); } catch (eDis) {}
+            return;
+          }
+          sfu.connected = true; sfu.connecting = false; sfu.lastFailAt = 0;
+          rr.net.sfuWeak = false;
+          if (sfu.connectTimer) { try { clearTimeout(sfu.connectTimer); } catch (eT2) {} sfu.connectTimer = null; }
+          refreshConnBadge();
+          try { if (typeof lkRoom.startAudio === 'function') { var p = lkRoom.startAudio(); if (p && p.catch) p.catch(function () {}); } } catch (eA2) {}
+          syncSfuAudio();
+        }).catch(function () { fail('اتصال صوتی LiveKit برقرار نشد', true); });
+      });
+    }).catch(function () { fail('خطای شبکه در اتصال LiveKit', true); });
+  }
+
+  function syncSfu() {
+    if (!R || !R.space || R.closed) return;
+    var trans = R.space.transport || 'mesh';
+    if (trans !== 'sfu') {
+      if (R.sfu && (R.sfu.room || R.sfu.connecting)) closeSfu();
+      return;
+    }
+    if (!R.wsReady || !R.joined) return;
+    var stage = amOnStage();
+    if (R.sfu.stage !== null && R.sfu.stage !== stage && (R.sfu.room || R.sfu.connecting)) closeSfu();
+    if (!R.sfu.room && !R.sfu.connecting) { connectSfu(); return; }
+    if (R.sfu.connected) syncSfuAudio();
   }
 
   function ensureAudioCtx() {
@@ -1839,6 +2192,31 @@
     wsSend({ type: 'space-rtc', spaceId: R.id, to: to, data: data });
   }
 
+  /* Stage 15 — track ICE/RTC trouble so the glass badge can show 'weak'. */
+  function refreshRtcWeak() {
+    if (!R || !R.rtc) return;
+    var weak = false;
+    var scan = function (map) {
+      if (!map || typeof map.forEach !== 'function') return;
+      map.forEach(function (pc) {
+        if (!pc) return;
+        var cs = pc.connectionState || '';
+        var is = pc.iceConnectionState || '';
+        if (cs === 'failed' || cs === 'disconnected' || is === 'failed' || is === 'disconnected') weak = true;
+      });
+    };
+    scan(R.rtc.pubPeers);
+    scan(R.rtc.subPeers);
+    if (R.net) { R.net.rtcWeak = weak; refreshConnBadge(); }
+  }
+  function wirePeerConn(pc) {
+    if (!pc) return;
+    try {
+      pc.addEventListener('connectionstatechange', refreshRtcWeak);
+      pc.addEventListener('iceconnectionstatechange', refreshRtcWeak);
+    } catch (e) {}
+  }
+
   function attachRemoteAudio(from, stream) {
     if (!R || !from || !stream) return;
     var rtc = R.rtc;
@@ -1916,6 +2294,7 @@
 
   function closeAllRtc() {
     if (!R) return;
+    try { closeSfu(); } catch (eSfu) {}
     var rtc = R.rtc;
     if (rtc.speakTimer) { try { clearInterval(rtc.speakTimer); } catch (e) {} rtc.speakTimer = null; }
     if (rtc.speakRaf) { try { cancelAnimationFrame(rtc.speakRaf); } catch (eR) {} rtc.speakRaf = null; }
@@ -1964,6 +2343,13 @@
     if (!R || !R.space || R.closed) return;
     var rr = R;
     var rtc = rr.rtc;
+    /* Stage 15 — SFU rooms use LiveKit instead of the mesh capture/pub peers. */
+    if ((rr.space.transport || 'mesh') === 'sfu') {
+      if (rtc.localStream) stopLocalCapture();
+      syncSfu();
+      return;
+    }
+    if (rr.sfu && (rr.sfu.room || rr.sfu.connecting)) closeSfu();
     if (!rr.joined || !amOnStage()) {
       stopLocalCapture();
       syncPubPeers();
@@ -2035,6 +2421,7 @@
     if (!R || !R.space) return;
     var rr = R, rtc = rr.rtc;
     var sp = rr.space;
+    if ((sp.transport || 'mesh') === 'sfu') return;
     var onStage = amOnStage();
     var members = (sp.members || []).filter(function (m) { return m && m.username !== rr.me; });
     var memberNames = new Set(members.map(function (m) { return m.username; }));
@@ -2063,6 +2450,7 @@
       if (existing) { try { existing.close(); } catch (e) {} rtc.pubPeers.delete(un); rtc.offeredTo.delete(un); }
       createPubOffer(un);
     });
+    refreshRtcWeak();
   }
 
   function createPubOffer(un) {
@@ -2075,6 +2463,7 @@
     try { pc = new PC(iceConfig()); } catch (e) { return; }
     rtc.pubPeers.set(un, pc);
     rtc.offeredTo.set(un, true);
+    wirePeerConn(pc);
     pc.onicecandidate = function (ev) {
       if (!ev || !ev.candidate) return;
       var c = ev.candidate && ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate;
@@ -2123,6 +2512,7 @@
     if (!R || !from || from === R.me || !data) return;
     var rr = R, rtc = rr.rtc;
     if (!rr.space || !memberOf(rr.space, from)) return;
+    if ((rr.space.transport || 'mesh') === 'sfu') return;
     var PC = window.RTCPeerConnection;
     if (!PC) return;
     var chan = data.chan === 'sub' ? 'sub' : 'pub';
@@ -2132,6 +2522,7 @@
       if (!pc) {
         try { pc = new PC(iceConfig()); } catch (e) { return; }
         rtc.subPeers.set(from, pc);
+        wirePeerConn(pc);
         wireSubPeer(pc, from);
       }
       pc.setRemoteDescription({ type: 'offer', sdp: String(data.sdp) }).then(function () {
@@ -2214,7 +2605,11 @@
     }
     if (!R) return;
     if (d.type === 'space-state') {
-      if (d.space && d.space.id === R.id) applySpaceState(d.space);
+      if (d.space && d.space.id === R.id) {
+        R.connReady = true;
+        applySpaceState(d.space);
+        refreshConnBadge();
+      }
       return;
     }
     if (d.type === 'space-error') {
@@ -2295,14 +2690,20 @@
   function onSocketOpen() {
     if (!R) return;
     R.wsReady = true;
+    R.connReady = false;
+    if (R.net) { R.net.offline = false; R.net.rtcWeak = false; R.net.sfuWeak = false; }
     setOffline(false);
     sendJoin();
+    refreshConnBadge();
   }
 
   function onSocketClose() {
     if (!R) return;
     R.wsReady = false;
+    R.connReady = false;
+    if (R.sfu && (R.sfu.room || R.sfu.connecting)) closeSfu();
     setOffline(true);
+    refreshConnBadge();
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
@@ -2321,6 +2722,8 @@
     }
     try { if (rr.timers.tick) clearInterval(rr.timers.tick); } catch (e2) {}
     try { if (rr.keyHandler) document.removeEventListener('keydown', rr.keyHandler); } catch (e3) {}
+    try { if (rr.netOnline) window.removeEventListener('online', rr.netOnline); } catch (eN1) {}
+    try { if (rr.netOffline) window.removeEventListener('offline', rr.netOffline); } catch (eN2) {}
     try {
       var audio = rr.refs && rr.refs.audio;
       if (audio) { audio.pause(); audio.removeAttribute('src'); audio.srcObject = null; try { audio.load(); } catch (e4) {} }
@@ -2369,7 +2772,11 @@
       scopeId: sp.scopeId || null,
       scopeName: sp.scopeName || null,
       transport: sp.transport || 'mesh',
+      connState: R.connState || 'connecting',
+      sfuConnected: !!(R.sfu && R.sfu.connected),
+      sfuPublished: !!(R.sfu && R.sfu.published),
       maxListeners: Number(sp.maxListeners) || S.listData.maxListeners || 0,
+      maxSpeakers: Number(sp.maxSpeakers) || S.listData.maxSpeakers || 0,
       waveBars: (R.rtc.waveBars && R.rtc.waveBars[R.me] ? R.rtc.waveBars[R.me].length : 0) || Number(sp.waveBars) || 0,
       waveUsers: Object.keys(R.rtc.waveBars || {}),
       speakingBars: Object.keys(R.rtc.levels || {}).filter(function (u) { return R.rtc.speaking[u] && (R.rtc.levels[u] || []).some(function (v) { return v > 0.05; }); }),

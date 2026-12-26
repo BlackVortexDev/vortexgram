@@ -346,11 +346,11 @@ test('docs collab client wiring, versions, CSP and privacy surface', async () =>
   // versions
   const appNum = Number((html.match(/app\.js\?v=(\d+)/) || [])[1] || 0);
   assert.ok(appNum >= 327, 'app.js bumped to at least 327');
-  assert.ok(html.includes('docs.js?v=3'), 'docs.js bumped');
-  assert.ok(html.includes('tg/docs.css?v=2'), 'docs.css bumped');
+  assert.ok(html.includes('docs.js?v=4'), 'docs.js bumped');
+  assert.ok(html.includes('tg/docs.css?v=3'), 'docs.css bumped');
   const cacheN = Number((sw.match(/vortex-v(\d+)/) || [])[1] || 0);
   assert.ok(cacheN >= 490, 'SW cache bumped to at least 490');
-  for (const entry of ['/docs.js?v=3', '/tg/docs.css?v=2', '/app.js?v=' + appNum]) {
+  for (const entry of ['/docs.js?v=4', '/tg/docs.css?v=3', '/app.js?v=' + appNum]) {
     assert.ok(sw.includes(entry), 'SW shell missing ' + entry);
   }
 
@@ -366,7 +366,7 @@ test('docs collab client wiring, versions, CSP and privacy surface', async () =>
     assert.ok(!csp.includes("script-src 'self' 'unsafe-inline'"), 'no unsafe-inline added');
     assert.ok(csp.includes("worker-src 'self' blob:"), 'worker-src kept');
     const body = await r.text();
-    assert.ok(body.includes('docs.js?v=3') && body.includes('tg/docs.css?v=2'), 'served page references new versions');
+    assert.ok(body.includes('docs.js?v=4') && body.includes('tg/docs.css?v=3'), 'served page references new versions');
   } finally {
     try { child.kill(); } catch (e) {}
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}

@@ -402,14 +402,14 @@ test('stage 14 spaces: client wiring (group/channel entry, waveform bars, host m
   }
 
   // version sync
-  assert.ok(html.includes('tg/spaces.css?v=2'), 'index links spaces.css v2');
-  assert.ok(html.includes('spaces.js?v=2'), 'index loads spaces.js v2');
-  assert.ok(html.includes('tg/group-info.js?v=54'), 'index loads group-info v54');
+  assert.ok(html.includes('tg/spaces.css?v=3'), 'index links spaces.css v2');
+  assert.ok(html.includes('spaces.js?v=3'), 'index loads spaces.js v2');
+  assert.ok(html.includes('tg/group-info.js?v=55'), 'index loads group-info v54');
   const cacheN = Number((sw.match(/vortex-v(\d+)/) || [])[1] || 0);
   assert.ok(cacheN >= 499, 'SW cache bumped to at least 499');
-  for (const entry of ['/tg/spaces.css?v=2', '/spaces.js?v=2', '/tg/group-info.js?v=54']) {
+  for (const entry of ['/tg/spaces.css?v=3', '/spaces.js?v=3', '/tg/group-info.js?v=55']) {
     assert.ok(sw.includes(entry), 'SHELL includes ' + entry);
   }
   const shellArr = (sw.match(/var SHELL = \[[\s\S]*?\];/) || [''])[0];
-  assert.ok(shellArr.includes('/spaces.js?v=2') && shellArr.includes('/tg/spaces.css?v=2') && shellArr.includes('/tg/group-info.js?v=54'), 'SHELL entries present');
+  assert.ok(shellArr.includes('/spaces.js?v=3') && shellArr.includes('/tg/spaces.css?v=3') && shellArr.includes('/tg/group-info.js?v=55'), 'SHELL entries present');
 });

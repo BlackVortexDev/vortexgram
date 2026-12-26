@@ -551,14 +551,14 @@ test('identity + theme builder client wiring, version sync, CSS constraints and 
   }
 
   // version sync
-  assert.ok(html.includes('identity.js?v=3'), 'index loads identity.js v3');
+  assert.ok(html.includes('identity.js?v=4'), 'index loads identity.js v3');
   assert.ok(html.includes('qr.js?v=7'), 'index loads qr.js v7');
   assert.ok(html.includes('tg/identity.css?v=2'), 'index links identity.css v2');
   const appNum = Number((html.match(/app\.js\?v=(\d+)/) || [])[1] || 0);
   assert.ok(appNum >= 331, 'app.js bumped to at least 331');
   const cacheN = Number((sw.match(/vortex-v(\d+)/) || [])[1] || 0);
   assert.ok(cacheN >= 494, 'SW cache bumped to at least 494');
-  for (const entry of ['/tg/identity.css?v=2', '/tg/identity-public.css?v=2', '/identity.js?v=3', '/qr.js?v=7', '/app.js?v=' + appNum]) {
+  for (const entry of ['/tg/identity.css?v=2', '/tg/identity-public.css?v=2', '/identity.js?v=4', '/qr.js?v=7', '/app.js?v=' + appNum]) {
     assert.ok(sw.includes(entry), 'SHELL includes ' + entry);
   }
 
@@ -575,9 +575,9 @@ test('identity + theme builder client wiring, version sync, CSS constraints and 
     assert.ok(!csp.includes("script-src 'self' 'unsafe-inline'"), 'no unsafe-inline added');
     assert.ok(csp.includes("worker-src 'self' blob:"), 'worker-src kept');
     const body = await r.text();
-    assert.ok(body.includes('identity.js?v=3') && body.includes('tg/identity.css?v=2') && body.includes('qr.js?v=7'), 'served app references bumped assets');
+    assert.ok(body.includes('identity.js?v=4') && body.includes('tg/identity.css?v=2') && body.includes('qr.js?v=7'), 'served app references bumped assets');
     assert.ok(body.includes('name="vx-public-base" content="https://vortexgram.onrender.com"'), 'app exposes production public base');
-    const js = await fetch(base + '/identity.js?v=3', { headers: { 'Sec-Fetch-Dest': 'script' } });
+    const js = await fetch(base + '/identity.js?v=4', { headers: { 'Sec-Fetch-Dest': 'script' } });
     assert.strictEqual(js.status, 200);
     assert.ok((js.headers.get('content-type') || '').includes('javascript'), 'identity.js served as JS');
     const cssRes = await fetch(base + '/tg/identity.css?v=2');
