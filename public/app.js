@@ -15674,7 +15674,32 @@ let vxPalette = {
   open: false, items: [], active: 0, lastFocus: null,
   seq: 0, timer: null, loading: false, error: '',
   query: '', type: 'all', chat: '', date: 'any', server: null,
+  previewOpen: false,
 };
+let _vpLp = null, _vpSwallowUntil = 0;
+function vxPaletteIsMobile() {
+  try { return window.innerWidth < 768 || (window.matchMedia && window.matchMedia('(max-width: 767px)').matches); } catch (e) { return window.innerWidth < 768; }
+}
+function vxPaletteCancelLp() {
+  if (!_vpLp) return;
+  try { clearTimeout(_vpLp.timer); } catch (e) {}
+  _vpLp = null;
+}
+function vxPaletteOpenPreview(idx) {
+  if (!vxPaletteIsMobile()) return;
+  if (Number.isFinite(idx) && vxPalette.items[idx]) vxPaletteSetActive(idx);
+  const el = $('vx-palette');
+  if (!el) return;
+  vxPalette.previewOpen = true;
+  el.classList.add('vx-pv-open');
+  vxPalettePreview();
+  try { const pv = $('vx-palette-preview'); if (pv && pv.scrollTo) pv.scrollTo(0, 0); } catch (e) {}
+}
+function vxPaletteClosePreview() {
+  vxPalette.previewOpen = false;
+  const el = $('vx-palette');
+  if (el) el.classList.remove('vx-pv-open');
+}
 
 /* Persian-aware normalization + original-index match ranges (mirrors
    server/search-util.js) so Persian/Arabic variants, digits and ZWNJ match
@@ -15947,6 +15972,14 @@ function vxPalettePreview() {
   if (!a) return;
   const pv = a.preview || {};
   const q = pv.query || (vxPalette.query || '');
+  /* Stage 17 item 5: mobile opens preview on demand (long-press or the
+     «پیش‌نمایش» button); a close control dismisses the bottom preview sheet. */
+  const closePv = document.createElement('button');
+  closePv.type = 'button'; closePv.className = 'vxp-pv-close';
+  closePv.textContent = 'بستن';
+  closePv.setAttribute('aria-label', 'بستن پیش‌نمایش');
+  closePv.onclick = () => vxPaletteClosePreview();
+  el.appendChild(closePv);
   const kind = document.createElement('span');
   kind.className = 'vxp-pv-kind'; kind.textContent = pv.kindLabel || a.group || '';
   el.appendChild(kind);
@@ -16023,7 +16056,17 @@ function vxPaletteRender() {
       hn.className = 'vx-palette-hint'; hn.textContent = a.hint;
       btn.appendChild(hn);
     }
-    list.appendChild(btn);
+    const row = document.createElement('div');
+    row.className = 'vx-palette-row';
+    row.appendChild(btn);
+    const pvBtn = document.createElement('button');
+    pvBtn.type = 'button';
+    pvBtn.className = 'vx-palette-pvbtn';
+    pvBtn.textContent = 'پیش‌نمایش';
+    pvBtn.setAttribute('aria-label', 'پیش‌نمایش ' + String(a.label || ''));
+    pvBtn.onclick = (ev) => { ev.stopPropagation(); ev.preventDefault(); vxPaletteOpenPreview(idx); };
+    row.appendChild(pvBtn);
+    list.appendChild(row);
   });
   if (vxPalette.loading) {
     const st = document.createElement('div');
@@ -16047,6 +16090,7 @@ function vxPaletteRender() {
     const cur = list.querySelector('[aria-selected="true"]');
     if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
   }
+  if (!vxPalette.items.length && vxPalette.previewOpen) vxPaletteClosePreview();
   luc();
   applyIcons(list);
   vxPalettePreview();
@@ -16176,6 +16220,9 @@ function vxPaletteOpen() {
   const el = $('vx-palette'); if (!el) return;
   vxPalette.lastFocus = document.activeElement;
   vxPaletteFillChats();
+  vxPaletteCancelLp();
+  vxPalette.previewOpen = false;
+  el.classList.remove('vx-pv-open');
   el.classList.remove('hidden');
   vxPalette.open = true;
   const inp = $('vx-palette-input');
@@ -16194,6 +16241,9 @@ function vxPaletteOpen() {
 function vxPaletteClose() {
   const el = $('vx-palette'); if (!el) return;
   if (!vxPalette.open && el.classList.contains('hidden')) return;
+  vxPaletteCancelLp();
+  vxPalette.previewOpen = false;
+  el.classList.remove('vx-pv-open');
   el.classList.add('hidden');
   vxPalette.open = false;
   ++vxPalette.seq;
@@ -16223,9 +16273,33 @@ function vxInitPalette() {
     else if (e.key === 'End') { e.preventDefault(); vxPaletteSetActive(vxPalette.items.length - 1); }
   });
   list.addEventListener('click', (e) => {
+    if (Date.now() < _vpSwallowUntil) { _vpSwallowUntil = 0; e.preventDefault(); e.stopPropagation(); return; }
     const item = e.target.closest ? e.target.closest('.vx-palette-item') : null;
     if (item) vxPaletteRun(parseInt(item.dataset.idx, 10));
   });
+  /* Mobile long-press on a result opens its preview; a small move cancels so
+     scrolling the full-height result list still works naturally. */
+  list.addEventListener('pointerdown', (e) => {
+    if (!vxPaletteIsMobile()) return;
+    if (e.target.closest && e.target.closest('.vx-palette-pvbtn')) return;
+    const item = e.target.closest ? e.target.closest('.vx-palette-item') : null;
+    if (!item) return;
+    const idx = parseInt(item.dataset.idx, 10);
+    if (!Number.isFinite(idx)) return;
+    vxPaletteCancelLp();
+    _vpLp = { idx: idx, x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+      _vpLp = null;
+      _vpSwallowUntil = Date.now() + 450;
+      vxPaletteOpenPreview(idx);
+    }, 480) };
+  });
+  list.addEventListener('pointermove', (e) => {
+    if (!_vpLp) return;
+    if (Math.abs(e.clientX - _vpLp.x) > 10 || Math.abs(e.clientY - _vpLp.y) > 10) vxPaletteCancelLp();
+  });
+  list.addEventListener('pointerup', vxPaletteCancelLp);
+  list.addEventListener('pointercancel', vxPaletteCancelLp);
+  list.addEventListener('pointerleave', vxPaletteCancelLp);
   list.addEventListener('mouseover', (e) => {
     const item = e.target.closest ? e.target.closest('.vx-palette-item') : null;
     if (!item) return;
@@ -16236,7 +16310,8 @@ function vxInitPalette() {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
       if (state.me) { e.preventDefault(); vxPaletteToggle(); }
     } else if (e.key === 'Escape' && vxPalette.open) {
-      vxPaletteClose();
+      if (vxPalette.previewOpen && vxPaletteIsMobile()) vxPaletteClosePreview();
+      else vxPaletteClose();
     }
   });
 }

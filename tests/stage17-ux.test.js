@@ -132,8 +132,8 @@ test('stage17 item 3: reply quote summarises 2 lines or a media label, jumping h
   assert.ok(css.includes('@keyframes replyJumpGlow') && css.includes('75% { box-shadow:'), 'highlight holds for most of the duration');
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=338') && html.includes('style.css?v=234'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=338') && sw.includes('/style.css?v=234'), 'SW shell matches');
+  assert.ok(html.includes('app.js?v=339') && html.includes('style.css?v=234'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/style.css?v=234'), 'SW shell matches');
 });
 
 test('stage17 item 4: long-press lifts the message, dims/blurs the background, reaction bar above and action menu below with edge detection', () => {
@@ -175,6 +175,42 @@ test('stage17 item 4: long-press lifts the message, dims/blurs the background, r
 
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=338') && html.includes('style.css?v=234'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=338') && sw.includes('/style.css?v=234') && sw.includes('vortex-v508'), 'SW bumped');
+  assert.ok(html.includes('app.js?v=339') && html.includes('style.css?v=234'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/style.css?v=234') && sw.includes('vortex-v509'), 'SW bumped');
+});
+
+test('stage17 item 5: mobile search hides keyboard hints, opens preview via long-press or «پیش‌نمایش», and gives results full height', () => {
+  const app = read('public/app.js');
+  const css = read('public/shell.css');
+  const html = read('public/index.html');
+  const sw = read('public/sw.js');
+
+  // Desktop-only keyboard hints.
+  const mobileCss = css.slice(css.indexOf('@media (max-width: 767px)'), css.indexOf('@media (prefers-reduced-motion: reduce)', css.indexOf('.vx-palette-box')));
+  assert.ok(/\.vx-palette-search \.vx-kbd,\s*\.vx-palette-foot\s*\{\s*display:\s*none;\s*\}/.test(css), 'Ctrl K badge and shortcut footer hidden on mobile');
+  assert.ok(html.includes('<kbd class="vx-kbd">Ctrl K</kbd>'), 'Ctrl K badge present for desktop');
+
+  // Preview button per row + long-press gesture (mobile only).
+  assert.ok(app.includes('function vxPaletteIsMobile()') && app.includes("window.innerWidth < 768"), 'mobile breakpoint detection');
+  assert.ok(app.includes("pvBtn.className = 'vx-palette-pvbtn'") && app.includes("pvBtn.textContent = 'پیش‌نمایش'"), 'preview button labelled پیش‌نمایش');
+  assert.ok(app.includes('function vxPaletteOpenPreview(idx)') && app.includes("el.classList.add('vx-pv-open')"), 'mobile preview opens');
+  assert.ok(app.includes('function vxPaletteClosePreview()') && app.includes("el.classList.remove('vx-pv-open')"), 'mobile preview closes');
+  assert.ok(app.includes("classList.add('vx-pv-open')") && app.includes("textContent = 'بستن'"), 'close control inside preview');
+  const lp = app.slice(app.indexOf("list.addEventListener('pointerdown', (e) => {"), app.indexOf("list.addEventListener('pointermove', (e) => {"));
+  assert.ok(lp.includes('vxPaletteIsMobile()') && lp.includes('setTimeout(') && lp.includes('vxPaletteOpenPreview(idx)'), 'long-press opens preview on mobile only');
+  assert.ok(lp.includes("e.target.closest('.vx-palette-pvbtn')"), 'preview button does not start long-press');
+  assert.ok(app.includes('vxPaletteCancelLp()') && app.includes("Math.abs(e.clientX - _vpLp.x) > 10"), 'move cancels long-press so list scroll works');
+  assert.ok(app.includes('vxPalette.previewOpen = false') && app.includes("el.classList.remove('vx-pv-open')"), 'state reset on open/close');
+
+  // CSS: row layout, mobile preview sheet, full-height list and box.
+  assert.ok(css.includes('.vx-palette-row') && css.includes('.vx-palette-pvbtn'), 'row + preview button CSS');
+  assert.ok(/\.vx-palette-pvbtn\s*\{[\s\S]*display:\s*none;[\s\S]*min-height:\s*44px/.test(css), 'preview button hidden on desktop with 44px target');
+  assert.ok(/\.vx-palette-box\s*\{[\s\S]*height:\s*calc\(100dvh - 16px\)[\s\S]*max-height:\s*calc\(100dvh - 16px\)/.test(mobileCss), 'mobile palette fills viewport height');
+  assert.ok(/\.vx-palette-list\s*\{[\s\S]*flex:\s*1 1 auto;[\s\S]*min-height:\s*0;[\s\S]*overflow-y:\s*auto/.test(mobileCss), 'results list takes full remaining height');
+  assert.ok(/\.vx-palette-preview\s*\{\s*display:\s*none;\s*\}/.test(mobileCss), 'preview hidden by default on mobile');
+  assert.ok(/\.vx-palette\.vx-pv-open \.vx-palette-preview\s*\{[\s\S]*display:\s*flex;[\s\S]*position:\s*absolute;[\s\S]*bottom:\s*0/.test(css), 'preview opens as bottom overlay sheet on mobile');
+  assert.ok(/\.vx-palette-pvbtn\s*\{\s*display:\s*inline-flex;\s*\}/.test(css), 'preview button shown on mobile');
+
+  assert.ok(html.includes('app.js?v=339') && html.includes('shell.css?v=36'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v509'), 'SW bumped');
 });
