@@ -139,3 +139,57 @@
   leave/REST end/disconnect cleanup, plus client wiring, version sync, theme
   constraints and CSP. E2E Playwright verify (two users: VIP host + non-VIP
   listener, day/night × 390/532/768) passed 6/6.
+
+## Stage 14 item 4 — live audio Spaces inside groups/channels
+- **Scoped rooms:** `POST /api/spaces` accepts optional `scopeId` +
+  `scopeType` (`group`/`channel`). The server resolves the group from
+  `db.groups` (client-supplied name/type never trusted); creator must be a
+  member (group) or owner/admin (channel, site admin override kept). Scoped
+  rooms carry `scopeType/scopeId/scopeName` in state/lobby; they are hidden
+  from lobby listings, detail (`GET /api/spaces/:id` → 403) and WS
+  `space-join` for non-members. Room creation still allows one live room per
+  host globally (409 + `spaceId` reused by the client).
+- **Listener cap:** `SPACES_MAX_LISTENERS = 20` is enforced separately from
+  `SPACES_MAX_MEMBERS = 200`; `GET /api/spaces` and room state expose
+  `maxListeners`, `waveBars: 24` and `transport: 'mesh'`. The 21st listener
+  gets «ظرفیت شنوندگان پر است». Lobby cards/headers/listener heading show
+  `n از 20`.
+- **Roles & host controls:** host/owner + speakers + listeners (existing).
+  New WS `space-mute {spaceId, username, muted}` is host-only and targets
+  speakers only: muting sets `hostMuted + muted` and sends
+  `space-force-mute` to the target (capture tracks disabled immediately via
+  `effectiveMuted()`); the speaker's own `space-mic on` is rejected while
+  host-muted; host unmute clears `hostMuted` (speaker remains muted until
+  self-unmute). Promotion/demotion/stepdown reset `hostMuted`. Existing
+  `space-kick` removes listeners/speakers from the room (and blocks rejoin).
+- **Waveform around avatar:** `renderStage` builds a 24-bar radial ring
+  (`.vx-space-wave` / `.vx-space-wave-bar`) around each stage avatar.
+  `tickSpeaking` (rAF-throttled ~60 ms, fallback interval) reads real
+  `AnalyserNode` time-domain RMS for who is speaking and
+  `getByteFrequencyData()` for per-bar heights, smoothed per user. The local
+  analyser key `'__self__'` is mapped to the current username so the local
+  card animates too. Reduced motion (`prefers-reduced-motion: reduce`) disables
+  transitions/ring pulse and only toggles a steady bar level.
+- **Group/channel entry point:** `tg/group-info.js` adds the
+  «اتاق صوتی زندهٔ گروه/کانال» row in management; it calls
+  `VXSpaces.createForRoom(rid, {name, isChannel, canCreate})`. The client
+  opens the active room scoped to that chat if one exists, otherwise opens the
+  create sheet with a scope notice; channel subscribers who are not admins
+  get «فقط مدیران کانال میتوانند اتاق صوتی بسازند».
+- **VIP music:** unchanged `call:media` relay with `space:<id>`; verified in
+  scoped rooms (audience forced `all`, non-member receives nothing, REST state
+  403).
+- **WebRTC limitations (honest):** still a **mesh**, not an SFU. Every
+  speaker opens one `RTCPeerConnection` (`pub` offer) to every other member
+  and listeners answer (`sub`); signalling rides the app WebSocket (`space-rtc`,
+  ≤24 KB). Uplink/CPU grow with listeners × speakers, which is why listeners
+  are capped at 20 and speakers at 12. LiveKit is wired only for 1:1/group
+  calls, not Spaces; a large public room would need an SFU (e.g. LiveKit
+  egress/rooms) and server-issued tokens. ICE comes from `/api/calls/config`.
+  No new dependencies/CDNs; CSP untouched.
+- **Wiring / versions:** `spaces.js?v=2`, `tg/spaces.css?v=2`,
+  `tg/group-info.js?v=54`, SW `vortex-v499`; `tests/stage14-spaces.test.js`
+  (added to `npm test`) covers scoped REST/WS access, channel admin gate,
+  20-listener cap via 21 real WebSocket clients, host mute/force-mute/unmute/
+  demote reset, kick/rejoin, VIP media regression, client wiring and CSS
+  token constraints.

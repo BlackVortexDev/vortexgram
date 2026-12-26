@@ -14105,8 +14105,8 @@ function vxOverlayOpen() {
   if (isCapacitor) { _vxStack.push({ vx: 1, overlay: 1, room: state.room || null, nav: state.nav || 'chats' }); return; }
   try { history.pushState({ vx: 1, overlay: 1, room: state.room || null, nav: state.nav || 'chats' }, '', location.href); } catch (e) {}
 }
-function vxOverlayClose() {
-  try { clearToasts(); } catch (e) {}
+function vxOverlayClose(keepToasts) {
+  if (!keepToasts) { try { clearToasts(); } catch (e) {} }
   /* entry لایه را با وضعیت واقعی صفحه جایگزین می‌کنیم تا یک Back اضافه لازم نشود */
   try {
     if (isCapacitor) { if (_vxStack.length) _vxStack.pop(); return; }

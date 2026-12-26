@@ -4904,6 +4904,12 @@ function callMediaSendStop(room, by, targets) {
 const SPACES_MAX_ACTIVE = 50;
 const SPACES_MAX_MEMBERS = 200;
 const SPACES_MAX_SPEAKERS = 12;
+/* Stage 14 — WebRTC mesh is intentionally limited: every speaker uploads one
+   stream to every member, so the listener count is capped well below the
+   generic member ceiling. Larger rooms need an SFU (LiveKit is already wired
+   for 1:1/group calls, not for Spaces). */
+const SPACES_MAX_LISTENERS = 20;
+const SPACES_WAVE_BARS = 24;
 const SPACE_TITLE_MAX = 80;
 const SPACE_TOPIC_MAX = 200;
 const SPACE_REACTION_SET = new Set(['❤️', '🔥', '👏', '😂', '🎉', '🙌', '💜', '✨']);
@@ -4946,6 +4952,27 @@ function spaceSpeakersCount(sp) {
   for (const m of sp.members.values()) if (m.role === 'host' || m.role === 'speaker') n++;
   return n;
 }
+function spaceListenersCount(sp) {
+  let n = 0;
+  if (sp && sp.members) for (const m of sp.members.values()) if (m.role === 'listener') n++;
+  return n;
+}
+/* Stage 14 — group/channel scoped rooms. Public rooms stay visible to
+   everyone; a scoped room is only listable/joinable by members of its
+   group/channel (site admins keep their existing override). */
+function spaceScopeAllows(sp, username) {
+  if (!sp) return false;
+  if (!sp.scopeId) return true;
+  const g = findGroup(sp.scopeId);
+  if (!g) return false;
+  if (memberOf(g, username)) return true;
+  const u = db.users.find((x) => x && x.username === username);
+  return !!(u && u.isAdmin);
+}
+function spaceScopeGroup(sp) {
+  if (!sp || !sp.scopeId) return null;
+  return findGroup(sp.scopeId) || null;
+}
 function spacePublic(sp, viewer) {
   if (!sp) return null;
   const members = [];
@@ -4956,6 +4983,7 @@ function spacePublic(sp, viewer) {
     if (!isStage) listenersCount++;
     members.push(Object.assign(card, {
       role: m.role, muted: isStage ? !!m.muted : false,
+      hostMuted: isStage ? !!m.hostMuted : false,
       handRaised: !isStage && !!m.handRaised, joinedAt: m.joinedAt || 0,
     }));
   }
@@ -4964,8 +4992,11 @@ function spacePublic(sp, viewer) {
     id: sp.id, title: sp.title, topic: sp.topic || '', host: sp.host,
     hostName: hostCard.displayName, hostAvatar: hostCard.avatar,
     createdAt: sp.createdAt, startedAt: sp.createdAt,
+    scopeType: sp.scopeType || 'public', scopeId: sp.scopeId || null, scopeName: sp.scopeName || null,
+    transport: 'mesh', waveBars: SPACES_WAVE_BARS,
     vipMusic: !!sp.vipMusic, mutedAll: !!sp.mutedAll,
     maxSpeakers: SPACES_MAX_SPEAKERS, maxMembers: SPACES_MAX_MEMBERS,
+    maxListeners: SPACES_MAX_LISTENERS,
     speakersCount: members.filter((m) => m.role === 'host' || m.role === 'speaker').length,
     listenersCount: listenersCount, memberCount: members.length,
     members: members,
@@ -4975,12 +5006,16 @@ function spaceListPublic(viewer) {
   const out = [];
   for (const sp of spaceRooms.values()) {
     if (!sp || sp.endedAt) continue;
+    if (!spaceScopeAllows(sp, viewer)) continue;
     const p = spacePublic(sp, viewer);
     out.push({
       id: p.id, title: p.title, topic: p.topic, host: p.host, hostName: p.hostName,
       hostAvatar: p.hostAvatar, createdAt: p.createdAt, vipMusic: p.vipMusic,
       mutedAll: p.mutedAll, speakersCount: p.speakersCount,
       listenersCount: p.listenersCount, memberCount: p.memberCount,
+      maxListeners: p.maxListeners, maxSpeakers: p.maxSpeakers,
+      scopeType: p.scopeType, scopeId: p.scopeId, scopeName: p.scopeName,
+      transport: p.transport,
       speakerCards: p.members.filter((m) => m.role === 'host' || m.role === 'speaker').slice(0, 4),
     });
   }
@@ -5054,10 +5089,11 @@ function spaceCreateSpace(opts) {
   const now = Date.now();
   const sp = {
     id, host, title: opts.title, topic: opts.topic || '', createdAt: now,
+    scopeType: opts.scopeType || 'public', scopeId: opts.scopeId || null, scopeName: opts.scopeName || null,
     vipMusic: !!opts.vipMusic, mutedAll: false, endedAt: 0,
     members: new Map(), kicked: new Set(),
   };
-  sp.members.set(host, { username: host, role: 'host', muted: false, handRaised: false, joinedAt: now });
+  sp.members.set(host, { username: host, role: 'host', muted: false, hostMuted: false, handRaised: false, joinedAt: now });
   spaceRooms.set(id, sp);
   return sp;
 }
@@ -5090,6 +5126,9 @@ app.get('/api/spaces', auth, (req, res) => {
     vip: callMediaIsVip(me),
     maxSpeakers: SPACES_MAX_SPEAKERS,
     maxMembers: SPACES_MAX_MEMBERS,
+    maxListeners: SPACES_MAX_LISTENERS,
+    waveBars: SPACES_WAVE_BARS,
+    transport: 'mesh',
   });
 });
 
@@ -5105,15 +5144,33 @@ app.post('/api/spaces', auth, (req, res) => {
   const topic = spaceCleanText(req.body && req.body.topic, SPACE_TOPIC_MAX);
   const wantMusic = !!(req.body && req.body.vipMusic);
   if (wantMusic && !callMediaIsVip(me)) return res.status(403).json({ error: 'پخش موسیقی در اتاق ویژهٔ VIP است' });
-  const sp = spaceCreateSpace({ host: me, title, topic, vipMusic: wantMusic });
+  /* Stage 14 — optional group/channel scope. The room id comes from the
+     group's own record (not the payload name), and channel rooms can only be
+     opened by the channel owner/admins. */
+  let scopeType = 'public', scopeId = null, scopeName = null;
+  const rawScope = String((req.body && (req.body.scopeId || req.body.groupId || req.body.channelId)) || '');
+  const wantedType = String((req.body && req.body.scopeType) || '');
+  if (rawScope) {
+    const g = findGroup(rawScope);
+    if (!g) return res.status(404).json({ error: 'گروه یا کانال پیدا نشد' });
+    const isChan = (g.type || 'group') === 'channel';
+    if (wantedType && wantedType !== (isChan ? 'channel' : 'group')) return res.status(400).json({ error: 'نوع محدوده با گروه هم‌خوانی ندارد' });
+    if (!memberOf(g, me) && !req.user.isAdmin) return res.status(403).json({ error: 'عضو این گفتگو نیستی' });
+    if (isChan && !isGroupAdmin(g, me) && !req.user.isAdmin) return res.status(403).json({ error: 'فقط مدیران کانال می‌توانند اتاق صوتی بسازند' });
+    scopeType = isChan ? 'channel' : 'group';
+    scopeId = g.id;
+    scopeName = spaceCleanText(g.name, SPACE_TITLE_MAX);
+  }
+  const sp = spaceCreateSpace({ host: me, title, topic, vipMusic: wantMusic, scopeType, scopeId, scopeName });
   spaceBroadcastList();
   res.json({ ok: true, space: spacePublic(sp, me) });
 });
 
 app.get('/api/spaces/:id', auth, (req, res) => {
   const sp = spaceGet(req.params.id);
-  if (!sp) return res.status(404).json({ error: 'اتاق پیدا نشد' });
+  if (!sp || sp.endedAt) return res.status(404).json({ error: 'اتاق پیدا نشد' });
   const me = req.user.username;
+  if (!spaceScopeAllows(sp, me)) return res.status(403).json({ error: 'این اتاق مخصوص اعضای گفتگوست' });
   res.json({ space: spacePublic(sp, me), joined: sp.members.has(me), vip: callMediaIsVip(me) });
 });
 
@@ -5133,10 +5190,14 @@ function spaceHandleWS(ws, username, data) {
     if (!wsRateOk(username, 'space-join', 60, 60 * 1000)) return spaceErr(ws, data.spaceId, 'درخواست زیاد — کمی صبر کن');
     const sp = spaceGet(data.spaceId);
     if (!sp || sp.endedAt) return spaceErr(ws, data.spaceId, 'اتاق پیدا نشد یا پایان یافته');
+    if (!spaceScopeAllows(sp, username)) return spaceErr(ws, data.spaceId, 'این اتاق مخصوص اعضای گفتگوست');
     if (sp.kicked && sp.kicked.has(username)) return spaceErr(ws, data.spaceId, 'دسترسی شما به این اتاق بسته شده است');
     if (!sp.members.has(username)) {
       if (sp.members.size >= SPACES_MAX_MEMBERS) return spaceErr(ws, data.spaceId, 'ظرفیت اتاق پر است');
-      sp.members.set(username, { username, role: 'listener', muted: false, handRaised: false, joinedAt: Date.now() });
+      /* Stage 14 — explicit listener ceiling (smaller than the generic
+         member ceiling) because speakers mesh to every listener. */
+      if (spaceListenersCount(sp) >= SPACES_MAX_LISTENERS) return spaceErr(ws, data.spaceId, 'ظرفیت شنوندگان پر است');
+      sp.members.set(username, { username, role: 'listener', muted: false, hostMuted: false, handRaised: false, joinedAt: Date.now() });
       spaceBroadcastList();
     }
     spaceBroadcastState(sp);
@@ -5174,11 +5235,11 @@ function spaceHandleWS(ws, username, data) {
     if (on) {
       if (target.role === 'speaker') return true;
       if (spaceSpeakersCount(sp) >= SPACES_MAX_SPEAKERS) { spaceErr(ws, data.spaceId, 'ظرفیت سخنرانان پر است'); return true; }
-      target.role = 'speaker'; target.muted = false; target.handRaised = false;
+      target.role = 'speaker'; target.muted = false; target.hostMuted = false; target.handRaised = false;
       if (tinfo && tinfo.ws) { try { wsSend(tinfo.ws, { type: 'space-promoted', spaceId: sp.id, by: sp.host, role: 'speaker' }); } catch (e) {} }
     } else {
       if (target.role !== 'speaker') return true;
-      target.role = 'listener'; target.muted = false; target.handRaised = false;
+      target.role = 'listener'; target.muted = false; target.hostMuted = false; target.handRaised = false;
       if (tinfo && tinfo.ws) { try { wsSend(tinfo.ws, { type: 'space-demoted', spaceId: sp.id, by: sp.host, role: 'listener' }); } catch (e) {} }
     }
     spaceBroadcastState(sp);
@@ -5191,7 +5252,7 @@ function spaceHandleWS(ws, username, data) {
     if (sp.host === username) { spaceErr(ws, data.spaceId, 'میزبان برای خروج باید اتاق را پایان دهد'); return true; }
     const m = sp.members.get(username);
     if (!m || m.role !== 'speaker') return true;
-    m.role = 'listener'; m.muted = false; m.handRaised = false;
+    m.role = 'listener'; m.muted = false; m.hostMuted = false; m.handRaised = false;
     spaceBroadcastState(sp);
     spaceBroadcastList();
     return true;
@@ -5204,8 +5265,28 @@ function spaceHandleWS(ws, username, data) {
     if (!m) { spaceErr(ws, data.spaceId, 'عضو این اتاق نیستید'); return true; }
     if (m.role !== 'host' && m.role !== 'speaker') { spaceErr(ws, data.spaceId, 'ابتدا باید سخنران شوید'); return true; }
     const on = !!data.on;
-    if (on && sp.mutedAll && username !== sp.host) { spaceErr(ws, data.spaceId, 'توسط میزبان بی‌صدا شده‌اید'); return true; }
+    if (on && username !== sp.host && (sp.mutedAll || m.hostMuted)) { spaceErr(ws, data.spaceId, 'توسط میزبان بی‌صدا شده‌اید'); return true; }
     m.muted = !on;
+    spaceBroadcastState(sp);
+    return true;
+  }
+  /* Stage 14 — host per-speaker mute. Unlike mute-all this targets one
+     speaker and blocks their own unmute until the host lifts it. */
+  if (data.type === 'space-mute') {
+    if (!wsRateOk(username, 'space-stage', 120, 60 * 1000)) return true;
+    const sp = spaceGet(data.spaceId);
+    if (!sp) { spaceErr(ws, data.spaceId, 'اتاق پیدا نشد'); return true; }
+    if (!spaceCheckHost(sp, username, ws, data.spaceId)) return true;
+    const targetName = String(data.username || '');
+    const target = sp.members.get(targetName);
+    if (!target || targetName === sp.host || target.role === 'listener') { spaceErr(ws, data.spaceId, 'سخنران در این اتاق نیست'); return true; }
+    const muted = data.muted !== false;
+    target.hostMuted = muted;
+    if (muted) target.muted = true;
+    if (muted && targetName !== username) {
+      const tinfo = online.get(targetName);
+      if (tinfo && tinfo.ws) { try { wsSend(tinfo.ws, { type: 'space-force-mute', spaceId: sp.id, by: sp.host, muted: true }); } catch (e) {} }
+    }
     spaceBroadcastState(sp);
     return true;
   }
