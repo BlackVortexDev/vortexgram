@@ -212,7 +212,7 @@ test('smart client version sync with index.html and service worker', () => {
 
   for (const asset of [
     'tg/smart.css?v=3',
-    'smart.js?v=4',
+    'smart.js?v=5',
     'feed.js?v=3',
     'stories.js?v=3',
   ]) {
@@ -286,7 +286,7 @@ test('server serves the smart worker with JS MIME and worker-src CSP', async () 
     assert.ok(/script-src\s+'self'/.test(csp), "CSP script-src stays 'self'");
     assert.ok(!/script-src[^;]*unsafe-inline/.test(csp), 'no unsafe-inline scripts');
     const html = await page.text();
-    assert.ok(html.includes('smart.js?v=4') && html.includes('tg/smart.css?v=3'));
+    assert.ok(html.includes('smart.js?v=5') && html.includes('tg/smart.css?v=3'));
   } finally {
     try { child.kill(); } catch (e) {}
   }

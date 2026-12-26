@@ -192,3 +192,40 @@
 - Tests: `tests/stage14-smart.test.js` (real inputs + validated outputs per
   feature, exact model bytes, Cache Storage lifecycle hooks, served asset
   length) plus updated `tests/smart.test.js` and `tests/stage13.test.js`.
+
+## Stage 14 item 2 — quick-reply chips (80vw, smooth scroll, edge fades)
+- `public/tg/smart.css`: `.smart-chip` gets `max-inline-size: min(80vw, 100%)`
+  and `min-inline-size: 0`; `.smart-chip-txt` clips with ellipsis and
+  `white-space: nowrap` so long replies never widen the row or clip at the edge.
+- The reply row scrolls horizontally (`overflow-x: auto`, smooth behavior,
+  snap + momentum); `public/smart.js` computes physical RTL-aware
+  `.fade-left`/`.fade-right` classes from `scrollLeft`/`scrollWidth`.
+- Edge fades use token mask gradients in `public/tg/tokens.css` only (keeps
+  `smart.css` gradient-literal free); reduced motion disables smooth scroll.
+- Tests: `tests/stage14-chips.test.js`.
+
+## Stage 14 item 3 — chat toast above composer/chips, one at a time
+- `public/app.js`: `isChatToastContext()` / `calcToastBottom()` /
+  `syncToastOffset()` / `initToastLayout()` measure the visible
+  `#smart-replies`, `#reply-bar`, `#upload-bar`, `#channel-bar` and
+  `#composer`, set `--vx-toast-bottom` on `#toast` and add `.vx-toast-chat`.
+  A `MutationObserver` on `#conversation`, `ResizeObserver` on `#conv-main`
+  and `visualViewport` listeners keep the offset current.
+- On the chat page `toast()` removes all existing toasts first (max one at a
+  time); non-chat pages keep the 3-toast cap/dedupe. `public/style.css`
+  applies the dynamic bottom offset and disables the transition under reduced
+  motion.
+- Tests: `tests/stage14-toast.test.js`.
+
+## Stage 14 item 1 follow-up - cancel honestly, no dangling toggle
+- `public/smart.js`: the on-device toggle is switched on only after the
+  phrasebook download really completes and is cached; cancelling the download
+  (`cancel-dl`) leaves no Cache Storage/localStorage entry and keeps the
+  toggle untouched. A cancelled consent flow rejects with `cancelled: true`
+  and translate / transcribe / unread-summary callers skip their error toast
+  so the single `دانلود واژه‌نامه لغو شد` info toast stays visible.
+- When speech-to-text is unavailable, the voice transcript card shows the
+  worker's full honest reason (no speech model in this build) instead of only
+  the generic fallback line.
+- Assets: `smart.js?v=5`, SW `vortex-v500`; tests updated in
+  `tests/smart.test.js` and `tests/stage14-smart.test.js`.

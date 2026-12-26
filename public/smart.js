@@ -551,7 +551,6 @@
       } else if (act === 'accept') {
         if (c.busy) return;
         c.busy = true;
-        if (!isOnDeviceOn()) { settingsSet('ai.onDevice', true); syncSettingsToggle(); }
         var actions = ov.querySelector('[data-k="actions"]');
         var prog = ov.querySelector('[data-k="progress"]');
         var err = ov.querySelector('[data-k="err"]');
@@ -561,6 +560,9 @@
         updateProgressUI(0, 0, MODEL_BYTES);
         downloadModel().then(function (meta) {
           if (S.consent !== c) return;
+          /* Only switch the feature on after the phrasebook really arrived and
+             was cached; cancelling the download must not leave a dangling toggle. */
+          if (!isOnDeviceOn()) { settingsSet('ai.onDevice', true); syncSettingsToggle(); }
           finishConsent({ ok: true, meta: meta });
           say('واژه‌نامهٔ محلی در Cache Storage ذخیره شد', 'success');
         }).catch(function (e) {
@@ -704,6 +706,7 @@
       if (!isOnDeviceOn()) {
         return openConsentDialog().then(function (res) {
           if (!res || !res.ok) {
+            if (res && res.cancelled) { var ce = new Error('دانلود واژه‌نامه لغو شد'); ce.cancelled = true; throw ce; }
             var msg = res && res.disabled ? 'ابزارهای متنی روی دستگاه غیرفعال شد' : 'برای استفاده، دانلود واژه‌نامهٔ محلی را تأیید کنید.';
             throw new Error(msg);
           }
@@ -715,6 +718,7 @@
       if (modelReady()) return { ok: true, meta: S.model.meta };
       return openConsentDialog().then(function (res) {
         if (!res || !res.ok) {
+          if (res && res.cancelled) { var ce2 = new Error('دانلود واژه‌نامه لغو شد'); ce2.cancelled = true; throw ce2; }
           var msg = res && res.disabled ? 'ابزارهای متنی روی دستگاه غیرفعال شد' : 'برای استفاده، دانلود واژه‌نامهٔ محلی را تأیید کنید.';
           throw new Error(msg);
         }
@@ -2208,6 +2212,7 @@
     }).catch(function (err) {
       if (S[seqKey] !== mySeq) return null;
       removeLocalLoading(bub);
+      if (err && err.cancelled) return null;
       say((err && err.message) || 'ترجمه روی دستگاه انجام نشد', 'error');
       return null;
     });
@@ -2228,7 +2233,7 @@
       if (S[seqKey] !== mySeq) return null;
       removeLocalLoading(bub);
       var entry = {
-        text: (res && res.text) || 'متن محلی برای این پیام صوتی در دسترس نیست.',
+        text: (res && res.text) || (res && res.unavailable && res.reason) || 'متن محلی برای این پیام صوتی در دسترس نیست.',
         unavailable: !!(res && res.unavailable),
         reason: (res && res.reason) || '',
         duration: (res && res.duration) || 0,
@@ -2247,6 +2252,7 @@
     }).catch(function (err) {
       if (S[seqKey] !== mySeq) return null;
       removeLocalLoading(bub);
+      if (err && err.cancelled) return null;
       say((err && err.message) || 'تبدیل صوت روی دستگاه انجام نشد', 'error');
       return null;
     });
@@ -2314,6 +2320,7 @@
       });
       return data;
     }).catch(function (err) {
+      if (err && err.cancelled) return null;
       say((err && err.message) || 'خلاصه‌سازی روی دستگاه انجام نشد', 'error');
       return null;
     });

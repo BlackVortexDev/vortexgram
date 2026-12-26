@@ -188,7 +188,7 @@
   egress/rooms) and server-issued tokens. ICE comes from `/api/calls/config`.
   No new dependencies/CDNs; CSP untouched.
 - **Wiring / versions:** `spaces.js?v=2`, `tg/spaces.css?v=2`,
-  `tg/group-info.js?v=54`, SW `vortex-v499`; `tests/stage14-spaces.test.js`
+  `tg/group-info.js?v=54`, SW `vortex-v500`; `tests/stage14-spaces.test.js`
   (added to `npm test`) covers scoped REST/WS access, channel admin gate,
   20-listener cap via 21 real WebSocket clients, host mute/force-mute/unmute/
   demote reset, kick/rejoin, VIP media regression, client wiring and CSS
