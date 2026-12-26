@@ -348,6 +348,50 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 }
 .vx-space-live { display: inline-flex; align-items: center; gap: 4px; color: var(--tg-success); font-weight: var(--tg-fw-semibold); }
 .vx-space-timer { font-variant-numeric: tabular-nums; }
+/* Stage 15 — glass connection badge (connecting / connected / weak / offline). */
+.vx-space-conn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 28px;
+  padding: 0 10px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-lg-bg);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+  box-shadow: var(--tg-glass-shadow), inset 0 0 0 1px var(--tg-lg-edge);
+  color: var(--tg-lg-text2);
+  font-size: var(--tg-fs-11);
+  font-weight: var(--tg-fw-semibold);
+  line-height: 1;
+  white-space: nowrap;
+}
+.vx-space-conn-dot {
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--tg-accent);
+}
+.vx-space-conn[data-state="connecting"] { color: var(--tg-accent); }
+.vx-space-conn[data-state="connecting"] .vx-space-conn-dot {
+  background: var(--tg-accent);
+  animation: vxSpaceConnPulse 1.1s ease-in-out infinite;
+}
+.vx-space-conn[data-state="connected"] { color: var(--tg-success); }
+.vx-space-conn[data-state="connected"] .vx-space-conn-dot { background: var(--tg-success); }
+.vx-space-conn[data-state="weak"] { color: var(--tg-destructive); }
+.vx-space-conn[data-state="weak"] .vx-space-conn-dot {
+  background: var(--tg-destructive);
+  animation: vxSpaceConnPulse 1.1s ease-in-out infinite;
+}
+.vx-space-conn[data-state="offline"] { color: var(--tg-lg-text2); }
+.vx-space-conn[data-state="offline"] .vx-space-conn-dot { background: var(--tg-lg-text2); }
+@keyframes vxSpaceConnPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.8); }
+}
 .vx-space-pill-btn {
   flex: none;
   min-height: 44px;
@@ -1166,7 +1210,7 @@ html[data-theme="amoled"] .vx-space-togglebtn.is-off {
 @media (min-width: 560px) {
   .vx-spaces-sheet-wrap { align-items: center; padding: 18px; }
   .vx-spaces-sheet { border-radius: var(--tg-r-sheet); padding-bottom: 16px; }
-  .vx-space-card { inline-size: 116px; }
+  .vx-space-card { inline-size: auto; min-inline-size: 116px; }
 }
 
 /* ── reduced motion ─────────────────────────────────────────────────────── */
@@ -1176,6 +1220,7 @@ html[data-theme="amoled"] .vx-space-togglebtn.is-off {
   .vx-spaces-sheet-scrim,
   .vx-space-reactbar,
   .space-live-dot,
+  .vx-space-conn-dot,
   .vx-space-handbadge,
   .vx-space-speaking-ring,
   .spaces-skel-av,

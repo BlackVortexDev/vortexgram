@@ -4,7 +4,7 @@
 // Covers, against a real server + WebSocket:
 //   * scoped rooms: group membership gates visibility / detail / join,
 //     channel rooms only creatable by owner/admin, scope metadata persisted;
-//   * explicit listener cap (20) independent from the 200-member ceiling;
+//   * explicit listener cap (8 on mesh, Stage 15) independent from the 200-member ceiling;
 //   * host per-speaker mute (space-mute) + forced frame + own-unmute block,
 //     unmute by host, demote resets host mute, kick/remove still works;
 //   * VIP music relay regression inside a scoped room (audience forced all);
@@ -73,7 +73,12 @@ function seedDb(dir) {
 
 function startServer(env) {
   return spawn(process.execPath, [path.join(ROOT, 'server.js')], {
-    env: { ...process.env, DATABASE_URL: '', NODE_ENV: 'development', ALLOW_DEV_OTP: '1', VX_HIDE_CODE: '0', PREMIUM_FOR_ALL: 'false', ...env },
+    env: {
+      ...process.env, DATABASE_URL: '', NODE_ENV: 'development', ALLOW_DEV_OTP: '1', VX_HIDE_CODE: '0', PREMIUM_FOR_ALL: 'false',
+      LIVEKIT_API_KEY: '', LIVEKIT_API_SECRET: '', LIVEKIT_WS_URL: '', LIVEKIT_URL: '', LIVEKIT_WSS_URL: '', LIVEKIT_KEY: '', LIVEKIT_SECRET: '',
+      CALLS_ICE_SERVERS: '', TURN_URL: '', TURN_USER: '', TURN_PASS: '',
+      ...env,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -159,7 +164,8 @@ test('stage 14 spaces: scoped group/channel rooms, listener cap, host mute/remov
     // 1) lobby exposes explicit listener cap, waveform bar count and transport
     let r = await call('tokenAlice', 'GET', '/api/spaces');
     assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.d.maxListeners, 20, 'explicit listener cap');
+    assert.strictEqual(r.d.maxListeners, 8, 'explicit listener cap');
+    assert.strictEqual(r.d.maxSpeakers, 4, 'mesh speaker cap');
     assert.strictEqual(r.d.waveBars, 24, 'waveform bar count');
     assert.strictEqual(r.d.transport, 'mesh', 'mesh transport honestly reported');
 
@@ -182,13 +188,14 @@ test('stage 14 spaces: scoped group/channel rooms, listener cap, host mute/remov
     assert.strictEqual(spG.scopeId, 'g-team');
     assert.strictEqual(spG.scopeName, 'تیم وورتکس');
     assert.strictEqual(spG.transport, 'mesh');
-    assert.strictEqual(spG.maxListeners, 20);
+    assert.strictEqual(spG.maxListeners, 8);
+    assert.strictEqual(spG.maxSpeakers, 4);
     assert.strictEqual(spG.waveBars, 24);
     assert.strictEqual(spG.vipMusic, true);
     assert.strictEqual(memberOf({ space: spG }, 'alice').hostMuted, false, 'hostMuted exposed on cards');
 
     r = await call('tokenBob', 'GET', '/api/spaces');
-    assert.ok(r.d.spaces.some((s) => s.id === sidG && s.scopeName === 'تیم وورتکس' && s.maxListeners === 20), 'group member sees scoped room with scope metadata');
+    assert.ok(r.d.spaces.some((s) => s.id === sidG && s.scopeName === 'تیم وورتکس' && s.maxListeners === 8), 'group member sees scoped room with scope metadata');
     r = await call('tokenDave', 'GET', '/api/spaces');
     assert.ok(!r.d.spaces.some((s) => s.id === sidG), 'non-member does not see scoped room in lobby');
     r = await call('tokenDave', 'GET', '/api/spaces/' + sidG);
@@ -314,12 +321,12 @@ test('stage 14 spaces: scoped group/channel rooms, listener cap, host mute/remov
     assert.strictEqual(r.status, 200, 'channel admin ends channel room');
     await carol.wait((d) => d.type === 'space-ended' && d.spaceId === sidC);
 
-    // 6) explicit listener ceiling (20) with 21 listeners trying to join
+    // 6) explicit mesh listener ceiling (8) with a 9th listener trying to join
     r = await call('tokenAlice', 'POST', '/api/spaces', { title: 'اتاق ظرفیت' });
     assert.strictEqual(r.status, 200);
     const sidCap = r.d.space.id;
     const listeners = [];
-    for (let i = 1; i <= 20; i++) {
+    for (let i = 1; i <= 8; i++) {
       const s = await connect('tokenL' + i);
       listeners.push(s);
       s.send({ type: 'space-join', spaceId: sidCap });
@@ -327,15 +334,16 @@ test('stage 14 spaces: scoped group/channel rooms, listener cap, host mute/remov
       assert.ok(st, 'listener ' + i + ' joined under cap');
     }
     r = await call('tokenAlice', 'GET', '/api/spaces/' + sidCap);
-    assert.strictEqual(r.d.space.listenersCount, 20, '20 listeners on the room');
-    assert.strictEqual(r.d.space.maxListeners, 20);
-    const overflow = await connect('tokenL21');
+    assert.strictEqual(r.d.space.listenersCount, 8, '8 listeners on the room');
+    assert.strictEqual(r.d.space.maxListeners, 8);
+    const overflow = await connect('tokenL9');
     overflow.send({ type: 'space-join', spaceId: sidCap });
     ev = await overflow.wait((d) => d.type === 'space-error' && d.spaceId === sidCap && /ظرفیت شنوندگان/.test(d.error));
-    assert.ok(ev, '21st listener rejected by explicit listener cap');
+    assert.ok(ev, '9th listener rejected by explicit mesh listener cap');
+    assert.match(ev.error, /حداکثر 8 شنونده/, 'capacity error states the actual cap');
     r = await call('tokenAlice', 'GET', '/api/spaces/' + sidCap);
-    assert.strictEqual(r.d.space.listenersCount, 20, 'rejected listener not counted');
-    assert.strictEqual(r.d.space.memberCount, 21, 'host + 20 listeners');
+    assert.strictEqual(r.d.space.listenersCount, 8, 'rejected listener not counted');
+    assert.strictEqual(r.d.space.memberCount, 9, 'host + 8 listeners');
     r = await call('tokenAlice', 'POST', '/api/spaces/' + sidCap + '/end');
     assert.strictEqual(r.status, 200);
   } finally {
@@ -354,7 +362,7 @@ test('stage 14 spaces: client wiring (group/channel entry, waveform bars, host m
   const server = read('server.js');
 
   // server surface
-  assert.ok(server.includes('SPACES_MAX_LISTENERS') && server.includes('SPACES_WAVE_BARS'), 'stage 14 limits defined');
+  assert.ok(server.includes('SPACES_MESH_MAX_LISTENERS') && server.includes('SPACES_WAVE_BARS'), 'stage 14 limits defined');
   assert.ok(server.includes("data.type === 'space-mute'"), 'host per-speaker mute handler');
   assert.ok(server.includes("type: 'space-force-mute'"), 'forced mute frame');
   assert.ok(server.includes('function spaceScopeAllows') && server.includes('function spaceListenersCount'), 'scope + listener helpers');

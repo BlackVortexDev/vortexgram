@@ -2656,11 +2656,51 @@ function identityGenericOgPng() {
    صادر یک توکن LiveKit برای تماس صوتی/ویدیویی. فقط کاربر لاگین‌شده و عضو چت می‌تواند
    توکن بگیرد. کلیدها فقط از متغیرهای محیطی (env) خوانده می‌شوند. */
 // ICE/TURN تنظیمات از env خوانده میشود (جابهجایی سرور فقط با تنظیمات)
-let CALLS_ICE_SERVERS = [];
-try {
-  const raw = String(process.env.CALLS_ICE_SERVERS || '').trim();
-  if (raw) { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) CALLS_ICE_SERVERS = parsed.filter(x => x && typeof x === 'object' && Array.isArray(x.urls)); }
-} catch (e) { log.warn('calls', 'invalid CALLS_ICE_SERVERS JSON — ignored'); }
+/* Stage 15 — TURN_URL / TURN_USER / TURN_PASS are merged into the ICE list.
+   TURN_URL may hold one URL or a comma-separated list; only turn:/turns: URLs
+   are accepted so a bad env value cannot inject unrelated entries. */
+function buildTurnIceServer(env) {
+  const source = env || process.env;
+  const raw = String(source.TURN_URL || '').trim();
+  if (!raw) return null;
+  const urls = raw.split(',').map((s) => s.trim()).filter((u) => /^turns?:[^\s]+$/i.test(u));
+  if (!urls.length) { log.warn('calls', 'invalid TURN_URL — ignored'); return null; }
+  const entry = { urls: urls.length === 1 ? urls[0] : urls };
+  const user = String(source.TURN_USER || '').trim();
+  const pass = String(source.TURN_PASS || '').trim();
+  if (user && pass) { entry.username = user; entry.credential = pass; }
+  return entry;
+}
+function buildCallsIceServers(env) {
+  const source = env || process.env;
+  let list = [];
+  try {
+    const raw = String(source.CALLS_ICE_SERVERS || '').trim();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed
+          .filter((x) => x && typeof x === 'object')
+          .map((x) => {
+            const urls = Array.isArray(x.urls) ? x.urls.filter((u) => typeof u === 'string' && u.trim()) : (typeof x.urls === 'string' && x.urls.trim() ? [x.urls.trim()] : []);
+            if (!urls.length) return null;
+            const entry = { urls };
+            if (x.username) entry.username = String(x.username);
+            if (x.credential) entry.credential = String(x.credential);
+            return entry;
+          })
+          .filter(Boolean);
+      }
+    }
+  } catch (e) { log.warn('calls', 'invalid CALLS_ICE_SERVERS JSON — ignored'); }
+  const turn = buildTurnIceServer(source);
+  if (turn) {
+    const hasTurn = list.some((x) => (x.urls || []).some((u) => /^turns?:/i.test(String(u || ''))));
+    if (!hasTurn) list = list.concat([turn]);
+  }
+  return list;
+}
+const CALLS_ICE_SERVERS = buildCallsIceServers(process.env);
 const CALLS_FORCE_RELAY = String(process.env.CALLS_FORCE_RELAY || '') === '1' || String(process.env.CALLS_FORCE_RELAY || '').toLowerCase() === 'true';
 app.get('/api/calls/config', (req, res) => {
   res.json({ enabled: LIVEKIT_ENABLED, wsUrl: LIVEKIT_WS_URL, iceServers: CALLS_ICE_SERVERS, forceRelay: CALLS_FORCE_RELAY });
@@ -4903,13 +4943,33 @@ function callMediaSendStop(room, by, targets) {
    ═════════════════════════════════════════════════════════════════════════ */
 const SPACES_MAX_ACTIVE = 50;
 const SPACES_MAX_MEMBERS = 200;
-const SPACES_MAX_SPEAKERS = 12;
-/* Stage 14 — WebRTC mesh is intentionally limited: every speaker uploads one
-   stream to every member, so the listener count is capped well below the
-   generic member ceiling. Larger rooms need an SFU (LiveKit is already wired
-   for 1:1/group calls, not for Spaces). */
-const SPACES_MAX_LISTENERS = 20;
+/* Stage 15 — realistic transport-based caps. WebRTC mesh has every speaker
+   upload one stream to every member, so it is limited to 4 speakers / 8
+   listeners. When LiveKit credentials + URL are configured Spaces switch to
+   the SFU transport and advertise the raised 12 speakers / 100 listeners caps. */
+const SPACES_MESH_MAX_SPEAKERS = 4;
+const SPACES_MESH_MAX_LISTENERS = 8;
+const SPACES_SFU_MAX_SPEAKERS = 12;
+const SPACES_SFU_MAX_LISTENERS = 100;
 const SPACES_WAVE_BARS = 24;
+function spaceTransport() { return LIVEKIT_ENABLED ? 'sfu' : 'mesh'; }
+function spaceLimits() {
+  return LIVEKIT_ENABLED
+    ? { transport: 'sfu', maxSpeakers: SPACES_SFU_MAX_SPEAKERS, maxListeners: SPACES_SFU_MAX_LISTENERS }
+    : { transport: 'mesh', maxSpeakers: SPACES_MESH_MAX_SPEAKERS, maxListeners: SPACES_MESH_MAX_LISTENERS };
+}
+function spaceCapacityError(kind) {
+  const lim = spaceLimits();
+  if (kind === 'speakers') {
+    return 'ظرفیت سخنرانان پر است — حداکثر ' + lim.maxSpeakers + ' سخنران' +
+      (lim.transport === 'mesh' ? ' در حالت همتا به همتا' : '');
+  }
+  if (kind === 'listeners') {
+    return 'ظرفیت شنوندگان پر است — حداکثر ' + lim.maxListeners + ' شنونده' +
+      (lim.transport === 'mesh' ? ' در حالت همتا به همتا' : '');
+  }
+  return 'ظرفیت اتاق پر است';
+}
 const SPACE_TITLE_MAX = 80;
 const SPACE_TOPIC_MAX = 200;
 const SPACE_REACTION_SET = new Set(['❤️', '🔥', '👏', '😂', '🎉', '🙌', '💜', '✨']);
@@ -4988,15 +5048,16 @@ function spacePublic(sp, viewer) {
     }));
   }
   const hostCard = spaceUserCard(viewer, sp.host);
+  const lim = spaceLimits();
   return {
     id: sp.id, title: sp.title, topic: sp.topic || '', host: sp.host,
     hostName: hostCard.displayName, hostAvatar: hostCard.avatar,
     createdAt: sp.createdAt, startedAt: sp.createdAt,
     scopeType: sp.scopeType || 'public', scopeId: sp.scopeId || null, scopeName: sp.scopeName || null,
-    transport: 'mesh', waveBars: SPACES_WAVE_BARS,
+    transport: lim.transport, waveBars: SPACES_WAVE_BARS,
     vipMusic: !!sp.vipMusic, mutedAll: !!sp.mutedAll,
-    maxSpeakers: SPACES_MAX_SPEAKERS, maxMembers: SPACES_MAX_MEMBERS,
-    maxListeners: SPACES_MAX_LISTENERS,
+    maxSpeakers: lim.maxSpeakers, maxMembers: SPACES_MAX_MEMBERS,
+    maxListeners: lim.maxListeners,
     speakersCount: members.filter((m) => m.role === 'host' || m.role === 'speaker').length,
     listenersCount: listenersCount, memberCount: members.length,
     members: members,
@@ -5121,14 +5182,19 @@ function spaceCheckHost(sp, username, ws, spaceId) {
 /* REST — lobby list, create, get, end */
 app.get('/api/spaces', auth, (req, res) => {
   const me = req.user.username;
+  const lim = spaceLimits();
   res.json({
     spaces: spaceListPublic(me),
     vip: callMediaIsVip(me),
-    maxSpeakers: SPACES_MAX_SPEAKERS,
+    maxSpeakers: lim.maxSpeakers,
     maxMembers: SPACES_MAX_MEMBERS,
-    maxListeners: SPACES_MAX_LISTENERS,
+    maxListeners: lim.maxListeners,
     waveBars: SPACES_WAVE_BARS,
-    transport: 'mesh',
+    transport: lim.transport,
+    capacityMessages: {
+      speakers: spaceCapacityError('speakers'),
+      listeners: spaceCapacityError('listeners'),
+    },
   });
 });
 
@@ -5183,6 +5249,50 @@ app.post('/api/spaces/:id/end', auth, (req, res) => {
   res.json({ ok: true });
 });
 
+/* Stage 15 — LiveKit SFU token for Spaces. Only an authenticated member of a
+   live, scope-allowed room may request it. Listeners get a subscribe-only
+   grant; stage members (host/speaker) may publish. */
+app.post('/api/spaces/:id/livekit-token', auth, async (req, res) => {
+  if (!authRateOk('space-lk-token:' + req.user.username, 30, 60 * 1000)) {
+    res.setHeader('Retry-After', '30');
+    return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  }
+  if (!LIVEKIT_ENABLED) return res.status(503).json({ error: 'LiveKit تنظیم نشده است' });
+  const sp = spaceGet(req.params.id);
+  if (!sp || sp.endedAt) return res.status(404).json({ error: 'اتاق پیدا نشد' });
+  const me = req.user.username;
+  if (!spaceScopeAllows(sp, me)) return res.status(403).json({ error: 'این اتاق مخصوص اعضای گفتگوست' });
+  const member = sp.members.get(me);
+  if (!member) return res.status(409).json({ error: 'ابتدا وارد اتاق شوید' });
+  const onStage = member.role === 'host' || member.role === 'speaker';
+  const u = db.users.find((x) => x && x.username === me);
+  try {
+    const accessToken = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
+      identity: me,
+      name: (u && u.displayName) || me,
+      ttl: 3600,
+      metadata: JSON.stringify({ spaceId: sp.id, role: member.role, kind: 'space' }),
+    });
+    accessToken.addGrant({
+      room: 'space:' + sp.id,
+      roomJoin: true,
+      canPublish: onStage,
+      canSubscribe: true,
+      canPublishData: false,
+    });
+    const token = await accessToken.toJwt();
+    res.json({
+      ok: true, token, room: 'space:' + sp.id,
+      wsUrl: LIVEKIT_WS_URL, livekitUrl: LIVEKIT_WS_URL,
+      transport: 'sfu', role: member.role, canPublish: onStage,
+      maxSpeakers: SPACES_SFU_MAX_SPEAKERS, maxListeners: SPACES_SFU_MAX_LISTENERS,
+    });
+  } catch (e) {
+    log.error('spaces', 'livekit token failed', { detail: e && e.message });
+    return res.status(500).json({ error: 'خطا در ایجاد توکن LiveKit' });
+  }
+});
+
 /* WS — space-join / leave / hand / invite-speaker / stepdown / mic / mute-all
    / update / end / kick / react / rtc. Dispatched from the main WS listener. */
 function spaceHandleWS(ws, username, data) {
@@ -5193,10 +5303,10 @@ function spaceHandleWS(ws, username, data) {
     if (!spaceScopeAllows(sp, username)) return spaceErr(ws, data.spaceId, 'این اتاق مخصوص اعضای گفتگوست');
     if (sp.kicked && sp.kicked.has(username)) return spaceErr(ws, data.spaceId, 'دسترسی شما به این اتاق بسته شده است');
     if (!sp.members.has(username)) {
-      if (sp.members.size >= SPACES_MAX_MEMBERS) return spaceErr(ws, data.spaceId, 'ظرفیت اتاق پر است');
-      /* Stage 14 — explicit listener ceiling (smaller than the generic
-         member ceiling) because speakers mesh to every listener. */
-      if (spaceListenersCount(sp) >= SPACES_MAX_LISTENERS) return spaceErr(ws, data.spaceId, 'ظرفیت شنوندگان پر است');
+      if (sp.members.size >= SPACES_MAX_MEMBERS) return spaceErr(ws, data.spaceId, spaceCapacityError('members'));
+      /* Stage 15 — explicit transport-based listener ceiling (8 on mesh,
+         100 on SFU), smaller than the generic 200-member ceiling. */
+      if (spaceListenersCount(sp) >= spaceLimits().maxListeners) return spaceErr(ws, data.spaceId, spaceCapacityError('listeners'));
       sp.members.set(username, { username, role: 'listener', muted: false, hostMuted: false, handRaised: false, joinedAt: Date.now() });
       spaceBroadcastList();
     }
@@ -5234,7 +5344,7 @@ function spaceHandleWS(ws, username, data) {
     const tinfo = online.get(targetName);
     if (on) {
       if (target.role === 'speaker') return true;
-      if (spaceSpeakersCount(sp) >= SPACES_MAX_SPEAKERS) { spaceErr(ws, data.spaceId, 'ظرفیت سخنرانان پر است'); return true; }
+      if (spaceSpeakersCount(sp) >= spaceLimits().maxSpeakers) { spaceErr(ws, data.spaceId, spaceCapacityError('speakers')); return true; }
       target.role = 'speaker'; target.muted = false; target.hostMuted = false; target.handRaised = false;
       if (tinfo && tinfo.ws) { try { wsSend(tinfo.ws, { type: 'space-promoted', spaceId: sp.id, by: sp.host, role: 'speaker' }); } catch (e) {} }
     } else {

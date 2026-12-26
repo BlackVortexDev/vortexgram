@@ -48,7 +48,12 @@ function seedDb(dir) {
 
 function startServer(env) {
   return spawn(process.execPath, [path.join(ROOT, 'server.js')], {
-    env: { ...process.env, DATABASE_URL: '', NODE_ENV: 'development', ALLOW_DEV_OTP: '1', VX_HIDE_CODE: '0', PREMIUM_FOR_ALL: 'false', ...env },
+    env: {
+      ...process.env, DATABASE_URL: '', NODE_ENV: 'development', ALLOW_DEV_OTP: '1', VX_HIDE_CODE: '0', PREMIUM_FOR_ALL: 'false',
+      LIVEKIT_API_KEY: '', LIVEKIT_API_SECRET: '', LIVEKIT_WS_URL: '', LIVEKIT_URL: '', LIVEKIT_WSS_URL: '', LIVEKIT_KEY: '', LIVEKIT_SECRET: '',
+      CALLS_ICE_SERVERS: '', TURN_URL: '', TURN_USER: '', TURN_PASS: '',
+      ...env,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -139,7 +144,9 @@ test('spaces REST + WS: rooms, roles, mic/mute-all, reactions, RTC relay, VIP me
     assert.strictEqual(r.status, 200);
     assert.deepStrictEqual(r.d.spaces, []);
     assert.strictEqual(r.d.vip, true, 'alice is VIP');
-    assert.strictEqual(r.d.maxSpeakers, 12);
+    assert.strictEqual(r.d.maxSpeakers, 4, 'mesh default speaker cap');
+    assert.strictEqual(r.d.maxListeners, 8, 'mesh default listener cap');
+    assert.strictEqual(r.d.transport, 'mesh', 'mesh is the default transport');
     assert.strictEqual(r.d.maxMembers, 200);
     r = await call('tokenBob', 'GET', '/api/spaces');
     assert.strictEqual(r.d.vip, false, 'bob is not VIP');
@@ -420,7 +427,7 @@ test('spaces client wiring, version sync, theme constraints and CSP', async () =
   assert.ok(server.includes('function spaceHandleWS(ws, username, data)'), 'WS handler');
   assert.ok(server.includes('function spaceOnDisconnect(username)'), 'disconnect cleanup');
   assert.ok(server.includes('spaceCanAccess(room') && server.includes('spaceMediaUsers(rid)'), 'call:media space patches');
-  assert.ok(server.includes('SPACE_REACTION_SET') && server.includes('SPACES_MAX_SPEAKERS'), 'limits defined');
+  assert.ok(server.includes('SPACE_REACTION_SET') && server.includes('SPACES_MESH_MAX_SPEAKERS') && server.includes('SPACES_SFU_MAX_LISTENERS'), 'transport-based limits defined');
 
   // css constraints
   assert.ok(css.includes('.vx-spaces-overlay') && css.includes('.vx-space-stage'), 'styles present');
