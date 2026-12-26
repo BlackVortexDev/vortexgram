@@ -1,5 +1,30 @@
 /* VORTEX Messenger — frontend (Premium Dark Cyber rebuild). Backend contract preserved. */
 const $ = (s) => document.getElementById(s);
+/* Shared public deployment base for shareable links (invites, profile links).
+   The server injects <meta name="vx-public-base"> from PUBLIC_BASE_URL; the
+   same localhost rejection rules as identity.js keep dev/LAN origins out of
+   links that are meant to be shared outside this machine. */
+function vxPublicBase() {
+  try { if (window.VXIdentity && typeof window.VXIdentity.publicBase === 'function') return window.VXIdentity.publicBase(); } catch (e) {}
+  var PROD = 'https://vortexgram.onrender.com';
+  var base = '';
+  try { var meta = document.querySelector('meta[name="vx-public-base"]'); if (meta) base = String(meta.getAttribute('content') || '').trim(); } catch (e) {}
+  if (!base) { try { base = String(location.origin || ''); } catch (e2) {} }
+  base = base.replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(base)) return PROD;
+  try {
+    var host = String(new URL(base).hostname || '').toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '0.0.0.0' || host.slice(-10) === '.localhost') return PROD;
+  } catch (e3) { return PROD; }
+  return base;
+}
+function vxPublicUrl(path) {
+  var p = String(path || '');
+  if (/^https?:\/\//i.test(p)) return p;
+  return vxPublicBase() + (p.charAt(0) === '/' ? p : '/' + p);
+}
+window.vxPublicBase = vxPublicBase;
+window.vxPublicUrl = vxPublicUrl;
 const BOT_USERNAME = 'vortex_bot';
 const BOT_NAME = 'URIDOX AI';
 const BOT_UID = 100000;
@@ -8568,7 +8593,7 @@ function roomInfoWire(rid, root) {
     if (!ctx.g) return;
     api('/api/groups/' + ctx.g.id + '/invite').then((r) => r.json()).then((d) => {
       if (!d.ok) { toast(d.error || 'خطا در دریافت لینک'); return; }
-      const link = location.origin + d.link;
+      const link = vxPublicUrl(d.link);
       navigator.clipboard.writeText(link).then(() => toast('لینک دعوت کپی شد')).catch(() => {});
       uConfirm('لینک دعوت:\n' + link + '\n\nکپی شود؟').then((ok) => { if (ok) navigator.clipboard.writeText(link).catch(() => {}); });
     }).catch(() => toast('خطا در دریافت لینک'));
@@ -10490,7 +10515,7 @@ async function syncPhoneContacts() {
     .catch(() => { toast('خطا در همگام‌سازی مخاطبین'); });
 }
 function showInviteLink() {
-  const base = location.origin;
+  const base = vxPublicBase();
   const code = (state.me && state.me.username) ? encodeURIComponent(state.me.username) : '';
   const url = base + '/invite?ref=' + code;
   const m = document.createElement('div'); m.className = 'skin-preview-modal' + (isMobile() ? ' mobile' : '');
@@ -12850,7 +12875,7 @@ function renderProfileEditPage(body) {
   const unLink = body.querySelector('#pe-username-link');
   const unSave = body.querySelector('#pe-username-save');
   let unTimer = null;
-  const updateUnLink = () => { const v = (unInp.value||'').trim().replace(/^@/, ''); if (unLink) unLink.textContent = v ? (location.origin + '/@' + v) : ''; };
+  const updateUnLink = () => { const v = (unInp.value||'').trim().replace(/^@/, ''); if (unLink) unLink.textContent = v ? vxPublicUrl('/@' + encodeURIComponent(v)) : ''; };
   updateUnLink();
   if (unInp) unInp.oninput = () => {
     updateUnLink();

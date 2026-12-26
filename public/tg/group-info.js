@@ -34,6 +34,7 @@
   var copyText = VXS.copyText;
   var reloadIcons = VXS.reloadIcons || function(scope){ try { if (window.lucide) lucide.createIcons(scope || document); } catch(e){} };
   var toastMsg = VXS.toastMsg || function(m){ if (typeof toast === 'function') toast(m); };
+  function publicUrl(path){ try { if (typeof window.vxPublicUrl === 'function') return window.vxPublicUrl(path); } catch(e){} return String(path || ''); }
 
   function mobile() { return window.innerWidth < 768; }
   function initial(name) { var s = String(name || '').trim(); return (s.charAt(0) || 'U').toUpperCase(); }
@@ -364,7 +365,7 @@ if (notifRow) h += '<section class="vx-card vx-info-card" data-stagger="1">' + n
        if (act === 'auto-delete') { openAutoDeleteSheet(); return; }
        if (act === 'manage') { if (window.VXComponents && window.VXComponents.GroupManagementPanel) { window.VXComponents.GroupManagementPanel.open(rid, isCh ? 'channel' : 'group'); } else toastMsg('مدیریت در دسترس نیست'); return; }
       if (act === 'msg') { if (window.openRoom) window.openRoom(rid); doClose(); return; }
-      if (act === 'share') { var link = info.inviteLink || (info.username ? (location.origin + '/@' + info.username) : ''); if (navigator.share) { try { await navigator.share({ title: info.name, url: link || location.href }); } catch(err){} } else copyWithToast(link || location.href, 'لینک'); return; }
+      if (act === 'share') { var link = info.inviteLink || (info.username ? publicUrl('/@' + encodeURIComponent(info.username)) : publicUrl('/app')); if (navigator.share) { try { await navigator.share({ title: info.name, url: link }); } catch(err){} } else copyWithToast(link, 'لینک'); return; }
       if (act === 'subscribe') { await handleSubscribe(gid, isCh); return; }
       if (act === 'more') { await handleMore(rid, isCh, info, btn); return; }
       if (act === 'edit') { if (window.VXComponents && window.VXComponents.GroupManagementPanel) { window.VXComponents.GroupManagementPanel.open(rid, isCh ? 'channel' : 'group'); } else toastMsg('مدیریت گروه در دسترس نیست'); return; }
@@ -454,7 +455,7 @@ if (notifRow) h += '<section class="vx-card vx-info-card" data-stagger="1">' + n
         if (kind === 'members') {
           var d = await svc().listMembers();
           var members = (d && d.members) || [];
-          var inviteLink = (ctx && ctx.info && (ctx.info.inviteLink || (ctx.info.username ? (location.origin + '/@' + ctx.info.username) : ''))) || '';
+          var inviteLink = (ctx && ctx.info && (ctx.info.inviteLink || (ctx.info.username ? publicUrl('/@' + encodeURIComponent(ctx.info.username)) : ''))) || '';
           var canInvite = !!(ctx && (ctx.isStaff || ctx.isOwner || (window.state && state.me && state.me.isAdmin)));
           var inviteCta = '<div class="vx-members-cta">' +
             '<div class="vx-members-cta-txt">برای افزودن عضو، لینک دعوت را ارسال کنید</div>' +
@@ -609,7 +610,7 @@ if (notifRow) h += '<section class="vx-card vx-info-card" data-stagger="1">' + n
       var d = await r.json().catch(function(){ return {}; });
       if (!r.ok) return '';
       var link = d.link || '';
-      return link && link.charAt(0) === '/' ? location.origin + link : link;
+      return link && link.charAt(0) === '/' ? publicUrl(link) : link;
     } catch(e){ return ''; }
   }
 

@@ -7203,7 +7203,17 @@ function gsLogPush(g, actor, action, target, extra) {
   s.log.unshift({ id: crypto.randomBytes(5).toString('hex'), actor: actor || null, action, target: target || null, extra: extra || null, at: Date.now() });
   if (s.log.length > 300) s.log.length = 300;
 }
-function gsBase(req) { return (req.protocol || 'https') + '://' + (req.get('host') || 'vortexgram.onrender.com'); }
+/* Invite links must point at the public deployment, never at the internal
+   request host (localhost / 127.0.0.1 behind a proxy). PUBLIC_BASE_URL wins;
+   PUBLIC_ORIGIN is accepted as the legacy fallback; the request host is only
+   used for local development where neither variable is configured. */
+function gsBase(req) {
+  const envBase = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  const envOrigin = String(process.env.PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
+  const pick = [envBase, envOrigin].find((x) => x && /^https?:\/\/[^\s"'<>]+$/i.test(x));
+  if (pick) return pick;
+  return (req.protocol || 'https') + '://' + (req.get('host') || 'vortexgram.onrender.com');
+}
 function gsInviteLink(req, g) {
   if (!g.inviteToken) { g.inviteToken = crypto.randomBytes(8).toString('hex'); saveDB(); }
   return gsBase(req) + '/join/' + g.inviteToken;

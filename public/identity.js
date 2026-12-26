@@ -1491,6 +1491,7 @@
   V.renderBuilder = renderBuilder;
   V.isOpen = function () { return !!overlay; };
   V.cardLink = cardLink;
+  V.publicBase = publicBase;
   V.debugState = function () {
     if (!overlay) return { open: false };
     return {
