@@ -24,18 +24,26 @@ test('stage 14 · item 3: toast offset is measured dynamically above composer an
   assert.ok(app.includes('new ResizeObserver(scheduleToastOffset)'), 'reacts to composer/chips resizing');
   assert.ok(app.includes('new MutationObserver(scheduleToastOffset)'), 'reacts to chip row show/hide');
   assert.match(app, /initToastLayout\(\);\s+syncToastOffset\(\);/, 'toast() re-measures before showing');
+  assert.ok(app.includes('function isSpacesToastContext()') && app.includes("document.querySelector('.vx-spaces-overlay .vx-space-dock')"), 'stage 15: toasts lift above the Spaces dock');
+  assert.ok(app.includes("document.querySelectorAll('.vx-spaces-sheet-wrap')"), 'stage 15: toasts lift above Spaces sheets');
   const style = read('public/style.css');
   assert.match(style, /#toast\.vx-toast-chat\{bottom:var\(--vx-toast-bottom/, 'chat toast uses the measured variable');
   assert.match(style, /#toast\.vx-toast-chat\{[^}]*!important/, 'chat offset overrides legacy fixed offsets');
   assert.match(style, /@media \(prefers-reduced-motion: reduce\)\{#toast\.vx-toast-chat\{transition:none;\}\}/, 'reduced motion disables the slide transition');
 });
 
-test('stage 14 · item 3: chat page shows at most one toast at a time', () => {
+test('stage 14 · item 3 + stage 15: global single toast with FIFO queue', () => {
   const app = read('public/app.js');
-  const start = app.indexOf('function toast(m, type, opts)');
-  const fn = app.slice(start, start + 4200);
-  assert.ok(fn.includes('if (isChatToastContext()) {'), 'chat branch exists');
-  assert.ok(fn.includes("root.querySelectorAll('.toast').forEach((n) => n.remove())"), 'chat branch clears every visible toast');
-  assert.ok(fn.includes('if (live.length >= 3)'), 'non-chat pages keep the 3-toast cap');
-  assert.match(app, /scheduleToastOffset\(\);\s+if \(!opts\.persistent\)/, 'offset refreshes after appending');
+  assert.ok(app.includes('let _toastQueue = [];') && app.includes('let _toastActive = null;'), 'global queue state');
+  assert.ok(app.includes('const TOAST_QUEUE_MAX = 24;'), 'queue is bounded');
+  assert.ok(app.includes('if (!_toastActive) return _renderToast(entry);'), 'first toast renders immediately');
+  assert.ok(app.includes('_toastQueue.push(entry);'), 'later toasts wait in FIFO order');
+  assert.ok(app.includes('_dequeueToast();'), 'next toast starts when the active one finishes');
+  assert.ok(app.includes('root.querySelectorAll(\'.toast\').forEach((n) => n.remove());'), 'render guarantees a single visible toast');
+  assert.ok(!app.includes('live.length >= 3'), 'old 3-toast stacking cap removed');
+  assert.ok(app.includes('TOAST_QUEUE_MAX'), 'queue cap present');
+  const clearStart = app.indexOf('function clearToasts()');
+  const clearFn = app.slice(clearStart, clearStart + 500);
+  assert.ok(clearFn.includes('_toastQueue.length = 0;') && clearFn.includes('_toastActive = null;'), 'navigation clear resets visible + queued toasts');
+  assert.match(app, /scheduleToastOffset\(\);\s+_armToastTimer\(entry\);/, 'offset refreshes after appending');
 });

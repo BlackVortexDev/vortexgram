@@ -708,9 +708,19 @@ function showConnBar(msg, state, opts) {
   }, dur);
   return bar;
 }
-/* Clear every visible toast (called when navigating to another screen so a
-   confirmation from the page we just left never lingers over the new one). */
+/* Stage 15 — one global toast at a time. Extra calls wait in a bounded FIFO
+   queue; navigation/overlay transitions clear both the visible toast and the
+   queue so a confirmation from the previous screen never pops up later. */
+let _toastQueue = [];
+let _toastActive = null;
+let _toastTimer = null;
+let _toastSeq = 0;
+const TOAST_QUEUE_MAX = 24;
+/* Clear every visible toast plus any queued follow-ups (called on navigation). */
 function clearToasts() {
+  _toastQueue.length = 0;
+  if (_toastTimer) { try { clearTimeout(_toastTimer); } catch (e) {} _toastTimer = null; }
+  _toastActive = null;
   const root = $('toast');
   if (!root) return;
   try { root.querySelectorAll('.toast').forEach((n) => n.remove()); } catch (e) {}
@@ -735,6 +745,14 @@ function isChatToastContext() {
     return true;
   } catch (e) { return false; }
 }
+function isSpacesToastContext() {
+  try {
+    const ov = document.querySelector('.vx-spaces-overlay');
+    if (!ov || ov.hidden) return false;
+    const r = ov.getBoundingClientRect();
+    return !!(r && r.height > 0 && r.width > 0);
+  } catch (e) { return false; }
+}
 function visibleBottomTop(el) {
   if (!el || el.hidden) return null;
   if (el.classList && el.classList.contains('hidden')) return null;
@@ -744,11 +762,26 @@ function visibleBottomTop(el) {
   return r.top;
 }
 function calcToastBottom() {
-  if (!isChatToastContext()) return null;
   let minTop = Infinity;
-  for (const id of ['smart-replies', 'reply-bar', 'upload-bar', 'channel-bar', 'composer']) {
-    const top = visibleBottomTop($(id));
-    if (top != null && top < minTop) minTop = top;
+  /* Spaces overlay sits above the chat page: lift toasts above its dock (or
+     the open create/edit sheet) instead of measuring the hidden composer. */
+  if (isSpacesToastContext()) {
+    const dock = document.querySelector('.vx-spaces-overlay .vx-space-dock');
+    const dTop = visibleBottomTop(dock);
+    if (dTop != null) minTop = Math.min(minTop, dTop);
+    try {
+      document.querySelectorAll('.vx-spaces-sheet-wrap').forEach((sheet) => {
+        if (!sheet || sheet.hidden) return;
+        const card = sheet.querySelector('.vx-spaces-sheet') || sheet;
+        const t = visibleBottomTop(card);
+        if (t != null) minTop = Math.min(minTop, t);
+      });
+    } catch (e) {}
+  } else if (isChatToastContext()) {
+    for (const id of ['smart-replies', 'reply-bar', 'upload-bar', 'channel-bar', 'composer']) {
+      const top = visibleBottomTop($(id));
+      if (top != null && top < minTop) minTop = top;
+    }
   }
   if (!Number.isFinite(minTop)) return null;
   return Math.max(10, Math.round(window.innerHeight - minTop + 12));
@@ -789,6 +822,11 @@ function initToastLayout() {
         subtree: true, childList: true
       });
     }
+    /* The Spaces overlay is created dynamically and covers the whole page;
+       watch its dock/sheet show-hide and size changes too. */
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver(scheduleToastOffset).observe(document.body, { childList: true });
+    }
     const convMain = $('conv-main');
     if (convMain && typeof ResizeObserver === 'function') {
       const ro = new ResizeObserver(scheduleToastOffset);
@@ -798,6 +836,51 @@ function initToastLayout() {
   scheduleToastOffset();
 }
 window.syncToastOffset = syncToastOffset;
+const TOAST_ICONS = {
+  success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+  error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+  disconnect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>'
+};
+function _armToastTimer(entry) {
+  if (_toastTimer) { try { clearTimeout(_toastTimer); } catch (e) {} _toastTimer = null; }
+  if (!entry || !entry.opts || entry.opts.persistent) return;
+  const dur = Number.isFinite(entry.opts.duration) ? Math.max(0, entry.opts.duration) : 2600;
+  _toastTimer = setTimeout(() => {
+    _toastTimer = null;
+    try { if (_toastActive === entry && entry.el && entry.el.isConnected) entry.el.remove(); } catch (e) {}
+    if (_toastActive === entry) _toastActive = null;
+    _dequeueToast();
+  }, dur);
+}
+function _renderToast(entry) {
+  const root = $('toast');
+  if (!root || !entry) return null;
+  /* Hard guarantee: only this one toast element lives under #toast. */
+  try { root.querySelectorAll('.toast').forEach((n) => n.remove()); } catch (e) {}
+  const el = document.createElement('div');
+  el.className = 'toast' + (entry.t ? ' toast-' + entry.t : '');
+  if (entry.opts && entry.opts.id != null) el.dataset.toastId = String(entry.opts.id);
+  el.dataset.toastMsg = entry.msg;
+  if (entry.t && TOAST_ICONS[entry.t]) {
+    el.innerHTML = '<span class="toast-ic">' + TOAST_ICONS[entry.t] + '</span><span class="toast-msg"></span>';
+    el.querySelector('.toast-msg').textContent = entry.msg;
+  } else {
+    el.textContent = entry.msg;
+  }
+  root.appendChild(el);
+  entry.el = el;
+  _toastActive = entry;
+  scheduleToastOffset();
+  _armToastTimer(entry);
+  return el;
+}
+function _dequeueToast() {
+  if (_toastActive) return;
+  while (_toastQueue.length) {
+    const next = _toastQueue.shift();
+    if (_renderToast(next)) return;
+  }
+}
 function toast(m, type, opts) {
   const root = $('toast');
   if (type && typeof type === 'object' && !opts) { opts = type; type = opts.type || ''; }
@@ -824,56 +907,29 @@ function toast(m, type, opts) {
   if (!root) return null;
   initToastLayout();
   syncToastOffset();
-  if (opts.id) {
-    try { root.querySelectorAll('[data-toast-id="' + opts.id + '"]').forEach((n) => n.remove()); } catch (e) {}
-  }
-  /* On a chat page only one toast may be visible at a time: replace whatever
-     is on screen with the newest message. */
-  if (isChatToastContext()) {
-    try { root.querySelectorAll('.toast').forEach((n) => n.remove()); } catch (e) {}
-  } else {
-    /* Phone/tablet: dedupe by text so the same message restarts its timer
-       instead of stacking duplicates, and never stack more than 3. */
-    const msgKey = msg.trim();
-    if (msgKey) {
-      try {
-        root.querySelectorAll('.toast').forEach((n) => {
-          const tm = n.dataset.toastMsg != null ? n.dataset.toastMsg : (n.querySelector('.toast-msg') ? n.querySelector('.toast-msg').textContent : n.textContent);
-          if (String(tm == null ? '' : tm).trim() === msgKey) n.remove();
-        });
-        const live = root.querySelectorAll('.toast:not(.toast-out)');
-        if (live.length >= 3) { for (let i = 0; i < live.length - 2; i++) live[i].remove(); }
-      } catch (e) {}
+  const msgKey = msg.trim();
+  const idKey = opts.id != null ? String(opts.id) : '';
+  const entry = { msg: msg, msgKey: msgKey, id: idKey, t: t, opts: opts, el: null, seq: ++_toastSeq };
+  const sameEntry = (e) => !!e && ((idKey && e.id === idKey) || (msgKey && e.msgKey === msgKey));
+  /* Same message already on screen: restart its timer instead of flashing a
+     duplicate. Same id with new text: replace the live toast in place. */
+  if (_toastActive && sameEntry(_toastActive)) {
+    if (_toastActive.msgKey === msgKey) {
+      _toastActive.opts = opts;
+      if (!opts.persistent) { _toastActive.t = _toastActive.t || t; _armToastTimer(_toastActive); }
+      return _toastActive.el;
     }
+    const old = _toastActive;
+    _toastActive = null;
+    if (_toastTimer) { try { clearTimeout(_toastTimer); } catch (e) {} _toastTimer = null; }
+    try { if (old.el) old.el.remove(); } catch (e) {}
   }
-  const icons = {
-    success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
-    error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
-    disconnect: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>'
-  };
-  const el = document.createElement('div');
-  el.className = 'toast' + (t ? ' toast-' + t : '');
-  if (opts.id) el.dataset.toastId = String(opts.id);
-  el.dataset.toastMsg = msg;
-  if (t && icons[t]) {
-    el.innerHTML = '<span class="toast-ic">' + icons[t] + '</span><span class="toast-msg"></span>';
-    el.querySelector('.toast-msg').textContent = msg;
-  } else {
-    el.textContent = msg;
-  }
-  root.appendChild(el);
-  scheduleToastOffset();
-  if (!opts.persistent) {
-    const dur = Number.isFinite(opts.duration) ? Math.max(0, opts.duration) : 2600;
-    setTimeout(() => {
-      try {
-        if (!el.isConnected) return;
-        el.classList.add('toast-out');
-        setTimeout(() => { try { el.remove(); } catch(e){} }, 350);
-      } catch(e){}
-    }, dur);
-  }
-  return el;
+  /* Duplicate already waiting in the queue: coalesce it. */
+  if (_toastQueue.some(sameEntry)) return null;
+  if (!_toastActive) return _renderToast(entry);
+  if (_toastQueue.length >= TOAST_QUEUE_MAX) _toastQueue.shift();
+  _toastQueue.push(entry);
+  return null;
 }
 function avatarEl(u, size, opts) {
   opts = opts || {};

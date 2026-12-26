@@ -33,11 +33,14 @@ test('toasts: dedupe, cap, clear on navigation, keyboard/safe-area positioning a
   assert.ok(around('vxOverlayOpen').includes('clearToasts()'), 'opening an overlay clears toasts');
   assert.ok(around('vxOverlayClose').includes('clearToasts()'), 'closing an overlay clears toasts');
 
-  // 2) duplicate suppression by trimmed text + max 3 live toasts
+  // 2) duplicate suppression by trimmed text/id + global single-toast queue
   assert.ok(app.includes('const msgKey = msg.trim()'), 'toast dedupe key is the trimmed text');
-  assert.ok(app.includes('el.dataset.toastMsg = msg'), 'toast stores its message for dedupe');
-  assert.ok(app.includes('n.dataset.toastMsg != null'), 'toast compares stored message text');
-  assert.ok(app.includes('live.length >= 3') && app.includes('live.length - 2'), 'highest 3 live toasts are kept');
+  assert.ok(app.includes('el.dataset.toastMsg = entry.msg'), 'toast stores its message for dedupe');
+  assert.ok(app.includes('const sameEntry = (e) =>'), 'active/queued duplicates coalesce');
+  assert.ok(app.includes('if (_toastQueue.some(sameEntry)) return null;'), 'queued duplicate ignored');
+  assert.ok(app.includes('TOAST_QUEUE_MAX = 24'), 'queue bounded');
+  assert.ok(!app.includes('live.length >= 3'), 'no multi-toast stacking anywhere');
+  assert.ok(read('public/tg/spaces.css').includes('.vx-space-dock'), 'Spaces dock selector measured for toast offset');
 
   // 3) positioning above bottom nav, safe-area and mobile keyboard
   assert.ok(css.includes('body.has-bottom-nav #toast') && css.includes('--bottom-nav-h'), 'toast sits above the bottom nav');
