@@ -250,6 +250,7 @@ if (notifRow) h += '<section class="vx-card vx-info-card" data-stagger="1">' + n
        if (Array.isArray(info.members) && info.members.length) {
          memberStack = '<span class="vx-stack">' + info.members.slice(0, 3).map(function(m){ var n = String(m.displayName || m.username || 'U'); return '<i style="background:' + gradOf(n) + '">' + escT(initial(n)) + '</i>'; }).join('') + '</span>';
        }
+      manage += mgRow('live-space', isCh ? 'اتاق صوتی زندهٔ کانال' : 'اتاق صوتی زندهٔ گروه', 'headphones');
       manage += mgRow('manage-members', 'اعضا', 'user', memberStack + faNum(count));
       /* Groups get the plain "add member" row Telegram shows under the member
          list; channels have no member list to add to, so it is group-only. */
@@ -367,6 +368,14 @@ if (notifRow) h += '<section class="vx-card vx-info-card" data-stagger="1">' + n
       if (act === 'subscribe') { await handleSubscribe(gid, isCh); return; }
       if (act === 'more') { await handleMore(rid, isCh, info, btn); return; }
       if (act === 'edit') { if (window.VXComponents && window.VXComponents.GroupManagementPanel) { window.VXComponents.GroupManagementPanel.open(rid, isCh ? 'channel' : 'group'); } else toastMsg('مدیریت گروه در دسترس نیست'); return; }
+       if (act === 'live-space') {
+         var sps = window.VXSpaces;
+         if (!sps || typeof sps.createForRoom !== 'function') { toastMsg('اتاق صوتی در دسترس نیست'); return; }
+         var canCreateSpace = !isCh || !!(S() && S().isStaff);
+         doClose();
+         sps.createForRoom(rid, { name: info.name || '', isChannel: isCh, canCreate: canCreateSpace });
+         return;
+       }
        if (act === 'manage-members') { openMembersModal(gid, isCh, info, false); return; }
       if (act === 'manage-media') { var tb = panel.querySelector('.vx-tabs-sticky'); if (tb) tb.scrollIntoView({behavior:'smooth',block:'start'}); return; }
       if (act === 'manage-invites') { if (window.VXComponents && window.VXComponents.InviteLinkManager) window.VXComponents.InviteLinkManager.open(gid); return; }

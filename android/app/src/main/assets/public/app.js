@@ -691,6 +691,88 @@ function clearToasts() {
   try { root.querySelectorAll('.toast').forEach((n) => n.remove()); } catch (e) {}
 }
 window.clearToasts = clearToasts;
+/* Stage 14 — dynamic toast placement.
+   On a chat page toasts sit above the composer AND the visible quick-reply
+   chip row. Their height changes with composer growth, chips, reply bar,
+   channel bar, keyboard and resizes, so the offset is measured live and fed
+   to CSS via --vx-toast-bottom instead of hard-coded pixel guesses. */
+let _toastLayoutInit = false;
+let _toastLayoutRaf = 0;
+function isChatToastContext() {
+  try {
+    if (document.body.classList.contains('app-view')) return false;
+    const convMain = $('conv-main');
+    const comp = $('composer');
+    if (!convMain || convMain.classList.contains('hidden') || !comp) return false;
+    if (!(typeof state !== 'undefined' && state && state.room)) return false;
+    const r = comp.getBoundingClientRect();
+    if (!r || r.height <= 0 || r.width <= 0) return false;
+    return true;
+  } catch (e) { return false; }
+}
+function visibleBottomTop(el) {
+  if (!el || el.hidden) return null;
+  if (el.classList && el.classList.contains('hidden')) return null;
+  const r = el.getBoundingClientRect();
+  if (!r || r.height < 1 || r.width < 1) return null;
+  if (r.bottom <= 0 || r.top >= window.innerHeight) return null;
+  return r.top;
+}
+function calcToastBottom() {
+  if (!isChatToastContext()) return null;
+  let minTop = Infinity;
+  for (const id of ['smart-replies', 'reply-bar', 'upload-bar', 'channel-bar', 'composer']) {
+    const top = visibleBottomTop($(id));
+    if (top != null && top < minTop) minTop = top;
+  }
+  if (!Number.isFinite(minTop)) return null;
+  return Math.max(10, Math.round(window.innerHeight - minTop + 12));
+}
+function syncToastOffset() {
+  const root = $('toast');
+  if (!root) return;
+  const bottom = calcToastBottom();
+  if (bottom == null) {
+    root.classList.remove('vx-toast-chat');
+    root.style.removeProperty('--vx-toast-bottom');
+    return;
+  }
+  root.style.setProperty('--vx-toast-bottom', bottom + 'px');
+  root.classList.add('vx-toast-chat');
+}
+function scheduleToastOffset() {
+  if (_toastLayoutRaf) return;
+  const raf = window.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
+  _toastLayoutRaf = raf(() => { _toastLayoutRaf = 0; syncToastOffset(); }) || 1;
+}
+function initToastLayout() {
+  if (_toastLayoutInit) return;
+  _toastLayoutInit = true;
+  window.addEventListener('resize', scheduleToastOffset);
+  window.addEventListener('orientationchange', scheduleToastOffset);
+  try {
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', scheduleToastOffset);
+      window.visualViewport.addEventListener('scroll', scheduleToastOffset);
+    }
+  } catch (e) {}
+  try {
+    const conv = $('conversation');
+    if (conv && typeof MutationObserver === 'function') {
+      new MutationObserver(scheduleToastOffset).observe(conv, {
+        attributes: true, attributeFilter: ['class', 'style', 'hidden'],
+        subtree: true, childList: true
+      });
+    }
+    const convMain = $('conv-main');
+    if (convMain && typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(scheduleToastOffset);
+      ro.observe(convMain);
+    }
+  } catch (e) {}
+  scheduleToastOffset();
+}
+window.syncToastOffset = syncToastOffset;
 function toast(m, type, opts) {
   const root = $('toast');
   if (type && typeof type === 'object' && !opts) { opts = type; type = opts.type || ''; }
@@ -715,22 +797,29 @@ function toast(m, type, opts) {
     return showConnBar(msg, st, cOpts);
   }
   if (!root) return null;
+  initToastLayout();
+  syncToastOffset();
   if (opts.id) {
     try { root.querySelectorAll('[data-toast-id="' + opts.id + '"]').forEach((n) => n.remove()); } catch (e) {}
   }
-  /* Dedupe by text: showing the same message again replaces the visible toast
-     (and restarts its timer) instead of stacking duplicates. */
-  const msgKey = msg.trim();
-  if (msgKey) {
-    try {
-      root.querySelectorAll('.toast').forEach((n) => {
-        const tm = n.dataset.toastMsg != null ? n.dataset.toastMsg : (n.querySelector('.toast-msg') ? n.querySelector('.toast-msg').textContent : n.textContent);
-        if (String(tm == null ? '' : tm).trim() === msgKey) n.remove();
-      });
-      /* Never stack more than 3 unrelated toasts on screen at once. */
-      const live = root.querySelectorAll('.toast:not(.toast-out)');
-      if (live.length >= 3) { for (let i = 0; i < live.length - 2; i++) live[i].remove(); }
-    } catch (e) {}
+  /* On a chat page only one toast may be visible at a time: replace whatever
+     is on screen with the newest message. */
+  if (isChatToastContext()) {
+    try { root.querySelectorAll('.toast').forEach((n) => n.remove()); } catch (e) {}
+  } else {
+    /* Phone/tablet: dedupe by text so the same message restarts its timer
+       instead of stacking duplicates, and never stack more than 3. */
+    const msgKey = msg.trim();
+    if (msgKey) {
+      try {
+        root.querySelectorAll('.toast').forEach((n) => {
+          const tm = n.dataset.toastMsg != null ? n.dataset.toastMsg : (n.querySelector('.toast-msg') ? n.querySelector('.toast-msg').textContent : n.textContent);
+          if (String(tm == null ? '' : tm).trim() === msgKey) n.remove();
+        });
+        const live = root.querySelectorAll('.toast:not(.toast-out)');
+        if (live.length >= 3) { for (let i = 0; i < live.length - 2; i++) live[i].remove(); }
+      } catch (e) {}
+    }
   }
   const icons = {
     success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
@@ -748,6 +837,7 @@ function toast(m, type, opts) {
     el.textContent = msg;
   }
   root.appendChild(el);
+  scheduleToastOffset();
   if (!opts.persistent) {
     const dur = Number.isFinite(opts.duration) ? Math.max(0, opts.duration) : 2600;
     setTimeout(() => {
@@ -13224,8 +13314,8 @@ function renderAiPage(body) {
   h += setSwitchRow('ai-enabled', 'فعال‌سازی دستیار هوشمند', S.get('ai.enabled') !== false, 'امکان استفاده از ویژگی‌های هوشمند در گفتگوها');
   h += '</div>';
   /* Stage 13 — on-device AI toggle (default off) + device/model card. */
-  h += '<div class="settings-sec"><h3>' + ic('cpu') + ' هوش مصنوعی روی دستگاه</h3>';
-  h += setSwitchRow('ai-ondevice', 'هوش مصنوعی روی دستگاه', S.get('ai.onDevice') === true, 'ترجمه، خلاصه‌سازی و پاسخ سریع کاملاً داخل همین دستگاه؛ متن پیام‌ها به سرور فرستاده نمی‌شود.');
+  h += '<div class="settings-sec"><h3>' + ic('cpu') + ' ابزارهای متنی روی دستگاه</h3>';
+  h += setSwitchRow('ai-ondevice', 'ابزارهای متنی روی دستگاه', S.get('ai.onDevice') === true, 'ترجمهٔ واژه‌نامه‌ای، خلاصهٔ استخراجی، پاسخ‌های الگویی و بازنویسی قاعده‌محور با JavaScript محلی — بدون مدل عصبی؛ متن پیام‌ها به سرور فرستاده نمی‌شود.');
   h += '<div id="ai-ondevice-card"></div>';
   h += '</div>';
   h += '<div class="set-rows">';
@@ -13241,7 +13331,7 @@ function renderAiPage(body) {
       if (!od.checked) {
         S.set('ai.onDevice', false); S.flush();
         try { if (window.VXSmart && window.VXSmart.onSettingChanged) window.VXSmart.onSettingChanged(); } catch (e) {}
-        toast('هوش مصنوعی روی دستگاه خاموش شد');
+        toast('ابزارهای متنی روی دستگاه خاموش شد');
         return;
       }
       if (window.VXSmart && window.VXSmart.openConsentDialog) {
@@ -13252,7 +13342,7 @@ function renderAiPage(body) {
           od.checked = ok;
           S.set('ai.onDevice', ok); S.flush();
           try { if (window.VXSmart && window.VXSmart.onSettingChanged) window.VXSmart.onSettingChanged(); } catch (e) {}
-          toast(ok ? 'هوش مصنوعی روی دستگاه روشن شد' : 'هوش مصنوعی روی دستگاه غیرفعال ماند');
+          toast(ok ? 'ابزارهای متنی روی دستگاه روشن شد' : 'ابزارهای متنی روی دستگاه غیرفعال ماند');
         }).catch(() => {
           od.disabled = false; od.checked = false;
           S.set('ai.onDevice', false); S.flush();
@@ -14015,8 +14105,8 @@ function vxOverlayOpen() {
   if (isCapacitor) { _vxStack.push({ vx: 1, overlay: 1, room: state.room || null, nav: state.nav || 'chats' }); return; }
   try { history.pushState({ vx: 1, overlay: 1, room: state.room || null, nav: state.nav || 'chats' }, '', location.href); } catch (e) {}
 }
-function vxOverlayClose() {
-  try { clearToasts(); } catch (e) {}
+function vxOverlayClose(keepToasts) {
+  if (!keepToasts) { try { clearToasts(); } catch (e) {} }
   /* entry لایه را با وضعیت واقعی صفحه جایگزین می‌کنیم تا یک Back اضافه لازم نشود */
   try {
     if (isCapacitor) { if (_vxStack.length) _vxStack.pop(); return; }

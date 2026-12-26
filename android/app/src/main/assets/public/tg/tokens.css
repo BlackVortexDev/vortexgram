@@ -1222,6 +1222,10 @@
   --tg-scrim-start: rgba(0, 0, 0, calc(var(--vx-scrim-opacity, .5) * .5));
   --tg-scrim-gradient: linear-gradient(180deg, var(--tg-scrim-start), var(--tg-scrim));
   --tg-scrim-mask: rgba(0, 0, 0, 1);
+  /* Edge fades for horizontally scrollable quick-reply chips (alpha masks). */
+  --tg-chips-fade-left: linear-gradient(to right, rgba(0, 0, 0, 0) 0, rgba(0, 0, 0, 1) 18px, rgba(0, 0, 0, 1) 100%);
+  --tg-chips-fade-right: linear-gradient(to left, rgba(0, 0, 0, 0) 0, rgba(0, 0, 0, 1) 18px, rgba(0, 0, 0, 1) 100%);
+  --tg-chips-fade-both: linear-gradient(to right, rgba(0, 0, 0, 0) 0, rgba(0, 0, 0, 1) 18px, rgba(0, 0, 0, 1) calc(100% - 18px), rgba(0, 0, 0, 0) 100%);
   --tg-shadow-knob: 0 3px 8px rgba(0, 0, 0, .15);
   --tg-sub: var(--tg-text-2);
 }

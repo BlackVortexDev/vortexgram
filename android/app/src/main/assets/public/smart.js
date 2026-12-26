@@ -1,19 +1,26 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   VortexGram — on-device smart chat (Stage 6 + Stage 13, main-thread controller).
+   VortexGram — on-device smart text (Stage 6 + Stage 13 + Stage 14 honesty).
+
+   Honest capability contract:
+     - Everything here runs in plain JavaScript: a small fa↔en phrasebook
+       (/models/on-device-v1.json) plus deterministic heuristics in
+       /smart-worker.js?v=3. There is NO neural language model, no speech
+       recognition model, and no GPU/WASM inference — UI and results say so.
+     - Summary = extractive heuristic, quick replies = pattern-based,
+       rewrite = rule-based, translation = dictionary/phrasebook preview,
+       voice text = caption/transcript sidecar passthrough only.
 
    Privacy contract:
-     - Every suggestion, summary, rewrite, translation, voice transcript, task
-       list and answer is computed by /smart-worker.js?v=2 inside a dedicated
-       Web Worker on this device (WebGPU when available, WASM fallback).
      - This module NEVER sends conversation text to an API. It only loads the
        versioned worker script and — after explicit user consent in the consent
-       dialog — the same-origin model asset /models/on-device-v1.json?v=1.
+       dialog — the same-origin phrasebook asset /models/on-device-v1.json?v=2.
        Remote AI endpoints remain opt-in in the «ابر (سرور)» tab / «خلاصهٔ ابری»
        link, untouched.
      - The worker is created lazily on first use, so opening a chat without
-       using the assistant starts no worker at all. The model is only fetched
-       after the user confirms the consent dialog, shows progress, can be
-       cancelled mid-download and deleted at any time.
+       using the tools starts no worker at all. The phrasebook is only fetched
+       after the user confirms the consent dialog, shows a progress bar with
+       the real byte size, can be cancelled mid-download, is cached in Cache
+       Storage (localStorage fallback) and can be deleted at any time.
 
    Public API (window.VXSmart):
      init() / destroy()
@@ -29,13 +36,15 @@
 (function () {
   'use strict';
 
-  var WORKER_URL = '/smart-worker.js?v=2';
-  var MODEL_URL = '/models/on-device-v1.json?v=1';
+  var WORKER_URL = '/smart-worker.js?v=3';
+  var MODEL_URL = '/models/on-device-v1.json?v=2';
   var MODEL_ID = 'vortex-ondevice-lite';
   var MODEL_VERSION = 1;
-  var MODEL_BYTES = 9807;
+  var MODEL_BYTES = 9808;
   var MODEL_STORE_KEY = 'vx_ondevice_model_v1';
   var MODEL_META_KEY = 'vx_ondevice_meta_v1';
+  var MODEL_CACHE = 'vx-ondevice-model-v1';
+  var MODEL_CACHE_KEY = '/models/on-device-v1.json?v=2';
   var FA = '۰۱۲۳۴۵۶۷۸۹';
   var TONES = [
     { id: 'polish', label: 'ویرایش نگارشی', short: 'نگارشی', icon: 'sparkles' },
@@ -52,7 +61,7 @@
     stats: { ops: 0, errors: 0, lastMs: 0 },
     chips: {
       el: null, rid: '', lastKey: '', lastId: '', items: [], loading: false,
-      dismissedFor: '', timer: null, seq: 0, error: '', bound: false
+      dismissedFor: '', timer: null, seq: 0, error: '', bound: false, rowRO: null
     },
     sheet: null,
     view: null,
@@ -65,11 +74,12 @@
     model: {
       loadedFromStorage: false, status: 'none', progress: 0, error: '',
       data: null, bytes: MODEL_BYTES, meta: null, sentToWorker: false,
-      job: null, cancel: null
+      job: null, cancel: null, restorePromise: null, gen: 0
     },
     runtime: {
-      probed: false, hasWebGPU: false, wasm: false, weak: false, reasons: [],
-      backend: 'wasm', memory: 0, cores: 0, saveData: false, _promise: null
+      probed: false, weak: false, reasons: [],
+      backend: 'js', engine: 'javascript', neural: false,
+      memory: 0, cores: 0, saveData: false, _promise: null
     }
   };
 
@@ -197,10 +207,85 @@
     } catch (e) {}
   }
 
+  function groupDigits(n) {
+    return String(Math.max(0, Math.round(+n || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, '٬');
+  }
+
+  /* Exact byte count first, with a rounded KB hint only as secondary info. */
   function formatBytes(n) {
     n = +n || 0;
-    if (n >= 1024) return faNum(Math.round(n / 1024)) + ' کیلوبایت';
-    return faNum(n) + ' بایت';
+    var bytes = faNum(groupDigits(n)) + ' بایت';
+    if (n >= 1024) {
+      var kb = n / 1024;
+      var txt = (kb >= 100 ? kb.toFixed(0) : kb.toFixed(1)).replace(/\.0$/, '').replace('.', '٫');
+      return bytes + ' (' + faNum(txt) + ' کیلوبایت)';
+    }
+    return bytes;
+  }
+
+  function formatProgressSize(loaded, total) {
+    return faNum(groupDigits(loaded || 0)) + ' از ' + faNum(groupDigits(total || MODEL_BYTES)) + ' بایت';
+  }
+
+  function modelCacheKey() {
+    try {
+      if (typeof location !== 'undefined' && location && location.origin) return location.origin + MODEL_CACHE_KEY;
+    } catch (e) {}
+    return MODEL_CACHE_KEY;
+  }
+
+  function cacheAvailable() {
+    try { return (typeof caches !== 'undefined') && !!caches && typeof caches.open === 'function'; } catch (e) { return false; }
+  }
+
+  function cacheModelText(text) {
+    if (!cacheAvailable() || typeof Response === 'undefined') return Promise.resolve(false);
+    var key = modelCacheKey();
+    try {
+      return caches.open(MODEL_CACHE).then(function (cache) {
+        return cache.put(key, new Response(text, {
+          headers: { 'Content-Type': 'application/json; charset=utf-8' }
+        }));
+      }).then(function () { return true; }).catch(function () { return false; });
+    } catch (e) { return Promise.resolve(false); }
+  }
+
+  function clearModelCache() {
+    if (!cacheAvailable()) return Promise.resolve(false);
+    var key = modelCacheKey();
+    try {
+      return caches.open(MODEL_CACHE).then(function (cache) {
+        return cache.delete(key);
+      }).then(function () { return true; }).catch(function () { return false; });
+    } catch (e) { return Promise.resolve(false); }
+  }
+
+  function applyModelText(text, opts) {
+    opts = opts || {};
+    var data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error('فایل واژه‌نامه روی دستگاه معتبر نیست'); }
+    if (!data || data.name !== MODEL_ID || !(data.phrases || data.words)) throw new Error('واژه‌نامهٔ روی دستگاه ناشناخته است');
+    var bytes = MODEL_BYTES;
+    try { bytes = (typeof TextEncoder !== 'undefined') ? new TextEncoder().encode(text).length : text.length; } catch (e) {}
+    var meta = {
+      id: MODEL_ID, name: data.name, version: data.version || MODEL_VERSION,
+      bytes: bytes, at: Date.now(), kind: 'phrasebook', neural: false,
+      storage: opts.fromCache ? 'cache' : 'cache+local'
+    };
+    S.model.data = data;
+    S.model.status = 'ready';
+    S.model.progress = 100;
+    S.model.bytes = bytes;
+    S.model.meta = meta;
+    S.model.error = '';
+    S.model.sentToWorker = false;
+    if (opts.persistLocal !== false) {
+      try {
+        localStorage.setItem(MODEL_STORE_KEY, text);
+        localStorage.setItem(MODEL_META_KEY, JSON.stringify(meta));
+      } catch (e) {}
+    }
+    return meta;
   }
 
   function loadStoredModel() {
@@ -217,9 +302,39 @@
       S.model.status = 'ready';
       S.model.progress = 100;
       S.model.bytes = (meta && meta.bytes) || MODEL_BYTES;
-      S.model.meta = meta || { id: MODEL_ID, bytes: S.model.bytes, at: Date.now(), name: data.name, version: data.version || 1 };
+      S.model.meta = meta || {
+        id: MODEL_ID, bytes: S.model.bytes, at: Date.now(), name: data.name,
+        version: data.version || 1, kind: 'phrasebook', neural: false, storage: 'local'
+      };
       S.model.error = '';
     } catch (e) {}
+  }
+
+  function restoreModelFromCache() {
+    loadStoredModel();
+    if (S.model.data && S.model.status === 'ready') return Promise.resolve(true);
+    if (S.model.status === 'downloading') return Promise.resolve(false);
+    if (S.model.restorePromise) return S.model.restorePromise;
+    if (!cacheAvailable()) return Promise.resolve(false);
+    var gen = S.model.gen;
+    var key = modelCacheKey();
+    S.model.restorePromise = caches.open(MODEL_CACHE).then(function (cache) {
+      return cache.match(key);
+    }).then(function (res) {
+      return res ? res.text() : '';
+    }).then(function (text) {
+      if (!text || gen !== S.model.gen || S.model.status === 'downloading') return false;
+      applyModelText(text, { fromCache: true, persistLocal: true });
+      return true;
+    }).catch(function () { return false; }).then(function (ok) {
+      S.model.restorePromise = null;
+      if (ok) {
+        updateProgressUI(100, S.model.bytes, S.model.bytes);
+        notifyChange();
+      }
+      return ok;
+    });
+    return S.model.restorePromise;
   }
 
   function modelReady() {
@@ -230,18 +345,14 @@
   function runtimeLabel(r) {
     r = r || S.runtime;
     if (!r || !r.probed) return 'در حال بررسی…';
-    if (r.backend === 'webgpu') return 'WebGPU (شتاب سخت‌افزاری)';
-    if (r.backend === 'wasm') return 'WASM (جایگزین)';
-    return 'JavaScript محلی';
+    return 'JavaScript محلی — بدون مدل عصبی';
   }
 
   function weakReasonText(reasons) {
     var map = {
-      webgpu: 'WebGPU در دسترس نیست (پردازش با WASM انجام می‌شود)',
       memory: 'حافظهٔ دستگاه کم است',
       cores: 'هسته‌های پردازش کم است',
-      savedata: 'حالت صرفه‌جویی در داده روشن است',
-      wasm: 'WebAssembly در مرورگر در دسترس نیست'
+      savedata: 'حالت صرفه‌جویی در داده روشن است'
     };
     return (reasons || []).map(function (k) { return map[k] || k; }).join('، ');
   }
@@ -252,37 +363,18 @@
     var p = new Promise(function (resolve) {
       var nav = (typeof navigator !== 'undefined') ? navigator : {};
       var r = {
-        probed: true, hasWebGPU: false, wasm: false, weak: false, reasons: [],
-        backend: 'js', memory: +nav.deviceMemory || 0, cores: +nav.hardwareConcurrency || 0,
+        probed: true, weak: false, reasons: [],
+        backend: 'js', engine: 'javascript', neural: false,
+        memory: +nav.deviceMemory || 0, cores: +nav.hardwareConcurrency || 0,
         saveData: !!(nav.connection && nav.connection.saveData), _promise: null
       };
-      try {
-        r.wasm = typeof WebAssembly !== 'undefined' && typeof WebAssembly.validate === 'function' &&
-          WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
-      } catch (e) { r.wasm = false; }
-      var settled = false;
-      function finish() {
-        if (settled) return;
-        settled = true;
-        r.backend = r.hasWebGPU ? 'webgpu' : (r.wasm ? 'wasm' : 'js');
-        if (!r.hasWebGPU) r.reasons.push('webgpu');
-        if (r.memory && r.memory < 4) r.reasons.push('memory');
-        if (r.cores && r.cores < 4) r.reasons.push('cores');
-        if (r.saveData) r.reasons.push('savedata');
-        if (!r.wasm && !r.hasWebGPU) r.reasons.push('wasm');
-        r.weak = r.reasons.length > 0;
-        S.runtime = r;
-        notifyChange();
-        resolve(r);
-      }
-      if (nav.gpu && typeof nav.gpu.requestAdapter === 'function') {
-        try {
-          Promise.resolve(nav.gpu.requestAdapter()).then(function (adapter) {
-            r.hasWebGPU = !!adapter;
-            finish();
-          }, function () { r.hasWebGPU = false; finish(); });
-        } catch (e) { finish(); }
-      } else finish();
+      if (r.memory && r.memory < 4) r.reasons.push('memory');
+      if (r.cores && r.cores < 4) r.reasons.push('cores');
+      if (r.saveData) r.reasons.push('savedata');
+      r.weak = r.reasons.length > 0;
+      S.runtime = r;
+      notifyChange();
+      resolve(r);
     });
     S.runtime._promise = p;
     return p;
@@ -306,7 +398,7 @@
     var txts = document.querySelectorAll('.smart-progress-txt');
     for (var j = 0; j < txts.length; j++) txts[j].textContent = faNum(value) + '٪';
     var sizes = document.querySelectorAll('.smart-progress-size');
-    var label = formatBytes(loaded || 0) + ' از ' + formatBytes(total || MODEL_BYTES);
+    var label = formatProgressSize(loaded || 0, total || MODEL_BYTES);
     for (var k = 0; k < sizes.length; k++) sizes[k].textContent = label;
   }
 
@@ -379,6 +471,13 @@
   function openConsentDialog() {
     loadStoredModel();
     if (modelReady()) return Promise.resolve({ ok: true, meta: S.model.meta });
+    return restoreModelFromCache().then(function () {
+      if (modelReady()) return { ok: true, meta: S.model.meta };
+      return openConsentDialogNow();
+    });
+  }
+
+  function openConsentDialogNow() {
     if (S.consent) return S.consent.promise;
     probeRuntime();
     var resolveConsent;
@@ -388,33 +487,34 @@
       '<header class="smart-sheet-head">' +
         '<span class="smart-sheet-mark" aria-hidden="true">' + icn('cpu') + '</span>' +
         '<div class="smart-sheet-titles">' +
-          '<h2 class="smart-sheet-title">هوش مصنوعی روی دستگاه</h2>' +
-          '<span class="smart-sheet-sub">' + icn('shield-check') + '<span>پردازش کاملاً محلی</span></span>' +
+          '<h2 class="smart-sheet-title">ابزارهای متنی روی دستگاه</h2>' +
+          '<span class="smart-sheet-sub">' + icn('shield-check') + '<span>پردازش محلی — بدون مدل عصبی</span></span>' +
         '</div>' +
         '<button type="button" class="smart-icon-btn" data-consent="cancel" aria-label="بستن">' + icn('x') + '</button>' +
       '</header>' +
       '<div class="smart-consent-body">' +
-        '<div class="smart-privacy" role="note">' + icn('lock') + '<span>متن پیام‌ها فقط داخل همین دستگاه پردازش می‌شود و هرگز به سرور فرستاده نمی‌شود. مدل هوش مصنوعی فقط پس از تأیید شما دانلود می‌شود و می‌توانید هر زمان آن را حذف کنید.</span></div>' +
+        '<div class="smart-privacy" role="note">' + icn('lock') + '<span>متن پیام‌ها فقط داخل همین دستگاه با JavaScript محلی (واژه‌نامه و قواعد ساده) پردازش می‌شود و هرگز به سرور فرستاده نمی‌شود. این نسخه مدل زبانی عصبی یا شتاب سخت‌افزاری ندارد. واژه‌نامهٔ کوچک فقط پس از تأیید شما دانلود و در Cache Storage مرورگر ذخیره می‌شود و هر زمان می‌توانید حذفش کنید.</span></div>' +
         '<div class="smart-consent-rows">' +
-          '<div class="smart-consent-row"><span>حجم دانلود مدل</span><b data-k="size"></b></div>' +
+          '<div class="smart-consent-row"><span>حجم واقعی واژه‌نامه</span><b data-k="size"></b></div>' +
+          '<div class="smart-consent-row"><span>نوع مدل</span><b>واژه‌نامهٔ دوطرفه فارسی/انگلیسی — بدون مدل عصبی</b></div>' +
           '<div class="smart-consent-row"><span>موتور پردازش</span><b data-k="engine"></b></div>' +
-          '<div class="smart-consent-row"><span>محل پردازش و ذخیره</span><b>همین مرورگر</b></div>' +
+          '<div class="smart-consent-row"><span>محل ذخیره</span><b>Cache Storage مرورگر (پشتیبان localStorage)</b></div>' +
         '</div>' +
         '<div class="smart-warn" data-k="warn" role="status" hidden>' + icn('alert-triangle') + '<div class="smart-warn-copy"><span data-k="warnText"></span></div></div>' +
         '<div class="smart-consent-err" data-k="err" role="alert" hidden></div>' +
         '<div class="smart-consent-actions" data-k="actions">' +
           '<button type="button" class="smart-ghost-btn" data-consent="cancel">لغو</button>' +
           '<button type="button" class="smart-primary-btn" data-consent="accept">' + icn('download') + '<span>موافقم، دانلود کن</span></button>' +
-          '<button type="button" class="smart-ghost-btn smart-danger-btn" data-consent="disable" hidden>غیرفعال کردن هوش مصنوعی روی دستگاه</button>' +
+          '<button type="button" class="smart-ghost-btn smart-danger-btn" data-consent="disable" hidden>غیرفعال کردن ابزارهای متنی روی دستگاه</button>' +
         '</div>' +
         '<div class="smart-consent-progress" data-k="progress" hidden>' +
-          '<div class="smart-progress" role="progressbar" aria-label="پیشرفت دانلود مدل" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="smart-progress-fill"></span></div>' +
+          '<div class="smart-progress" role="progressbar" aria-label="پیشرفت دانلود واژه‌نامه" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="smart-progress-fill"></span></div>' +
           '<div class="smart-progress-meta"><span class="smart-progress-txt">۰٪</span><span class="smart-progress-size"></span></div>' +
           '<button type="button" class="smart-ghost-btn" data-consent="cancel-dl">لغو دانلود</button>' +
         '</div>' +
       '</div>';
     var dialog = openDialogShell('vx-ai-consent', html, {
-      ariaLabel: 'تأیید دانلود مدل هوش مصنوعی روی دستگاه',
+      ariaLabel: 'تأیید دانلود واژه‌نامهٔ محلی',
       onDismiss: function () { finishConsent({ ok: false, cancelled: true }); }
     });
     var ov = dialog.ov;
@@ -431,7 +531,7 @@
         var warn = ov.querySelector('[data-k="warn"]');
         var wt = ov.querySelector('[data-k="warnText"]');
         var dis = ov.querySelector('[data-consent="disable"]');
-        if (wt) wt.textContent = 'این دستگاه ضعیف تشخیص داده شد: ' + weakReasonText(r.reasons) + '. می‌توانید این قابلیت را غیرفعال نگه دارید یا با آگاهی ادامه دهید.';
+        if (wt) wt.textContent = 'این دستگاه برای پردازش متن‌های طولانی ممکن است کند باشد: ' + weakReasonText(r.reasons) + '. می‌توانید این قابلیت را غیرفعال نگه دارید یا با آگاهی ادامه دهید.';
         if (warn) warn.hidden = false;
         if (dis) dis.hidden = false;
       }
@@ -447,11 +547,10 @@
         settingsSet('ai.onDevice', false);
         syncSettingsToggle();
         finishConsent({ ok: false, disabled: true });
-        say('هوش مصنوعی روی دستگاه غیرفعال شد', 'info');
+        say('ابزارهای متنی روی دستگاه غیرفعال شد', 'info');
       } else if (act === 'accept') {
         if (c.busy) return;
         c.busy = true;
-        if (!isOnDeviceOn()) { settingsSet('ai.onDevice', true); syncSettingsToggle(); }
         var actions = ov.querySelector('[data-k="actions"]');
         var prog = ov.querySelector('[data-k="progress"]');
         var err = ov.querySelector('[data-k="err"]');
@@ -461,19 +560,22 @@
         updateProgressUI(0, 0, MODEL_BYTES);
         downloadModel().then(function (meta) {
           if (S.consent !== c) return;
+          /* Only switch the feature on after the phrasebook really arrived and
+             was cached; cancelling the download must not leave a dangling toggle. */
+          if (!isOnDeviceOn()) { settingsSet('ai.onDevice', true); syncSettingsToggle(); }
           finishConsent({ ok: true, meta: meta });
-          say('مدل هوش مصنوعی روی دستگاه آماده شد', 'success');
+          say('واژه‌نامهٔ محلی در Cache Storage ذخیره شد', 'success');
         }).catch(function (e) {
           if (S.consent !== c) return;
           c.busy = false;
           if (e && (e.name === 'AbortError' || e.cancelled)) {
             finishConsent({ ok: false, cancelled: true });
-            say('دانلود مدل لغو شد', 'info');
+            say('دانلود واژه‌نامه لغو شد', 'info');
             return;
           }
           if (actions) actions.hidden = false;
           if (prog) prog.hidden = true;
-          if (err) { err.hidden = false; err.textContent = (e && e.message) || 'دانلود مدل ناموفق بود'; }
+          if (err) { err.hidden = false; err.textContent = (e && e.message) || 'دانلود واژه‌نامه ناموفق بود'; }
         });
       }
     });
@@ -482,7 +584,7 @@
 
   function downloadModel() {
     if (S.model.job) return S.model.job;
-    if (typeof fetch !== 'function') return Promise.reject(new Error('مرورگر از دانلود مدل پشتیبانی نمی‌کند'));
+    if (typeof fetch !== 'function') return Promise.reject(new Error('مرورگر از دانلود واژه‌نامه پشتیبانی نمی‌کند'));
     var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     S.model.status = 'downloading';
     S.model.progress = 0;
@@ -492,7 +594,7 @@
     else S.model.cancel = function () { S.model._aborted = true; };
     notifyChange();
     var job = fetch(MODEL_URL, ac ? { signal: ac.signal, cache: 'force-cache' } : { cache: 'force-cache' }).then(function (res) {
-      if (!res.ok) throw new Error('دانلود مدل ناموفق بود (' + res.status + ')');
+      if (!res.ok) throw new Error('دانلود واژه‌نامه ناموفق بود (' + res.status + ')');
       var total = Number(res.headers && res.headers.get ? res.headers.get('content-length') : 0) || MODEL_BYTES;
       function report(loaded) {
         var pct = total ? Math.min(99, Math.round(loaded / total * 100)) : 50;
@@ -522,31 +624,23 @@
         return t;
       });
     }).then(function (text) {
-      var data;
-      try { data = JSON.parse(text); } catch (e) { throw new Error('فایل مدل روی دستگاه معتبر نیست'); }
-      if (!data || data.name !== MODEL_ID || !(data.phrases || data.words)) throw new Error('مدل روی دستگاه ناشناخته است');
-      var bytes = MODEL_BYTES;
-      try { bytes = (typeof TextEncoder !== 'undefined') ? new TextEncoder().encode(text).length : text.length; } catch (e) {}
-      S.model.data = data;
-      S.model.status = 'ready';
-      S.model.progress = 100;
-      S.model.bytes = bytes;
-      S.model.meta = { id: MODEL_ID, name: data.name, version: data.version || MODEL_VERSION, bytes: bytes, at: Date.now() };
-      S.model.sentToWorker = false;
-      try {
-        localStorage.setItem(MODEL_STORE_KEY, text);
-        localStorage.setItem(MODEL_META_KEY, JSON.stringify(S.model.meta));
-      } catch (e) {}
-      updateProgressUI(100, bytes, bytes);
-      notifyChange();
-      return S.model.meta;
+      var meta = applyModelText(text, { persistLocal: true });
+      return cacheModelText(text).then(function (cached) {
+        if (cached && S.model.meta) {
+          S.model.meta.storage = 'cache';
+          try { localStorage.setItem(MODEL_META_KEY, JSON.stringify(S.model.meta)); } catch (e) {}
+        }
+        updateProgressUI(100, meta.bytes, meta.bytes);
+        notifyChange();
+        return S.model.meta || meta;
+      });
     }).catch(function (err) {
       var aborted = !!(err && err.name === 'AbortError') || !!S.model._aborted;
       S.model.status = S.model.data ? 'ready' : (aborted ? 'none' : 'error');
       S.model.progress = 0;
-      S.model.error = aborted ? '' : ((err && err.message) || 'دانلود مدل ناموفق بود');
+      S.model.error = aborted ? '' : ((err && err.message) || 'دانلود واژه‌نامه ناموفق بود');
       notifyChange();
-      if (aborted) { var e2 = new Error('دانلود مدل لغو شد'); e2.name = 'AbortError'; e2.cancelled = true; throw e2; }
+      if (aborted) { var e2 = new Error('دانلود واژه‌نامه لغو شد'); e2.name = 'AbortError'; e2.cancelled = true; throw e2; }
       throw err;
     }).then(function (meta) {
       S.model.job = null; S.model.cancel = null; S.model._aborted = false;
@@ -565,10 +659,7 @@
 
   function deleteModel() {
     cancelDownload();
-    try {
-      localStorage.removeItem(MODEL_STORE_KEY);
-      localStorage.removeItem(MODEL_META_KEY);
-    } catch (e) {}
+    S.model.gen++;
     S.model.data = null;
     S.model.meta = null;
     S.model.status = 'none';
@@ -576,16 +667,24 @@
     S.model.error = '';
     S.model.sentToWorker = false;
     S.model.bytes = MODEL_BYTES;
+    S.model.restorePromise = null;
+    try {
+      localStorage.removeItem(MODEL_STORE_KEY);
+      localStorage.removeItem(MODEL_META_KEY);
+    } catch (e) {}
     if (S.worker) { try { callWorker('loadModel', { model: null }).catch(function () {}); } catch (e) {} }
-    notifyChange();
-    say('مدل هوش مصنوعی روی دستگاه حذف شد', 'success');
+    var done = function () {
+      notifyChange();
+      say('واژه‌نامهٔ محلی از Cache Storage و حافظهٔ مرورگر حذف شد', 'success');
+    };
+    return clearModelCache().then(done, done);
   }
 
   function ensureModelInWorker() {
     loadStoredModel();
-    if (!S.model.data) return Promise.reject(new Error('مدل روی دستگاه دانلود نشده است'));
+    if (!S.model.data) return Promise.reject(new Error('واژه‌نامهٔ روی دستگاه دانلود نشده است'));
     if (S.model.sentToWorker && S.worker) return Promise.resolve();
-    return callWorker('loadModel', { model: S.model.data, backend: S.runtime.backend }).then(function (res) {
+    return callWorker('loadModel', { model: S.model.data }).then(function (res) {
       if (res && res.loaded) S.model.sentToWorker = true;
       return res;
     });
@@ -595,17 +694,20 @@
     loadStoredModel();
     var interactive = !opts || opts.interactive !== false;
     if (!isOnDeviceOn()) {
-      if (!interactive) return Promise.reject(new Error('هوش مصنوعی روی دستگاه خاموش است؛ از تنظیمات آن را روشن کنید.'));
+      if (!interactive) return Promise.reject(new Error('ابزارهای متنی روی دستگاه خاموش است؛ از تنظیمات آن را روشن کنید.'));
       /* The user explicitly tapped an on-device action: if the model is
          already downloaded, turn the toggle on; otherwise the consent dialog
          below asks before anything is downloaded. */
       if (modelReady()) { settingsSet('ai.onDevice', true); syncSettingsToggle(); }
     }
     return probeRuntime().then(function () {
+      return restoreModelFromCache();
+    }).then(function () {
       if (!isOnDeviceOn()) {
         return openConsentDialog().then(function (res) {
           if (!res || !res.ok) {
-            var msg = res && res.disabled ? 'هوش مصنوعی روی دستگاه غیرفعال شد' : 'برای استفاده، دانلود مدل روی دستگاه را تأیید کنید.';
+            if (res && res.cancelled) { var ce = new Error('دانلود واژه‌نامه لغو شد'); ce.cancelled = true; throw ce; }
+            var msg = res && res.disabled ? 'ابزارهای متنی روی دستگاه غیرفعال شد' : 'برای استفاده، دانلود واژه‌نامهٔ محلی را تأیید کنید.';
             throw new Error(msg);
           }
           settingsSet('ai.onDevice', true);
@@ -616,7 +718,8 @@
       if (modelReady()) return { ok: true, meta: S.model.meta };
       return openConsentDialog().then(function (res) {
         if (!res || !res.ok) {
-          var msg = res && res.disabled ? 'هوش مصنوعی روی دستگاه غیرفعال شد' : 'برای استفاده، دانلود مدل روی دستگاه را تأیید کنید.';
+          if (res && res.cancelled) { var ce2 = new Error('دانلود واژه‌نامه لغو شد'); ce2.cancelled = true; throw ce2; }
+          var msg = res && res.disabled ? 'ابزارهای متنی روی دستگاه غیرفعال شد' : 'برای استفاده، دانلود واژه‌نامهٔ محلی را تأیید کنید.';
           throw new Error(msg);
         }
         settingsSet('ai.onDevice', true);
@@ -633,7 +736,7 @@
     settingsSet('ai.onDevice', false);
     syncSettingsToggle();
     notifyChange();
-    say('هوش مصنوعی روی دستگاه غیرفعال شد', 'info');
+    say('ابزارهای متنی روی دستگاه غیرفعال شد', 'info');
   }
 
   function renderSettingsCard(host) {
@@ -641,30 +744,31 @@
     if (!host) return;
     S.settingsCard = host;
     loadStoredModel();
+    if (!S.model.data) { try { restoreModelFromCache(); } catch (e) {} }
     if (!S.runtime.probed) probeRuntime();
     var r = S.runtime;
     var m = S.model;
     host.innerHTML =
       '<div class="smart-settings-card">' +
-        '<div class="smart-settings-note">' + icn('lock') + '<span>هوش مصنوعی روی دستگاه همه‌چیز را داخل همین مرورگر پردازش می‌کند؛ متن پیام‌ها هرگز به سرور فرستاده نمی‌شود. مدل فقط با تأیید صریح شما دانلود می‌شود و هر زمان می‌توانید آن را حذف کنید.</span></div>' +
+        '<div class="smart-settings-note">' + icn('lock') + '<span>ابزارهای متنی روی دستگاه با JavaScript محلی و یک واژه‌نامهٔ کوچک کار می‌کنند — بدون مدل عصبی یا شتاب سخت‌افزاری. متن پیام‌ها هرگز به سرور فرستاده نمی‌شود. واژه‌نامه فقط با تأیید صریح شما دانلود و در Cache Storage مرورگر ذخیره می‌شود و هر زمان می‌توانید آن را حذف کنید.</span></div>' +
         '<div class="smart-settings-rows">' +
           '<div class="smart-settings-row">' +
             '<span class="smart-settings-ic" aria-hidden="true">' + icn('cpu') + '</span>' +
-            '<span class="smart-settings-lbl"><b>پردازشگر محلی</b><small class="smart-settings-sub" data-k="runtime"></small></span>' +
+            '<span class="smart-settings-lbl"><b>موتور محلی</b><small class="smart-settings-sub" data-k="runtime"></small></span>' +
             '<span class="smart-runtime-badge" data-k="backend"></span>' +
           '</div>' +
           '<div class="smart-settings-row">' +
             '<span class="smart-settings-ic" aria-hidden="true">' + icn('hard-drive') + '</span>' +
-            '<span class="smart-settings-lbl"><b>مدل روی دستگاه</b><small class="smart-settings-sub" data-k="model"></small></span>' +
+            '<span class="smart-settings-lbl"><b>واژه‌نامهٔ روی دستگاه</b><small class="smart-settings-sub" data-k="model"></small></span>' +
             '<span class="smart-model-status" data-k="modelState"></span>' +
           '</div>' +
         '</div>' +
-        '<div class="smart-warn" data-k="warn" role="status" hidden>' + icn('alert-triangle') + '<div class="smart-warn-copy"><span data-k="warnText"></span><button type="button" class="smart-ghost-btn" data-ondevice="disable">غیرفعال کردن هوش مصنوعی روی دستگاه</button></div></div>' +
+        '<div class="smart-warn" data-k="warn" role="status" hidden>' + icn('alert-triangle') + '<div class="smart-warn-copy"><span data-k="warnText"></span><button type="button" class="smart-ghost-btn" data-ondevice="disable">غیرفعال کردن ابزارهای متنی روی دستگاه</button></div></div>' +
         '<div class="smart-settings-actions" data-k="actions"></div>' +
       '</div>';
     var q = function (sel) { return host.querySelector(sel); };
     var rt = q('[data-k="runtime"]');
-    if (rt) rt.textContent = r.probed ? ('پردازش داخل مرورگر — ' + (r.wasm ? 'WebAssembly فعال' : 'JavaScript محلی')) : 'در حال بررسی توان دستگاه…';
+    if (rt) rt.textContent = r.probed ? 'واژه‌نامه و قواعد JavaScript — بدون مدل عصبی' : 'در حال بررسی…';
     var be = q('[data-k="backend"]');
     if (be) be.textContent = runtimeLabel(r);
     var ms = q('[data-k="modelState"]');
@@ -672,16 +776,19 @@
     if (ms) ms.textContent = stateText;
     var mm = q('[data-k="model"]');
     if (mm) {
-      if (m.status === 'ready' && m.data) mm.textContent = 'حجم: ' + formatBytes(m.bytes) + (m.meta && m.meta.at ? ' — ذخیرهشده در همین مرورگر' : '');
-      else if (m.status === 'downloading') mm.textContent = 'در حال دانلود ' + faNum(m.progress) + '٪ از ' + formatBytes(m.bytes || MODEL_BYTES);
-      else if (m.status === 'error') mm.textContent = m.error || 'دانلود مدل ناموفق بود';
+      if (m.status === 'ready' && m.data) {
+        var storeTxt = (m.meta && m.meta.storage === 'local') ? 'حافظهٔ مرورگر' : 'Cache Storage';
+        mm.textContent = 'حجم واقعی: ' + formatBytes(m.bytes) + (m.meta && m.meta.at ? ' — ذخیره‌شده در ' + storeTxt : '');
+      }
+      else if (m.status === 'downloading') mm.textContent = 'در حال دانلود ' + faNum(m.progress) + '٪ — ' + formatBytes(m.bytes || MODEL_BYTES);
+      else if (m.status === 'error') mm.textContent = m.error || 'دانلود واژه‌نامه ناموفق بود';
       else mm.textContent = 'حجم دانلود: ' + formatBytes(MODEL_BYTES) + ' — فقط با تأیید شما';
     }
     var warn = q('[data-k="warn"]');
     var wt = q('[data-k="warnText"]');
     if (r.probed && r.weak) {
       if (warn) warn.hidden = false;
-      if (wt) wt.textContent = 'این دستگاه برای اجرای محلی ضعیف تشخیص داده شد: ' + weakReasonText(r.reasons) + '. می‌توانید هوش مصنوعی روی دستگاه را غیرفعال کنید.';
+      if (wt) wt.textContent = 'این دستگاه برای پردازش متن‌های طولانی ممکن است کند باشد: ' + weakReasonText(r.reasons) + '. می‌توانید ابزارهای متنی روی دستگاه را غیرفعال کنید.';
     } else if (warn) warn.hidden = true;
     var actions = q('[data-k="actions"]');
     if (actions) {
@@ -690,15 +797,15 @@
         var wrap = document.createElement('div');
         wrap.className = 'smart-settings-progress';
         wrap.innerHTML =
-          '<div class="smart-progress" role="progressbar" aria-label="پیشرفت دانلود مدل" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + m.progress + '"><span class="smart-progress-fill" style="width:' + m.progress + '%"></span></div>' +
+          '<div class="smart-progress" role="progressbar" aria-label="پیشرفت دانلود واژه‌نامه" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + m.progress + '"><span class="smart-progress-fill" style="width:' + m.progress + '%"></span></div>' +
           '<div class="smart-progress-meta"><span class="smart-progress-txt"></span><span class="smart-progress-size"></span></div>';
         actions.appendChild(wrap);
         actions.appendChild(actionBtn('x', 'لغو دانلود', 'is-ghost', function () { cancelDownload(); }));
         updateProgressUI(m.progress, Math.round((m.bytes || MODEL_BYTES) * m.progress / 100), m.bytes || MODEL_BYTES);
       } else if (m.status === 'ready' && m.data) {
-        actions.appendChild(actionBtn('trash-2', 'حذف مدل', 'is-ghost', function () { deleteModel(); }));
+        actions.appendChild(actionBtn('trash-2', 'حذف واژه‌نامه', 'is-ghost', function () { deleteModel(); }));
       } else {
-        actions.appendChild(actionBtn('download', 'دانلود مدل', 'is-primary', function () { openConsentDialog(); }));
+        actions.appendChild(actionBtn('download', 'دانلود واژه‌نامه', 'is-primary', function () { openConsentDialog(); }));
       }
     }
     if (!host._vxOnDeviceBound) {
@@ -814,9 +921,42 @@
 
   function hideChips() {
     var el = S.chips.el;
+    if (S.chips.rowRO) { try { S.chips.rowRO.disconnect(); } catch (e) {} S.chips.rowRO = null; }
     if (el) { el.classList.add('hidden'); el.innerHTML = ''; el.setAttribute('aria-busy', 'false'); }
     S.chips.items = [];
     S.chips.loading = false;
+  }
+
+  /* Smooth horizontal scroll row: fade only the edge(s) with hidden content.
+     Physical sides are computed so RTL and LTR both fade the right edge. */
+  function updateRowFades(row) {
+    if (!row || !row.classList) return;
+    var max = Math.max(0, row.scrollWidth - row.clientWidth);
+    var pos = Math.abs(row.scrollLeft || 0);
+    var rtl = false;
+    try { rtl = window.getComputedStyle ? window.getComputedStyle(row).direction === 'rtl' : false; } catch (e) {}
+    var hiddenStart = max > 1 && pos > 1;
+    var hiddenEnd = max > 1 && pos < max - 1;
+    var fadeRight = rtl ? hiddenStart : hiddenEnd;
+    var fadeLeft = rtl ? hiddenEnd : hiddenStart;
+    row.classList.toggle('fade-right', fadeRight);
+    row.classList.toggle('fade-left', fadeLeft);
+  }
+
+  function bindRowScroll(row) {
+    if (!row) return;
+    var update = function () { updateRowFades(row); };
+    row.addEventListener('scroll', update, { passive: true });
+    update();
+    try {
+      if (typeof ResizeObserver === 'function') {
+        var ro = new ResizeObserver(update);
+        ro.observe(row);
+        S.chips.rowRO = ro;
+      } else {
+        window.addEventListener('resize', update);
+      }
+    } catch (e) {}
   }
 
   function buildChipsMeta(tagText) {
@@ -838,10 +978,11 @@
   function renderChips(items, loading) {
     var el = ensureChipsEl();
     if (!el) return;
+    if (S.chips.rowRO) { try { S.chips.rowRO.disconnect(); } catch (e) {} S.chips.rowRO = null; }
     el.innerHTML = '';
     if (loading) {
       el.setAttribute('aria-busy', 'true');
-      el.appendChild(buildChipsMeta('پاسخ سریع روی دستگاه'));
+      el.appendChild(buildChipsMeta('در حال ساخت پاسخ پیشنهادی الگویی…'));
       var row = document.createElement('div');
       row.className = 'smart-replies-row';
       row.setAttribute('aria-hidden', 'true');
@@ -850,16 +991,17 @@
       row.append(sk1, sk2);
       el.appendChild(row);
       el.classList.remove('hidden');
+      bindRowScroll(row);
       paint(el);
       return;
     }
     if (!items || !items.length) { hideChips(); return; }
     el.setAttribute('aria-busy', 'false');
-    el.appendChild(buildChipsMeta('پاسخ سریع روی دستگاه'));
+    el.appendChild(buildChipsMeta('پاسخ پیشنهادی الگویی'));
     var list = document.createElement('div');
     list.className = 'smart-replies-row';
     list.setAttribute('role', 'group');
-    list.setAttribute('aria-label', 'پاسخ‌های پیشنهادی روی دستگاه');
+    list.setAttribute('aria-label', 'پاسخ‌های پیشنهادی الگویی');
     items.forEach(function (it, idx) {
       var b = document.createElement('button');
       b.type = 'button';
@@ -879,6 +1021,7 @@
     });
     el.appendChild(list);
     el.classList.remove('hidden');
+    bindRowScroll(list);
     paint(el);
   }
 
@@ -910,9 +1053,14 @@
     if (!el) return Promise.resolve(null);
     var rid = st && st.room;
     if (!rid || !st.me) { S.chips.seq++; hideChips(); return Promise.resolve(null); }
-    /* Stage 13: on-device chips are gated by the explicit «هوش مصنوعی روی
-       دستگاه» toggle (default off) and require the consented local model. */
-    if (!isOnDeviceOn() || !modelReady()) { S.chips.seq++; hideChips(); return Promise.resolve(null); }
+    /* On-device pattern-based chips are gated by the explicit toggle (default
+       off) and require the consented local phrasebook. */
+    if (!isOnDeviceOn() || !modelReady()) {
+      if (isOnDeviceOn() && !modelReady()) {
+        restoreModelFromCache().then(function (ok) { if (ok) scheduleRefresh(60); });
+      }
+      S.chips.seq++; hideChips(); return Promise.resolve(null);
+    }
     if (!S.model.sentToWorker) { try { ensureModelInWorker().catch(function () {}); } catch (e) {} }
     var msgs = messagesFor(rid, 14);
     var last = msgs[msgs.length - 1];
@@ -1344,12 +1492,12 @@
         '<header class="smart-sheet-head">' +
           '<span class="smart-sheet-mark" aria-hidden="true">' + icn('sparkles') + '</span>' +
           '<div class="smart-sheet-titles">' +
-            '<h2 class="smart-sheet-title" id="smart-sheet-title">دستیار روی دستگاه</h2>' +
-            '<span class="smart-sheet-sub">' + icn('shield-check') + '<span>بدون ارسال به سرور</span></span>' +
+            '<h2 class="smart-sheet-title" id="smart-sheet-title">ابزارهای متنی روی دستگاه</h2>' +
+            '<span class="smart-sheet-sub">' + icn('shield-check') + '<span>بدون ارسال به سرور — قواعد محلی</span></span>' +
           '</div>' +
-          '<button type="button" class="smart-icon-btn smart-close" data-close="1" aria-label="بستن دستیار">' + icn('x') + '</button>' +
+          '<button type="button" class="smart-icon-btn smart-close" data-close="1" aria-label="بستن ابزارهای متنی">' + icn('x') + '</button>' +
         '</header>' +
-        '<div class="smart-privacy" role="note">' + icn('lock') + '<span>همه‌چیز داخل همین دستگاه پردازش می‌شود؛ متن گفتگو از مرورگر خارج نمی‌شود.</span></div>' +
+        '<div class="smart-privacy" role="note">' + icn('lock') + '<span>همه‌چیز با JavaScript محلی و بدون مدل عصبی داخل همین دستگاه پردازش می‌شود؛ متن گفتگو از مرورگر خارج نمی‌شود.</span></div>' +
         '<div class="smart-ctx"><span class="smart-ctx-name"></span><span class="smart-ctx-meta"></span></div>' +
         '<div class="smart-tabs smart-sheet-tabs" role="tablist" aria-label="حالت دستیار">' +
           '<button type="button" class="smart-tab is-active" role="tab" id="smart-sheet-tab-chat" aria-selected="true" aria-controls="smart-sheet-pane-chat" data-sheet-tab="chat">' + icn('message-square') + '<span>گفتگو</span></button>' +
@@ -1358,8 +1506,8 @@
         '<div class="smart-sheet-body">' +
           '<section class="smart-pane" id="smart-sheet-pane-chat" role="tabpanel" aria-labelledby="smart-sheet-tab-chat" data-sheet-pane="chat">' +
             '<div class="smart-actions" role="group" aria-label="کارهای محلی روی گفتگو">' +
-              '<button type="button" class="smart-action-btn" data-chat-act="summarize">' + icn('file-text') + '<span>خلاصهٔ گفتگو</span></button>' +
-              '<button type="button" class="smart-action-btn" data-chat-act="suggest">' + icn('corner-down-left') + '<span>پیشنهاد پاسخ</span></button>' +
+              '<button type="button" class="smart-action-btn" data-chat-act="summarize">' + icn('file-text') + '<span>خلاصهٔ استخراجی</span></button>' +
+              '<button type="button" class="smart-action-btn" data-chat-act="suggest">' + icn('corner-down-left') + '<span>پاسخ پیشنهادی الگویی</span></button>' +
               '<button type="button" class="smart-action-btn" data-chat-act="tasks">' + icn('check-square') + '<span>کارها</span></button>' +
             '</div>' +
             '<form class="smart-ask" id="smart-sheet-ask" autocomplete="off">' +
@@ -1372,14 +1520,14 @@
             '<textarea id="smart-sheet-rewrite-in" class="smart-textarea" rows="4" maxlength="4000" placeholder="متنی برای بازنویسی بنویسید…" aria-label="متن برای بازنویسی"></textarea>' +
             '<div class="smart-tones" role="group" aria-label="لحن بازنویسی">' + toneButtonsHTML() + '</div>' +
             '<div class="smart-rewrite-foot">' +
-              '<button type="button" class="smart-primary-btn" id="smart-sheet-run">' + icn('sparkles') + '<span>بازنویسی روی دستگاه</span></button>' +
+              '<button type="button" class="smart-primary-btn" id="smart-sheet-run">' + icn('sparkles') + '<span>بازنویسی قاعده‌محور</span></button>' +
               '<button type="button" class="smart-ghost-btn" id="smart-sheet-use-draft">متن کادر پیام</button>' +
             '</div>' +
             '<div class="smart-result" id="smart-sheet-rewrite-out" aria-live="polite"></div>' +
           '</section>' +
         '</div>' +
         '<footer class="smart-sheet-foot">' +
-          '<span class="smart-foot-note">' + icn('cpu') + '<span>Web Worker محلی</span></span>' +
+          '<span class="smart-foot-note">' + icn('cpu') + '<span>JavaScript محلی — بدون مدل عصبی</span></span>' +
           '<button type="button" class="smart-foot-link" id="smart-sheet-cloud" hidden>' + icn('cloud') + '<span>خلاصهٔ ابری</span></button>' +
         '</footer>' +
       '</div>';
@@ -1488,7 +1636,7 @@
     }
 
     /* initial hint */
-    emptyState(chatResultEl(), 'sparkles', 'چه کاری انجام بدهم؟', 'یکی از کارهای بالا را انتخاب کن یا از گفتگو بپرس. همه‌چیز روی همین دستگاه می‌ماند.');
+    emptyState(chatResultEl(), 'sparkles', 'چه کاری انجام بدهم؟', 'یکی از کارهای بالا را انتخاب کن یا از گفتگو بپرس. این‌ها خلاصهٔ استخراجی و قواعد ساده‌اند و همه‌چیز روی همین دستگاه می‌ماند.');
 
     /* events */
     ov.addEventListener('click', function (e) {
@@ -1609,8 +1757,8 @@
         '<div class="smart-hero">' +
           '<span class="smart-hero-mark" aria-hidden="true">' + icn('sparkles') + '</span>' +
           '<div class="smart-hero-copy">' +
-            '<h2>دستیار خصوصی روی دستگاه</h2>' +
-            '<p>خلاصه، پاسخ پیشنهادی، بازنویسی و پرسش از گفتگو — همه با یک Web Worker روی همین دستگاه. هیچ متنی برای این کارها به سرور فرستاده نمی‌شود.</p>' +
+            '<h2>ابزارهای متنی روی دستگاه</h2>' +
+            '<p>خلاصهٔ استخراجی، پاسخ‌های پیشنهادی الگویی، بازنویسی قاعده‌محور و جستجوی محلی — همه با JavaScript داخل همین دستگاه. این نسخه مدل زبانی عصبی یا شتاب سخت‌افزاری ندارد و هیچ متنی به سرور فرستاده نمی‌شود.</p>' +
           '</div>' +
           '<span class="smart-priv-badge">' + icn('shield-check') + '<span>بدون ارسال به سرور</span></span>' +
         '</div>' +
@@ -1621,12 +1769,12 @@
         '<section class="smart-pane" id="smart-view-pane-local" role="tabpanel" aria-labelledby="smart-view-tab-local" data-ai-pane="local">' +
           '<div class="smart-view-grid">' +
             '<section class="smart-card">' +
-              '<div class="smart-card-head"><h3>از گفتگوی فعلی</h3><span class="smart-local-chip">' + icn('cpu') + '<span>پردازش محلی</span></span></div>' +
+              '<div class="smart-card-head"><h3>از گفتگوی فعلی</h3><span class="smart-local-chip">' + icn('cpu') + '<span>قواعد محلی</span></span></div>' +
               '<label class="smart-field"><span>انتخاب گفتگو</span><select id="smart-view-room" class="smart-select"></select></label>' +
               '<p class="smart-context" id="smart-view-ctx"></p>' +
               '<div class="smart-actions" role="group" aria-label="کارهای محلی روی گفتگو">' +
-                '<button type="button" class="smart-action-btn" data-view-act="summarize">' + icn('file-text') + '<span>خلاصهٔ گفتگو</span></button>' +
-                '<button type="button" class="smart-action-btn" data-view-act="suggest">' + icn('corner-down-left') + '<span>پیشنهاد پاسخ</span></button>' +
+                '<button type="button" class="smart-action-btn" data-view-act="summarize">' + icn('file-text') + '<span>خلاصهٔ استخراجی</span></button>' +
+                '<button type="button" class="smart-action-btn" data-view-act="suggest">' + icn('corner-down-left') + '<span>پاسخ پیشنهادی الگویی</span></button>' +
                 '<button type="button" class="smart-action-btn" data-view-act="tasks">' + icn('check-square') + '<span>کارها</span></button>' +
               '</div>' +
               '<form class="smart-ask" id="smart-view-ask" autocomplete="off">' +
@@ -1640,8 +1788,8 @@
               '<textarea id="smart-view-text" class="smart-textarea" rows="5" maxlength="12000" placeholder="متن دلخواه را اینجا بنویس یا بچسبان…" aria-label="متن برای ابزار محلی"></textarea>' +
               '<div class="smart-tones" role="group" aria-label="لحن بازنویسی">' + toneButtonsHTML() + '</div>' +
               '<div class="smart-rewrite-foot">' +
-                '<button type="button" class="smart-primary-btn" id="smart-view-run">' + icn('sparkles') + '<span>بازنویسی روی دستگاه</span></button>' +
-                '<button type="button" class="smart-ghost-btn" id="smart-view-sum">' + icn('file-text') + '<span>خلاصه</span></button>' +
+                '<button type="button" class="smart-primary-btn" id="smart-view-run">' + icn('sparkles') + '<span>بازنویسی قاعده‌محور</span></button>' +
+                '<button type="button" class="smart-ghost-btn" id="smart-view-sum">' + icn('file-text') + '<span>خلاصهٔ استخراجی</span></button>' +
               '</div>' +
               '<div class="smart-result" id="smart-view-output" aria-live="polite"></div>' +
             '</section>' +
@@ -1695,7 +1843,7 @@
       var has = msgs.length > 0;
       if (ctx) {
         ctx.textContent = has
-          ? 'گفتگوی «' + roomTitleSafe(view.roomId) + '» · ' + faNum(msgs.length) + ' پیام متنی آمادهٔ تحلیل محلی'
+          ? 'گفتگوی «' + roomTitleSafe(view.roomId) + '» · ' + faNum(msgs.length) + ' پیام متنی آمادهٔ تحلیل استخراجی/الگویی'
           : 'گفتگویی با پیام متنی پیدا نشد؛ از ابزار متن استفاده کن یا اول یک چت باز کن.';
       }
       wrap.querySelectorAll('[data-view-act]').forEach(function (b) { b.disabled = !has; });
@@ -1705,7 +1853,7 @@
       if (askBtn) askBtn.disabled = !has;
       if (!has) emptyState(resEl, 'message-square', 'گفتگویی برای تحلیل نیست', 'وقتی در یک گفتگو پیام متنی باشد، خلاصه و پاسخ پیشنهادی همین‌جا ساخته می‌شود.');
       else if (resEl.getAttribute('aria-busy') !== 'true' && !resEl.firstChild) {
-        emptyState(resEl, 'sparkles', 'آمادهٔ تحلیل محلی', 'یکی از کارهای بالا را انتخاب کن یا از گفتگو بپرس.');
+        emptyState(resEl, 'sparkles', 'آمادهٔ تحلیل محلی', 'یکی از کارهای بالا را انتخاب کن یا از گفتگو بپرس؛ خروجی‌ها استخراجی یا الگویی‌اند، نه تولید مدل عصبی.');
       }
     }
     if (view.roomId) updateCtx();
@@ -1786,7 +1934,7 @@
         note.hidden = enabled;
         note.textContent = enabled
           ? ''
-          : 'دستیار ابری روی این سرور فعال نیست. حالت «روی دستگاه» کامل و بدون سرور کار می‌کند.';
+          : 'دستیار ابری روی این سرور فعال نیست. ابزارهای «روی دستگاه» (بدون مدل عصبی) بدون سرور کار می‌کنند.';
       }
       if (inp) inp.disabled = !enabled;
       if (send) send.disabled = !enabled;
@@ -1956,10 +2104,10 @@
     icEl.innerHTML = icn('languages');
     var lbl = document.createElement('span');
     lbl.className = 'msg-local-tr-lbl';
-    lbl.textContent = 'ترجمه روی دستگاه — ' + langNameOf(entry.sourceLang) + ' به ' + langNameOf(entry.targetLang);
+    lbl.textContent = 'ترجمهٔ ساده روی دستگاه (فرهنگ لغت محلی) — ' + langNameOf(entry.sourceLang) + ' به ' + langNameOf(entry.targetLang);
     var badge = document.createElement('span');
     badge.className = 'msg-local-tr-badge';
-    badge.textContent = entry.backend === 'webgpu' ? 'WebGPU' : 'WASM';
+    badge.textContent = 'واژه‌نامهٔ محلی';
     head.append(icEl, lbl, badge);
     var p = document.createElement('div');
     p.className = 'msg-local-tr-text';
@@ -2000,7 +2148,7 @@
     head.className = 'msg-translation-head';
     head.innerHTML = icn('mic') + '<span></span>';
     var span = head.querySelector('span');
-    if (span) span.textContent = 'متن پیام صوتی روی دستگاه';
+    if (span) span.textContent = 'متن همراه/زیرنویس پیام صوتی (بدون تشخیص گفتار)';
     wrap.appendChild(head);
     var p = document.createElement('div');
     p.className = 'msg-translation-text';
@@ -2064,6 +2212,7 @@
     }).catch(function (err) {
       if (S[seqKey] !== mySeq) return null;
       removeLocalLoading(bub);
+      if (err && err.cancelled) return null;
       say((err && err.message) || 'ترجمه روی دستگاه انجام نشد', 'error');
       return null;
     });
@@ -2084,7 +2233,7 @@
       if (S[seqKey] !== mySeq) return null;
       removeLocalLoading(bub);
       var entry = {
-        text: (res && res.text) || 'متن محلی برای این پیام صوتی در دسترس نیست.',
+        text: (res && res.text) || (res && res.unavailable && res.reason) || 'متن محلی برای این پیام صوتی در دسترس نیست.',
         unavailable: !!(res && res.unavailable),
         reason: (res && res.reason) || '',
         duration: (res && res.duration) || 0,
@@ -2103,6 +2252,7 @@
     }).catch(function (err) {
       if (S[seqKey] !== mySeq) return null;
       removeLocalLoading(bub);
+      if (err && err.cancelled) return null;
       say((err && err.message) || 'تبدیل صوت روی دستگاه انجام نشد', 'error');
       return null;
     });
@@ -2170,6 +2320,7 @@
       });
       return data;
     }).catch(function (err) {
+      if (err && err.cancelled) return null;
       say((err && err.message) || 'خلاصه‌سازی روی دستگاه انجام نشد', 'error');
       return null;
     });

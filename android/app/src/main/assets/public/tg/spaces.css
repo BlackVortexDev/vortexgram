@@ -171,6 +171,8 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 }
 .space-chip .icon, .space-chip svg { inline-size: 13px; block-size: 13px; }
 .space-chip-vip { color: var(--tg-accent); background: var(--tg-accent-soft); }
+.space-chip-scope { color: var(--tg-accent); background: var(--tg-accent-soft); max-inline-size: 160px; }
+.space-chip-scope span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .spaces-skel-list { display: flex; flex-direction: column; gap: 10px; }
 .spaces-skel {
@@ -363,6 +365,24 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 .vx-space-pill-btn:active { transform: scale(.96); }
 .vx-space-pill-btn.danger { background: var(--tg-destructive); color: var(--tg-accent-text); }
 
+.vx-space-scope-badge {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: calc(100% - 28px);
+  margin: 0 14px 4px;
+  padding: 4px 10px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-accent-soft);
+  color: var(--tg-accent);
+  font-size: var(--tg-fs-11);
+  font-weight: var(--tg-fw-semibold);
+}
+.vx-space-scope-badge .icon, .vx-space-scope-badge svg { flex: none; inline-size: 14px; block-size: 14px; }
+.vx-space-scope-badge span { min-inline-size: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 .vx-space-topic {
   flex: none;
   margin: 0 18px 6px;
@@ -441,6 +461,30 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
   border-color: var(--tg-success);
   animation: vxSpaceRing 1s ease-in-out infinite;
 }
+/* Stage 14 — radial waveform bars driven by real analyser data. JS sets each
+   bar's transform (fixed angle + analyser level); CSS only styles the look. */
+.vx-space-wave {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.vx-space-wave-bar {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  inline-size: 3px;
+  block-size: 8px;
+  border-radius: var(--tg-r-pill);
+  background: var(--tg-success);
+  opacity: .22;
+  transform-origin: center;
+  transition: transform .09s linear, opacity .12s ease;
+  will-change: transform;
+}
+.vx-space-wave.is-active .vx-space-wave-bar { opacity: .95; }
+.vx-space-card.is-muted .vx-space-wave { opacity: .3; }
+.vx-space-card.is-hostmuted .vx-space-av { opacity: .55; }
 .vx-space-micbadge {
   position: absolute;
   inset-block-end: -2px;
@@ -500,6 +544,7 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 .vx-space-mini:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 .vx-space-mini .icon, .vx-space-mini svg { inline-size: 17px; block-size: 17px; }
 .vx-space-mini.danger { background: var(--tg-accent-soft); color: var(--tg-destructive); }
+.vx-space-mini.is-active { background: var(--tg-destructive); color: var(--tg-accent-text); }
 
 /* ── queue / listeners ──────────────────────────────────────────────────── */
 .vx-space-sec-head { display: flex; align-items: center; gap: 8px; padding: 0 4px 6px; }
@@ -878,6 +923,7 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 .vx-space-dbtn.is-muted { background: var(--tg-destructive); color: var(--tg-accent-text); }
 .vx-space-dbtn.danger { background: var(--tg-destructive); color: var(--tg-accent-text); }
 .vx-space-dbtn.ghost { background: transparent; color: var(--tg-lg-text2); }
+.vx-space-dbtn.is-locked, .vx-space-dbtn:disabled { opacity: .55; cursor: not-allowed; }
 
 .vx-space-offline {
   position: absolute;
@@ -932,6 +978,30 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
 }
 .vx-spaces-sheet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .vx-spaces-sheet-title { flex: 1 1 auto; margin: 0; font-size: var(--tg-fs-16); font-weight: var(--tg-fw-semibold); }
+.vx-spaces-scope {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--tg-r-16);
+  background: var(--tg-accent-soft);
+  color: var(--tg-lg-text);
+}
+.vx-spaces-scope-ic {
+  flex: none;
+  inline-size: 34px;
+  block-size: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--tg-lg-control);
+  color: var(--tg-accent);
+}
+.vx-spaces-scope-ic .icon, .vx-spaces-scope-ic svg { inline-size: 17px; block-size: 17px; }
+.vx-spaces-scope-txt { flex: 1 1 auto; min-inline-size: 0; display: flex; flex-direction: column; gap: 2px; }
+.vx-spaces-scope-txt strong { font-size: var(--tg-fs-13); font-weight: var(--tg-fw-semibold); line-height: 1.5; }
+.vx-spaces-scope-txt small { font-size: var(--tg-fs-11); line-height: 1.6; color: var(--tg-lg-text2); }
 .vx-spaces-form { display: flex; flex-direction: column; gap: 12px; }
 .vx-spaces-field { display: flex; flex-direction: column; gap: 6px; }
 .vx-spaces-label { font-size: var(--tg-fs-12); font-weight: var(--tg-fw-semibold); color: var(--tg-lg-text2); }
@@ -1059,6 +1129,7 @@ html[data-theme] #view-host > .view-body:has(.spaces-page) {
   .vx-space-pill-btn,
   .vx-space-mini,
   .vx-space-qbtn,
+  .vx-space-wave-bar,
   .spaces-new-btn,
   .space-card,
   .vx-space-progress-fill {

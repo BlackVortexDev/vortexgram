@@ -84,7 +84,7 @@
   /* ── shared state ─────────────────────────────────────────────────────── */
   var S = {
     list: null,
-    listData: { spaces: [], vip: false, maxSpeakers: 12, maxMembers: 200 },
+    listData: { spaces: [], vip: false, maxSpeakers: 12, maxMembers: 200, maxListeners: 20, waveBars: 24, transport: 'mesh' },
     listLoading: false,
     listError: '',
     listLoaded: false,
@@ -124,6 +124,9 @@
         vip: !!d.vip,
         maxSpeakers: Number(d.maxSpeakers) || 12,
         maxMembers: Number(d.maxMembers) || 200,
+        maxListeners: Number(d.maxListeners) || 20,
+        waveBars: Math.max(8, Math.min(32, Number(d.waveBars) || 24)),
+        transport: d.transport || 'mesh',
       };
       S.listLoading = false;
       S.listError = '';
@@ -240,9 +243,17 @@
     });
     if (cards.length) meta.appendChild(stack);
     var chips = el('div', 'space-card-chips');
+    if (sp.scopeName) {
+      var scopeChip = el('span', 'space-chip space-chip-scope');
+      scopeChip.appendChild(iconNode(sp.scopeType === 'channel' ? 'megaphone' : 'users'));
+      scopeChip.appendChild(el('span', '', sp.scopeName));
+      chips.appendChild(scopeChip);
+    }
     var listeners = el('span', 'space-chip');
     listeners.appendChild(iconNode('users'));
-    listeners.appendChild(el('span', '', toFa(sp.listenersCount || 0) + ' شنونده'));
+    var lcap = Number(sp.maxListeners) || S.listData.maxListeners || 0;
+    var ltxt = toFa(sp.listenersCount || 0) + ' شنونده' + (lcap ? ' از ' + toFa(lcap) : '');
+    listeners.appendChild(el('span', '', ltxt));
     var speakers = el('span', 'space-chip');
     speakers.appendChild(iconNode('mic'));
     speakers.appendChild(el('span', '', toFa(sp.speakersCount || 0) + ' سخنران'));
@@ -286,6 +297,20 @@
     x.appendChild(iconNode('x'));
     head.append(h, x);
     sheet.appendChild(head);
+
+    if (opts.scopeId) {
+      var scopeBox = el('div', 'vx-spaces-scope');
+      var scopeIc = el('span', 'vx-spaces-scope-ic');
+      scopeIc.appendChild(iconNode(opts.scopeType === 'channel' ? 'megaphone' : 'headphones'));
+      var scopeTxt = el('div', 'vx-spaces-scope-txt');
+      var scLabel = 'اتاق صوتی زنده در ' + (opts.scopeType === 'channel' ? 'کانال' : 'گروه') + ' «' + (opts.scopeName || '') + '»';
+      scopeTxt.appendChild(el('strong', '', scLabel));
+      scopeTxt.appendChild(el('small', '', opts.scopeType === 'channel'
+        ? 'فقط مدیران کانال می‌توانند اتاق بسازند و اعضای کانال می‌توانند بشنوند'
+        : 'فقط اعضای همین گروه می‌توانند اتاق را ببینند و وارد شوند'));
+      scopeBox.append(scopeIc, scopeTxt);
+      sheet.appendChild(scopeBox);
+    }
 
     var form = el('form', 'vx-spaces-form');
     form.noValidate = true;
@@ -378,6 +403,7 @@
         topic: String(i2.value || '').trim(),
         vipMusic: !!(fields.vipMusic && fields.vipMusic.checked),
       };
+      if (opts.scopeId) { payload.scopeId = opts.scopeId; payload.scopeType = opts.scopeType || 'group'; }
       if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
       if (opts.onSubmit) {
         submit.disabled = true;
@@ -392,13 +418,20 @@
     return sh;
   }
 
-  function openCreateSheet() {
+  function openCreateSheet(opts) {
+    opts = opts || {};
+    var scoped = !!opts.scopeId;
     buildSheet({
-      title: 'ساخت اتاق صوتی زنده',
+      title: scoped ? 'اتاق صوتی زنده در ' + (opts.scopeType === 'channel' ? 'کانال' : 'گروه') : 'ساخت اتاق صوتی زنده',
       submitLabel: 'ساخت و ورود',
       submitAction: 'create-submit',
       vip: !!S.listData.vip,
       vipMusic: false,
+      scopeId: opts.scopeId || '',
+      scopeType: opts.scopeType || '',
+      scopeName: opts.scopeName || '',
+      titleValue: opts.titleValue || '',
+      topicValue: opts.topicValue || '',
       onSubmit: function (payload, showErr) {
         return apiJson('/api/spaces', { method: 'POST', body: JSON.stringify(payload) }).then(function (res) {
           if (!res.ok) {
@@ -420,6 +453,56 @@
           }
         }).catch(function () { showErr('خطای شبکه — دوباره تلاش کن'); });
       },
+    });
+  }
+
+  /* Stage 14 — entry point from group / channel info. Opens the live room
+     already scoped to this chat, or opens the create sheet bound to it. */
+  function createForRoom(rid, meta) {
+    var gid = String(rid || '').replace(/^group:/, '');
+    if (!gid) return Promise.resolve(false);
+    closeSheet();
+    var s = appState();
+    var g = (s && Array.isArray(s.groups)) ? s.groups.filter(function (x) { return x && x.id === gid; })[0] : null;
+    var name = (meta && meta.name) || (g && g.name) || '';
+    var isCh = (meta && meta.isChannel !== undefined) ? !!meta.isChannel : !!(g && (g.type || 'group') === 'channel');
+    var canCreate = !isCh || !meta || meta.canCreate !== false;
+    var scopeType = isCh ? 'channel' : 'group';
+    return apiJson('/api/spaces').then(function (res) {
+      if (!res.ok) {
+        say((res.d && res.d.error) || 'بارگذاری اتاق‌ها ممکن نشد', 'error');
+        return false;
+      }
+      var d = res.d || {};
+      var spaces = Array.isArray(d.spaces) ? d.spaces : [];
+      S.listData = {
+        spaces: spaces,
+        vip: !!d.vip,
+        maxSpeakers: Number(d.maxSpeakers) || 12,
+        maxMembers: Number(d.maxMembers) || 200,
+        maxListeners: Number(d.maxListeners) || S.listData.maxListeners || 20,
+        waveBars: Math.max(8, Math.min(32, Number(d.waveBars) || S.listData.waveBars || 24)),
+        transport: d.transport || 'mesh',
+      };
+      var existing = null;
+      for (var i = 0; i < spaces.length; i++) {
+        var sp = spaces[i];
+        if (sp && sp.scopeId === gid) { existing = sp; break; }
+      }
+      if (existing) {
+        say('اتاق زندهٔ این ' + (isCh ? 'کانال' : 'گروه') + ' باز است', 'success');
+        openRoom(existing.id);
+        return true;
+      }
+      if (!canCreate) {
+        say('فقط مدیران کانال می‌توانند اتاق صوتی بسازند', 'error');
+        return false;
+      }
+      openCreateSheet({ scopeId: gid, scopeType: scopeType, scopeName: name });
+      return true;
+    }).catch(function () {
+      say('خطای شبکه — دوباره تلاش کن', 'error');
+      return false;
     });
   }
 
@@ -488,8 +571,12 @@
         audioNodes: new Map(),
         analysers: new Map(),
         speaking: {},
+        levels: {},
+        waveEls: {},
+        waveBars: {},
         audioCtx: null,
         speakTimer: null,
+        speakRaf: null,
         captureError: '',
         offeredTo: new Map(),
         pendingCand: new Map(),
@@ -630,6 +717,13 @@
     top.append(closeBtn, heading, editBtn, endTop);
     room.appendChild(top);
 
+    var scopeBadge = el('div', 'vx-space-scope-badge');
+    scopeBadge.hidden = true;
+    scopeBadge.appendChild(iconNode('headphones'));
+    var scopeBadgeTxt = el('span');
+    scopeBadge.appendChild(scopeBadgeTxt);
+    room.appendChild(scopeBadge);
+
     var topic = el('p', 'vx-space-topic');
     room.appendChild(topic);
 
@@ -685,6 +779,7 @@
 
     rr.refs.top = top; rr.refs.closeBtn = closeBtn;
     rr.refs.title = title; rr.refs.topic = topic; rr.refs.timer = timer; rr.refs.count = count;
+    rr.refs.scopeBadge = scopeBadge; rr.refs.scopeBadgeTxt = scopeBadgeTxt;
     rr.refs.editBtn = editBtn; rr.refs.endTop = endTop;
     rr.refs.scroll = scroll; rr.refs.stage = stage; rr.refs.queue = queue;
     rr.refs.listenersSec = listenerSec; rr.refs.lHead = lHead; rr.refs.listeners = listeners;
@@ -750,6 +845,15 @@
     if (a === 'demote') { wsSend({ type: 'space-invite-speaker', spaceId: R.id, username: t.dataset.user, on: false }); return; }
     if (a === 'approve') { wsSend({ type: 'space-invite-speaker', spaceId: R.id, username: t.dataset.user, on: true }); vibrate(12); return; }
     if (a === 'reject') { wsSend({ type: 'space-hand', spaceId: R.id, username: t.dataset.user, up: false }); return; }
+    if (a === 'host-mute') {
+      if (!isHost) return;
+      var hmUser = t.dataset.user;
+      var hmTarget = memberOf(sp, hmUser);
+      if (!hmTarget || hmTarget.role === 'listener') return;
+      wsSend({ type: 'space-mute', spaceId: R.id, username: hmUser, muted: !hmTarget.hostMuted });
+      vibrate(12);
+      return;
+    }
     if (a === 'kick') { wsSend({ type: 'space-kick', spaceId: R.id, username: t.dataset.user }); vibrate(16); return; }
     if (a === 'react-toggle') {
       var bar = R.refs.reactbar;
@@ -781,7 +885,7 @@
     }
     if (a === 'music-unlock') { unlockAudio(); return; }
     if (a === 'music-stop') { hostStop(true); return; }
-    if (!isHost && (a === 'demote' || a === 'approve' || a === 'reject' || a === 'kick' || a === 'end' || a === 'end-top' || a === 'mute-all')) return;
+    if (!isHost && (a === 'demote' || a === 'approve' || a === 'reject' || a === 'kick' || a === 'host-mute' || a === 'end' || a === 'end-top' || a === 'mute-all')) return;
   }
 
   function onRoomInput(e) {
@@ -821,6 +925,10 @@
       room.dataset.mutedAll = sp.mutedAll ? 'true' : 'false';
       room.dataset.vipMusic = sp.vipMusic ? 'true' : 'false';
       room.dataset.joined = R.joined ? 'true' : 'false';
+      room.dataset.scopeType = sp.scopeType || 'public';
+      room.dataset.transport = sp.transport || 'mesh';
+      room.dataset.listeners = String(sp.listenersCount || 0);
+      room.dataset.maxListeners = String(sp.maxListeners || S.listData.maxListeners || 20);
     }
     paint(R.root);
   }
@@ -829,9 +937,15 @@
     var sp = R.space, refs = R.refs;
     if (!sp || !refs.title) return;
     refs.title.textContent = sp.title || 'اتاق صوتی';
+    if (refs.scopeBadge && refs.scopeBadgeTxt) {
+      var hasScope = !!(sp.scopeName && (sp.scopeType === 'group' || sp.scopeType === 'channel'));
+      refs.scopeBadge.hidden = !hasScope;
+      if (hasScope) refs.scopeBadgeTxt.textContent = (sp.scopeType === 'channel' ? 'کانال' : 'گروه') + ' · ' + sp.scopeName;
+    }
     refs.topic.textContent = sp.topic || '';
     refs.topic.hidden = !sp.topic;
-    refs.count.textContent = toFa(sp.memberCount || 0) + ' نفر';
+    var lcap = Number(sp.maxListeners) || S.listData.maxListeners || 0;
+    refs.count.textContent = toFa(sp.memberCount || 0) + ' نفر' + (lcap ? ' · ظرفیت شنونده ' + toFa(lcap) : '');
     var isHost = sp.host === R.me;
     refs.editBtn.hidden = !isHost;
     refs.endTop.hidden = !isHost;
@@ -841,13 +955,17 @@
     var sp = R.space, stage = R.refs.stage;
     if (!stage) return;
     stage.textContent = '';
+    R.rtc.waveEls = {};
+    R.rtc.waveBars = {};
     var cards = {};
+    var barCount = Math.max(8, Math.min(32, Number(sp.waveBars) || S.listData.waveBars || 24));
     var list = (sp.members || []).filter(function (m) { return m && (m.role === 'host' || m.role === 'speaker'); });
     list.sort(function (a, b) {
       if (a.role !== b.role) return a.role === 'host' ? -1 : 1;
       return (a.joinedAt || 0) - (b.joinedAt || 0);
     });
     var isHostViewer = sp.host === R.me;
+    var reduce = prefReduce();
     list.forEach(function (m) {
       var card = el('div', 'vx-space-card');
       card.dataset.user = m.username;
@@ -855,12 +973,29 @@
       if (m.role === 'host') card.classList.add('is-host');
       if (m.username === R.me) card.classList.add('is-me');
       if (m.muted) card.classList.add('is-muted');
+      if (m.hostMuted) card.classList.add('is-hostmuted');
       if (R.rtc.speaking && R.rtc.speaking[m.username]) card.classList.add('is-speaking');
       var avWrap = el('div', 'vx-space-avwrap');
       var av = avatarOf(m, 'lg');
       av.classList.add('vx-space-av');
       avWrap.appendChild(av);
       avWrap.appendChild(el('span', 'vx-space-speaking-ring'));
+      /* Stage 14 — real analyser-driven waveform ring around the avatar.
+         Each bar sits on a fixed angle; JS updates only its radial scale. */
+      var wave = el('div', 'vx-space-wave');
+      wave.setAttribute('aria-hidden', 'true');
+      wave.dataset.user = m.username;
+      var bars = [];
+      for (var bi = 0; bi < barCount; bi++) {
+        var bar = el('i', 'vx-space-wave-bar');
+        var ang = (bi / barCount) * 360;
+        bar.style.transform = 'translate(-50%, -50%) rotate(' + ang.toFixed(1) + 'deg) translateY(-50px) scaleY(' + (reduce ? '0.35' : '0.35') + ')';
+        wave.appendChild(bar);
+        bars.push(bar);
+      }
+      avWrap.appendChild(wave);
+      R.rtc.waveEls[m.username] = wave;
+      R.rtc.waveBars[m.username] = bars;
       if (m.muted) {
         var badge = el('span', 'vx-space-micbadge');
         badge.appendChild(iconNode('mic-off'));
@@ -880,6 +1015,11 @@
       card.appendChild(role);
       if (isHostViewer && m.username !== sp.host) {
         var acts = el('div', 'vx-space-card-acts');
+        var hm = el('button', 'vx-space-mini' + (m.hostMuted ? ' is-active' : ''));
+        hm.type = 'button'; hm.dataset.a = 'host-mute'; hm.dataset.user = m.username;
+        hm.setAttribute('aria-label', (m.hostMuted ? 'رفع بی‌صدایی ' : 'بی‌صدا کردن ') + (m.displayName || m.username));
+        hm.title = m.hostMuted ? 'رفع بی‌صدایی' : 'بی‌صدا کردن توسط میزبان';
+        hm.appendChild(iconNode(m.hostMuted ? 'mic' : 'mic-off'));
         var dem = el('button', 'vx-space-mini');
         dem.type = 'button'; dem.dataset.a = 'demote'; dem.dataset.user = m.username;
         dem.setAttribute('aria-label', 'حذف ' + (m.displayName || m.username) + ' از سخنرانان');
@@ -890,7 +1030,7 @@
         kick.setAttribute('aria-label', 'اخراج ' + (m.displayName || m.username) + ' از اتاق');
         kick.title = 'اخراج از اتاق';
         kick.appendChild(iconNode('ban'));
-        acts.append(dem, kick);
+        acts.append(hm, dem, kick);
         card.appendChild(acts);
       }
       stage.appendChild(card);
@@ -943,7 +1083,8 @@
     if (!box) return;
     box.textContent = '';
     var ls = (sp.members || []).filter(function (m) { return m && m.role === 'listener'; });
-    R.refs.lHead.textContent = 'شنوندگان (' + toFa(ls.length) + ')';
+    var lcap = Number(sp.maxListeners) || S.listData.maxListeners || 0;
+    R.refs.lHead.textContent = 'شنوندگان (' + toFa(ls.length) + (lcap ? ' از ' + toFa(lcap) : '') + ')';
     var isHost = sp.host === R.me;
     if (!ls.length) {
       box.appendChild(el('div', 'vx-space-listeners-empty', 'هنوز شنونده‌ای نیست — دوستانت را به اتاق دعوت کن.'));
@@ -996,8 +1137,10 @@
       hand.setAttribute('aria-pressed', me.handRaised ? 'true' : 'false');
       dock.appendChild(hand);
     } else {
-      var mbtn = dockBtn('mic', me.muted ? 'mic-off' : 'mic', 'میکروفون', me.muted ? 'is-muted' : 'is-on');
-      mbtn.setAttribute('aria-pressed', me.muted ? 'false' : 'true');
+      var hostMuted = !isHost && !!me.hostMuted;
+      var mbtn = dockBtn('mic', (me.muted || hostMuted) ? 'mic-off' : 'mic', hostMuted ? 'بی‌صدا توسط میزبان' : 'میکروفون', hostMuted ? 'is-muted is-locked' : (me.muted ? 'is-muted' : 'is-on'));
+      mbtn.setAttribute('aria-pressed', (me.muted || hostMuted) ? 'false' : 'true');
+      if (hostMuted) { mbtn.disabled = true; mbtn.title = 'میزبان میکروفون شما را بی‌صدا کرده است'; }
       dock.appendChild(mbtn);
       if (!isHost) {
         dock.appendChild(dockBtn('stepdown', 'arrow-down', 'خروج از استیج'));
@@ -1559,31 +1702,87 @@
       analyser.fftSize = 512;
       analyser.smoothingTimeConstant = 0.6;
       source.connect(analyser);
-      R.rtc.analysers.set(key, { analyser: analyser, data: new Uint8Array(analyser.fftSize) });
+      R.rtc.analysers.set(key, {
+        analyser: analyser,
+        data: new Uint8Array(analyser.fftSize),
+        freq: new Uint8Array(analyser.frequencyBinCount),
+      });
     } catch (e) {}
   }
 
+  function speakUser(key) {
+    if (key === '__self__') return (R && R.me) || myName();
+    return key;
+  }
+  function prefReduce() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
   function removeAnalyser(key) {
     if (!R) return;
+    var un = speakUser(key);
     try {
       var a = R.rtc.analysers.get(key);
       if (a && a.analyser) { try { a.analyser.disconnect(); } catch (e) {} }
       R.rtc.analysers.delete(key);
     } catch (e2) {}
-    if (R.rtc.speaking) delete R.rtc.speaking[key];
+    if (R.rtc.speaking) delete R.rtc.speaking[un];
+    if (R.rtc.levels) delete R.rtc.levels[un];
+    if (R.cardEls && R.cardEls[un]) R.cardEls[un].classList.remove('is-speaking');
+    applyWave(un, false);
   }
 
   function startSpeakLoop() {
     if (!R) return;
-    if (R.rtc.speakTimer) clearInterval(R.rtc.speakTimer);
-    R.rtc.speakTimer = setInterval(function () { tickSpeaking(); }, 180);
+    var rtc = R.rtc;
+    if (rtc.speakTimer) { try { clearInterval(rtc.speakTimer); } catch (e) {} rtc.speakTimer = null; }
+    if (rtc.speakRaf) { try { cancelAnimationFrame(rtc.speakRaf); } catch (e2) {} rtc.speakRaf = null; }
+    var raf = window.requestAnimationFrame;
+    if (typeof raf === 'function') {
+      var rr = R, last = 0;
+      var step = function (ts) {
+        if (!R || R !== rr || R.rtc !== rtc) return;
+        if (ts - last >= 60) { last = ts; tickSpeaking(); }
+        rtc.speakRaf = raf(step);
+      };
+      rtc.speakRaf = raf(step);
+    } else {
+      rtc.speakTimer = setInterval(function () { tickSpeaking(); }, 120);
+    }
+  }
+
+  /* Radial bars are driven by real analyser data: RMS decides who is speaking
+     (time domain) and per-bar heights come from the frequency bins
+     (getByteFrequencyData), smoothed between ticks. */
+  function applyWave(user, active) {
+    if (!R || !R.rtc || !R.rtc.waveBars) return;
+    var bars = R.rtc.waveBars[user];
+    var wave = R.rtc.waveEls && R.rtc.waveEls[user];
+    if (!bars || !bars.length) return;
+    if (wave) {
+      var wasActive = wave.classList.contains('is-active');
+      if (!active && !wasActive) return;
+      wave.classList.toggle('is-active', !!active);
+    }
+    var lv = (R.rtc.levels && R.rtc.levels[user]) || null;
+    var reduce = prefReduce();
+    for (var i = 0; i < bars.length; i++) {
+      var l = active && lv && lv[i] != null ? lv[i] : 0;
+      if (l < 0) l = 0; else if (l > 1) l = 1;
+      var sc = reduce ? (l > 0.2 ? 0.95 : 0.35) : (0.35 + l * 1.25);
+      var ang = ((i / bars.length) * 360).toFixed(1);
+      bars[i].style.transform = 'translate(-50%, -50%) rotate(' + ang + 'deg) translateY(-50px) scaleY(' + sc.toFixed(2) + ')';
+      bars[i].style.opacity = active ? (0.5 + l * 0.5).toFixed(2) : '';
+    }
   }
 
   function tickSpeaking() {
     if (!R) return;
     var rtc = R.rtc;
+    var activeUsers = {};
     rtc.analysers.forEach(function (entry, key) {
       try {
+        var un = speakUser(key);
+        activeUsers[un] = true;
         entry.analyser.getByteTimeDomainData(entry.data);
         var sum = 0;
         for (var i = 0; i < entry.data.length; i++) {
@@ -1592,16 +1791,45 @@
         }
         var rms = Math.sqrt(sum / entry.data.length);
         var active = rms > 0.028;
-        rtc.speaking[key] = active;
+        rtc.speaking[un] = active;
+        var bars = (rtc.waveBars && rtc.waveBars[un]) || [];
+        var n = bars.length || 24;
+        var prev = rtc.levels[un] || [];
+        var next = new Array(n);
+        if (active) {
+          try { entry.analyser.getByteFrequencyData(entry.freq); } catch (eF) {}
+          var freq = entry.freq;
+          var usable = Math.max(8, Math.floor(freq.length * 0.62));
+          var per = Math.max(1, Math.floor(usable / n));
+          for (var b = 0; b < n; b++) {
+            var start = 1 + b * per;
+            var end = Math.min(usable, start + per);
+            var acc = 0, cnt = 0;
+            for (var k = start; k < end; k++) { acc += freq[k]; cnt++; }
+            var raw = cnt ? (acc / cnt) / 190 : 0;
+            if (raw < 0) raw = 0; else if (raw > 1) raw = 1;
+            var pv = Number(prev[b]) || 0;
+            next[b] = Math.max(raw, pv * 0.55);
+          }
+        } else {
+          for (var z = 0; z < n; z++) {
+            var pvSilent = Number(prev[z]) || 0;
+            next[z] = pvSilent > 0.02 ? pvSilent * 0.45 : 0;
+          }
+        }
+        rtc.levels[un] = next;
       } catch (e) {}
     });
-    // drop speaking flags for users with no analyser
-    Object.keys(rtc.speaking).forEach(function (u) { if (!rtc.analysers.has(u)) delete rtc.speaking[u]; });
+    // drop speaking flags / levels for users with no analyser
+    Object.keys(rtc.speaking).forEach(function (u) { if (!activeUsers[u]) { delete rtc.speaking[u]; delete rtc.levels[u]; } });
+    Object.keys(rtc.levels || {}).forEach(function (u) { if (!activeUsers[u]) delete rtc.levels[u]; });
     if (R.cardEls) {
       Object.keys(R.cardEls).forEach(function (u) {
         var c = R.cardEls[u];
         if (!c) return;
-        c.classList.toggle('is-speaking', !!rtc.speaking[u]);
+        var on = !!rtc.speaking[u];
+        c.classList.toggle('is-speaking', on);
+        applyWave(u, on);
       });
     }
   }
@@ -1690,6 +1918,7 @@
     if (!R) return;
     var rtc = R.rtc;
     if (rtc.speakTimer) { try { clearInterval(rtc.speakTimer); } catch (e) {} rtc.speakTimer = null; }
+    if (rtc.speakRaf) { try { cancelAnimationFrame(rtc.speakRaf); } catch (eR) {} rtc.speakRaf = null; }
     var names = new Set();
     rtc.pubPeers.forEach(function (pc, k) { names.add(k); });
     rtc.subPeers.forEach(function (pc, k) { names.add(k); });
@@ -1702,6 +1931,9 @@
     rtc.analysers.forEach(function (a) { try { a.analyser.disconnect(); } catch (e) {} });
     rtc.analysers.clear();
     rtc.speaking = {};
+    rtc.levels = {};
+    rtc.waveEls = {};
+    rtc.waveBars = {};
     rtc.audioNodes.forEach(function (n) { try { n.disconnect(); } catch (e) {} });
     rtc.audioNodes.clear();
     if (rtc.audioCtx) {
@@ -1724,6 +1956,7 @@
     var me = memberOf(R.space, R.me);
     if (!me) return true;
     if (me.role !== 'host' && R.space.mutedAll) return true;
+    if (me.role !== 'host' && me.hostMuted) return true;
     return !!me.muted;
   }
 
@@ -1987,7 +2220,12 @@
     if (d.type === 'space-error') {
       if (d.spaceId && d.spaceId !== R.id) { if (d.error) say(d.error, 'error'); return; }
       if (d.error) say(d.error, 'error');
-      if (d.error && /پیدا نشد|پایان یافته|بسته شده/.test(d.error)) closeRoom('ended');
+      if (d.error && /پیدا نشد|پایان یافته|بسته شده|مخصوص اعضای/.test(d.error)) closeRoom('ended');
+      return;
+    }
+    if (d.type === 'space-force-mute' && d.spaceId === R.id) {
+      say('میزبان میکروفون شما را بی‌صدا کرد', 'error');
+      buzz(18);
       return;
     }
     if (d.type === 'space-ended' && d.spaceId === R.id) {
@@ -2090,7 +2328,7 @@
     try { closeAllRtc(); } catch (e6) {}
     R = null;
     try { if (rr.root && rr.root.parentNode) rr.root.parentNode.removeChild(rr.root); } catch (e7) {}
-    try { if (typeof vxOverlayClose === 'function') vxOverlayClose(); } catch (e8) {}
+    try { if (typeof vxOverlayClose === 'function') vxOverlayClose(reason === 'ended' || reason === 'kicked'); } catch (e8) {}
     try { if (rr.restoreFocus && rr.restoreFocus.focus && document.contains(rr.restoreFocus)) rr.restoreFocus.focus(); } catch (e9) {}
     if (S.list && S.list.isConnected) loadList();
   }
@@ -2120,12 +2358,22 @@
       me: R.me,
       role: me ? me.role : null,
       muted: me ? !!me.muted : null,
+      hostMuted: me ? !!me.hostMuted : null,
       handRaised: me ? !!me.handRaised : null,
       mutedAll: !!sp.mutedAll,
       vipMusic: !!sp.vipMusic,
       title: sp.title || '',
       topic: sp.topic || '',
       host: sp.host || '',
+      scopeType: sp.scopeType || 'public',
+      scopeId: sp.scopeId || null,
+      scopeName: sp.scopeName || null,
+      transport: sp.transport || 'mesh',
+      maxListeners: Number(sp.maxListeners) || S.listData.maxListeners || 0,
+      waveBars: (R.rtc.waveBars && R.rtc.waveBars[R.me] ? R.rtc.waveBars[R.me].length : 0) || Number(sp.waveBars) || 0,
+      waveUsers: Object.keys(R.rtc.waveBars || {}),
+      speakingBars: Object.keys(R.rtc.levels || {}).filter(function (u) { return R.rtc.speaking[u] && (R.rtc.levels[u] || []).some(function (v) { return v > 0.05; }); }),
+      hostMutedUsers: members.filter(function (m) { return !!m.hostMuted; }).map(function (m) { return m.username; }),
       memberCount: sp.memberCount || members.length,
       speakersCount: stage.length,
       listenersCount: listeners.length,
@@ -2162,6 +2410,8 @@
   function isOpen() { return !!R; }
   V.renderList = renderList;
   V.openRoom = openRoom;
+  V.createForRoom = createForRoom;
+  V.openCreateSheet = openCreateSheet;
   V.close = close;
   V.isOpen = isOpen;
   V.onSocketMessage = onSocketMessage;
