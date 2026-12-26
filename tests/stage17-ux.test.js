@@ -132,6 +132,49 @@ test('stage17 item 3: reply quote summarises 2 lines or a media label, jumping h
   assert.ok(css.includes('@keyframes replyJumpGlow') && css.includes('75% { box-shadow:'), 'highlight holds for most of the duration');
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=337') && html.includes('style.css?v=233'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=337') && sw.includes('/style.css?v=233'), 'SW shell matches');
+  assert.ok(html.includes('app.js?v=338') && html.includes('style.css?v=234'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=338') && sw.includes('/style.css?v=234'), 'SW shell matches');
+});
+
+test('stage17 item 4: long-press lifts the message, dims/blurs the background, reaction bar above and action menu below with edge detection', () => {
+  const app = read('public/app.js');
+  const css = read('public/style.css');
+
+  // Spotlight lifecycle: active class + scrim + body flag, cleaned on close.
+  assert.ok(app.includes('function closeLongPressUi()') && app.includes('let _lpUi = null;'), 'spotlight cleanup helper');
+  const lp = app.slice(app.indexOf('function openLongPressMenu(m, msgEl, point) {'), app.indexOf('function lpStart(e) {'));
+  assert.ok(lp.includes("scrim.className = 'vx-lp-scrim'") && lp.includes('document.body.appendChild(scrim)'), 'scrim created');
+  assert.ok(lp.includes("document.body.classList.add('vx-lp-open')"), 'body dim/blur state');
+  assert.ok(lp.includes("msgEl.classList.add('vx-lp-active')"), 'selected message lifted');
+  assert.ok(/onClose: function \(\) \{\s*closeReactionFloat\(\);\s*closeLongPressUi\(\);\s*\}/.test(lp), 'menu close clears spotlight');
+  assert.ok(app.includes("try { if (cur.msgEl) cur.msgEl.classList.remove('vx-lp-active'); }") && app.includes("document.body.classList.remove('vx-lp-open')"), 'cleanup removes classes');
+  assert.ok(app.includes("if (cur.scrim && cur.scrim.parentNode) cur.scrim.parentNode.removeChild(cur.scrim)"), 'scrim removed');
+
+  // Reaction bar placement is above the bubble when space allows and flips below at the top edge.
+  const rf = app.slice(app.indexOf('function openReactionFloat(m, anchor, point) {'), app.indexOf('function reactionsEl(m) {'));
+  assert.ok(/let top = r\.top - bh - 10;/.test(rf), 'reaction bar placed directly above the message');
+  assert.ok(/if \(top < 8\) \{ top = Math\.min\(window\.innerHeight - bh - 8, r\.bottom \+ 10\); placement = 'below'; \}/.test(rf), 'edge detection flips bar below near the top');
+  assert.ok(rf.includes("bar.dataset.placement = placement;"), 'placement exposed for layout/tests');
+  assert.ok(/left = Math\.max\(8, Math\.min\(left, window\.innerWidth - bw - 8\)\)/.test(rf), 'horizontal edge clamp');
+  assert.ok(rf.includes('Math.max(8, top)'), 'vertical edge clamp');
+
+  // Action menu receives a virtual anchor covering bubble + reaction bar so it
+  // stays below the bubble and flips above the bar near the bottom edge.
+  assert.ok(lp.includes('menuRect = { left: br.left, right: br.right, top: barTop, bottom: br.bottom'), 'menu anchor extends up to reaction bar');
+  assert.ok(lp.includes('menuRect = { left: br.left, right: br.right, top: br.top, bottom: barBottom'), 'or down to reaction bar when flipped');
+  assert.ok(lp.includes('rect: menuRect || undefined'), 'menu placed below / flipped with edge detection');
+
+  // CSS: scrim dims + blurs, selected message scales + shadow, z-order tokens.
+  assert.ok(/\.vx-lp-scrim\s*\{[\s\S]*position:\s*fixed[\s\S]*backdrop-filter:\s*blur\(6px\)/.test(css), 'background blurred by scrim');
+  assert.ok(/\.vx-lp-scrim\s*\{[\s\S]*background:\s*var\(--tg-scrim\)/.test(css), 'background dimmed with token');
+  assert.ok(/body\.vx-lp-open #conversation\s*\{[\s\S]*z-index:\s*calc\(var\(--z-dropdown\) - 3\)/.test(css), 'conversation raised above scrim, below menu');
+  assert.ok(/body\.vx-lp-open #messages \.msg\s*\{[\s\S]*opacity:\s*\.32[\s\S]*filter:\s*blur\(1\.2px\)/.test(css), 'other messages dimmed/blurred');
+  assert.ok(/body\.vx-lp-open #conv-main > \*:not\(#messages\)\s*\{[\s\S]*opacity:\s*\.35[\s\S]*filter:\s*blur\(1px\)/.test(css), 'chrome dimmed/blurred');
+  assert.ok(/\.msg\.vx-lp-active > \.bubble\s*\{[\s\S]*transform:\s*scale\(1\.025\)[\s\S]*box-shadow:/.test(css), 'selected message lifts with scale + shadow');
+  assert.ok(/prefers-reduced-motion: reduce[\s\S]*\.msg\.vx-lp-active > \.bubble \{ transform: none; \}/.test(css), 'lift respects reduced motion');
+
+  const html = read('public/index.html');
+  const sw = read('public/sw.js');
+  assert.ok(html.includes('app.js?v=338') && html.includes('style.css?v=234'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=338') && sw.includes('/style.css?v=234') && sw.includes('vortex-v508'), 'SW bumped');
 });

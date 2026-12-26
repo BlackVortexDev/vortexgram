@@ -5504,7 +5504,9 @@ function openReactionFloat(m, anchor, point) {
   let left = (r.left + r.width / 2) - (bw / 2);
   left = Math.max(8, Math.min(left, window.innerWidth - bw - 8));
   let top = r.top - bh - 10;
-  if (top < 8) top = Math.min(window.innerHeight - bh - 8, r.bottom + 10);
+  let placement = 'above';
+  if (top < 8) { top = Math.min(window.innerHeight - bh - 8, r.bottom + 10); placement = 'below'; }
+  bar.dataset.placement = placement;
   bar.style.left = Math.round(left) + 'px';
   bar.style.top = Math.round(Math.max(8, top)) + 'px';
   requestAnimationFrame(() => { try { bar.classList.add('is-in'); } catch (e) {} });
@@ -9541,12 +9543,58 @@ function saveMessageAsDoc(m) {
     })
     .catch(() => toast('ذخیره به‌عنوان سند ممکن نشد'));
 }
+/* Stage 17 item 4: long-press spotlight. Selected message lifts, background
+   dims/blurs behind a scrim, reaction bar sits directly above the bubble and
+   the action menu below it — with edge detection so neither overlaps. */
+let _lpUi = null;
+function closeLongPressUi() {
+  if (!_lpUi) return;
+  const cur = _lpUi; _lpUi = null;
+  try { if (cur.msgEl) cur.msgEl.classList.remove('vx-lp-active'); } catch (e) {}
+  try { document.body.classList.remove('vx-lp-open'); } catch (e) {}
+  try { if (cur.scrim && cur.scrim.parentNode) cur.scrim.parentNode.removeChild(cur.scrim); } catch (e) {}
+}
 function openLongPressMenu(m, msgEl, point) {
   if (!m || !msgEl) return;
   vxHaptic(14);
   try { closeCtxMenus(); } catch (e) {}
+  try { closeLongPressUi(); } catch (e) {}
+  try { closeReactionFloat(); } catch (e) {}
   const bubble = msgEl.querySelector('.bubble') || msgEl;
-  openReactionFloat(m, bubble, point);
+  const scrim = document.createElement('div');
+  scrim.className = 'vx-lp-scrim';
+  scrim.setAttribute('aria-hidden', 'true');
+  scrim.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    try { closeCtxMenus(); } catch (err) {}
+    try { closeReactionFloat(); } catch (err) {}
+    try { closeLongPressUi(); } catch (err) {}
+  });
+  document.body.appendChild(scrim);
+  document.body.classList.add('vx-lp-open');
+  msgEl.classList.add('vx-lp-active');
+  _lpUi = { msgEl: msgEl, scrim: scrim };
+  requestAnimationFrame(() => { try { scrim.classList.add('is-in'); } catch (e) {} });
+  const bar = openReactionFloat(m, bubble, point);
+  /* Feed VXMenu a virtual anchor covering bubble + reaction bar so the menu
+     stays below the message when there is room, and flips above the reaction
+     bar (not on top of it) near the bottom edge. */
+  let menuRect = null;
+  try {
+    if (bar && bubble && bubble.getBoundingClientRect) {
+      const br = bubble.getBoundingClientRect();
+      const bh = bar.offsetHeight || 54;
+      const barTop = parseFloat(bar.style.top) || (br.top - bh - 10);
+      const barBottom = barTop + bh;
+      if (br.width || br.height) {
+        if (barBottom <= br.top + 1) {
+          menuRect = { left: br.left, right: br.right, top: barTop, bottom: br.bottom, width: br.width, height: br.bottom - barTop };
+        } else if (barTop >= br.bottom - 1) {
+          menuRect = { left: br.left, right: br.right, top: br.top, bottom: barBottom, width: br.width, height: barBottom - br.top };
+        }
+      }
+    }
+  } catch (e) { menuRect = null; }
   const mine = !!(state.me && m.from === state.me.username);
   const items = [
     { id: 'reply', icon: 'reply', label: 'پاسخ', onSelect: () => setReply(m) },
@@ -9581,15 +9629,17 @@ function openLongPressMenu(m, msgEl, point) {
       },
     });
   }
-  items.push({ id: 'select', icon: 'check-square', label: 'انتخاب', onSelect: () => { closeReactionFloat(); toggleSelectMsg(m.id); } });
+  items.push({ id: 'select', icon: 'check-square', label: 'انتخاب', onSelect: () => { closeReactionFloat(); closeLongPressUi(); toggleSelectMsg(m.id); } });
   VXMenu.open({
     id: 'msg-longpress',
     anchor: bubble,
+    rect: menuRect || undefined,
     point: null,
     ariaLabel: 'عملیات پیام',
     items: items,
     onClose: function () {
       closeReactionFloat();
+      closeLongPressUi();
     },
   });
   swallowNextClick(350);

@@ -3076,6 +3076,57 @@ body.vxm-lock{overflow:hidden !important;}
 .sys-msg .icon { width: 13px; height: 13px; color: var(--accent-gold); }
 @media (prefers-reduced-motion: reduce) { .msg.pin-highlight > .bubble { animation: none; } }
 
+/* Stage 17 item 4: long-press spotlight — dim/blur scrim behind the lifted
+   message, reaction bar above and action menu below (with edge detection). */
+.vx-lp-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-dropdown) - 4);
+  background: var(--tg-scrim);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity .16s var(--ease);
+}
+.vx-lp-scrim.is-in { opacity: 1; }
+body.vx-lp-open #conversation {
+  z-index: calc(var(--z-dropdown) - 3) !important;
+  background: transparent !important;
+  background-image: none !important;
+}
+body.vx-lp-open #conversation::before { opacity: 0 !important; }
+body.vx-lp-open #conv-main > *:not(#messages) {
+  opacity: .35;
+  filter: blur(1px);
+  pointer-events: none;
+  transition: opacity .16s var(--ease), filter .16s var(--ease);
+}
+body.vx-lp-open #messages { pointer-events: none; }
+body.vx-lp-open #messages .msg {
+  opacity: .32;
+  filter: blur(1.2px);
+  pointer-events: none;
+  transition: opacity .16s var(--ease), filter .16s var(--ease);
+}
+body.vx-lp-open #messages .msg.vx-lp-active {
+  opacity: 1;
+  filter: none;
+  pointer-events: auto;
+  z-index: 5;
+}
+.msg.vx-lp-active > .bubble {
+  transform: scale(1.025);
+  box-shadow: var(--tg-glass-shadow), 0 12px 30px color-mix(in srgb, var(--tg-scrim) 70%, transparent);
+  transition: transform .18s var(--ease), box-shadow .18s var(--ease);
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vx-lp-scrim, body.vx-lp-open #conv-main > *:not(#messages), body.vx-lp-open #messages .msg, .msg.vx-lp-active > .bubble {
+    transition: none !important;
+  }
+  .msg.vx-lp-active > .bubble { transform: none; }
+}
+
 
 
 /* ═══════════════════════════════════════════════════════════════
