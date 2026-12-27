@@ -2948,6 +2948,7 @@ function previewText(m) {
   if (m.kind === 'poll') return '📊 نظرسنجی';
   if (m.kind === 'checklist') return '✅ چک‌لیست';
   if (m.kind === 'doc') return '📄 ' + ((m.doc && m.doc.title) || m.content || 'سند');
+  if (m.kind === 'card') { const c = (m.card && typeof m.card === 'object') ? m.card : {}; return '🤖 ' + (c.title || (c.poll && c.poll.question) || (c.form && c.form.title) || (c.text ? String(c.text).slice(0, 40) : 'کارت')); }
   if (m.kind === 'location') return '📍 ' + ((m.geo && m.geo.label) || (m.content || 'موقعیت')).slice(0, 50);
   if (m.kind === 'contact') return '👤 ' + (((m.contact && (m.contact.name || m.contact.username)) || m.content || 'مخاطب'));
   let text = String(m.content || '');
@@ -2977,6 +2978,7 @@ function replyMediaLabel(m) {
     case 'poll': return 'نظرسنجی';
     case 'checklist': return 'چک‌لیست';
     case 'doc': return 'سند';
+    case 'card': return 'کارت';
     case 'location': return 'موقعیت';
     case 'contact': return 'مخاطب';
     default: return '';
@@ -2985,7 +2987,8 @@ function replyMediaLabel(m) {
 function replySummaryFromSnippet(snippet) {
   const s = String(snippet == null ? '' : snippet).replace(/\s+/g, ' ').trim();
   if (!s) return '';
-  if (/^(عکس|فایل|صوتی|ویدیو|استیکر|نظرسنجی|چک‌لیست|سند|موقعیت|مخاطب)$/.test(s)) return s;
+  if (/^(عکس|فایل|صوتی|ویدیو|استیکر|نظرسنجی|چک‌لیست|سند|کارت|موقعیت|مخاطب)$/.test(s)) return s;
+  if (/^\u{1F916}/u.test(s)) return 'کارت';
   if (/^(\u{1F4F7}|\u{1F5BC})/u.test(s)) return 'عکس';
   if (/^\u{1F3AC}/u.test(s)) return 'ویدیو';
   if (/^\u{1F4CE}/u.test(s)) return 'فایل';
@@ -3835,6 +3838,7 @@ function pinPreview(m) {
   if (!m) return "";
   if (m.kind === "text" || m.kind === "system") return esc(String(m.content || "").slice(0, 90));
   if (m.kind === "doc") return ic("file-text") + "<span>" + esc(String((m.doc && m.doc.title) || m.content || "سند")) + "</span>";
+  if (m.kind === "card") return ic("robot") + "<span>" + esc(String((m.card && (m.card.title || (m.card.poll && m.card.poll.question) || (m.card.form && m.card.form.title))) || m.content || "کارت")) + "</span>";
   const icn = m.kind === "image" || m.kind === "gif" ? "image" : m.kind === "video" ? "video" : m.kind === "audio" || m.kind === "voice" ? "music" : m.kind === "file" ? "file" : "pin";
   return ic(icn) + "<span>" + esc(String(m.name || m.content || roomTitle(m.roomId || state.room) || "پیام")) + "</span>";
 }
@@ -4868,6 +4872,7 @@ function bodyEl(m) {
   else if (m.kind === 'contact') { b.appendChild(contactEl(m)); }
   else if (m.kind === 'system') { b.innerHTML = '<div class="sys-msg">' + ic('pin') + '<span>' + esc(m.content || '') + '</span></div>'; }
   else if (m.kind === 'doc') { b.appendChild(window.VXDocs && window.VXDocs.card ? window.VXDocs.card(m) : document.createTextNode('📄 ' + ((m.doc && m.doc.title) || m.content || 'سند'))); }
+  else if (m.kind === 'card') { b.appendChild(window.VXBotCards && window.VXBotCards.render ? window.VXBotCards.render(m) : document.createTextNode('🤖 ' + (m.content || 'کارت'))); }
   else { b.innerHTML = formatText(m.content || ''); }
   if (m.edited || m.editedAt) { const t = document.createElement('span'); t.className = 'msg-edited'; t.textContent = ' (ویرایش شد)'; b.appendChild(t); }
   return b;
@@ -8732,6 +8737,12 @@ function updateMessage(d) {
     if (arr) { const m2 = arr.messages.find((x) => x.id === d.id); if (m2) m2.checklist = c; }
     const b = el && el.querySelector('.msg-body'); if (b) b.replaceChildren(checklistEl({ id: d.id, roomId: d.roomId, checklist: c }));
   }
+  if (d.card && d.roomId) {
+    const arr = state.rooms[d.roomId];
+    const m2 = arr && arr.messages.find((x) => x.id === d.id);
+    if (m2) { m2.card = d.card; if (!m2.roomId) m2.roomId = d.roomId; }
+    if (window.VXBotCards && window.VXBotCards.applyCardUpdate) window.VXBotCards.applyCardUpdate(d.id, d.roomId, d.card);
+  }
   luc();
   if (prevFocusEl && document.body.contains(prevFocusEl)) prevFocusEl.focus();
 }
@@ -12055,6 +12066,8 @@ const SETCATS = {
   'theme-builder':   { title: 'تم‌ساز',            icon: 'palette',    desc: 'ساخت و ذخیرهٔ تم سفارشی با پیش‌نمایش زنده', grp: 'تنظیمات' },
   /* AI */
   'ai':              { title: 'URIDOX AI',        icon: 'sparkles',   desc: 'دستیار هوشمند', grp: 'VortexGram Plus' },
+  /* ربات‌های سازنده */
+  'my-bots':         { title: 'ربات‌های من',       icon: 'robot',      desc: 'ساخت ربات، کلید API، دستورها و وب‌هوک', grp: 'تنظیمات' },
   /* کمک */
   'help':            { title: 'کمک و درباره',     icon: 'info',       desc: 'پرسش‌ها، حریم خصوصی، شرایط، نسخه', grp: 'پشتیبانی' },
   /* خروج */
@@ -12103,6 +12116,7 @@ function getCatSubtitle(cat) {
     if (cat === 'appearance') return 'رنگ، حباب، شیشه، چگالی';
     if (cat === 'theme-builder') return 'پیش‌نمایش زنده و ذخیرهٔ تم';
     if (cat === 'ai') return S.get('ai.enabled') !== false ? 'فعال' : 'غیرفعال';
+    if (cat === 'my-bots') return 'ساخت ربات، کلید API، دستورها و وب‌هوک';
     if (cat === 'help') return 'راهنما، قوانین، نسخه';
   } catch(e) {}
   return '';
@@ -12220,6 +12234,7 @@ function buildSetSearchIndex() {
     { cat: 'general', title: 'زبان', sub2: 'تنظیمات کلی', kw: 'language زبان', focus: '#gen-lang' },
     { cat: 'general', title: 'انیمیشن‌ها', sub2: 'تنظیمات کلی', kw: 'animation انیمیشن', focus: '#gen-anim' },
     { cat: 'skins', title: 'اسکین‌ها و تم‌ها', sub2: 'تنظیمات کلی', kw: 'skin theme تم اسکین پوسته' },
+    { cat: 'my-bots', title: 'ربات‌های من', sub2: 'تنظیمات', kw: 'bot robot ربات ربات‌ها api key توکن webhook وب‌هوک' },
     { cat: 'notifications', title: 'اعلان‌های خصوصی', sub2: 'اعلان‌ها', kw: 'private خصوصی' },
     { cat: 'notifications', title: 'اعلان‌های گروه', sub2: 'اعلان‌ها', kw: 'group گروه' },
     { cat: 'notifications', title: 'اعلان‌های کانال', sub2: 'اعلان‌ها', kw: 'channel کانال' },
@@ -12411,6 +12426,7 @@ function renderSettingsPage(cat, sub, wrap) {
       else if (c === 'appearance') renderAppearancePage(body);
       else if (c === 'theme-builder') { if (window.VXIdentity && typeof window.VXIdentity.renderBuilder === 'function') window.VXIdentity.renderBuilder(body); else body.innerHTML = '<div class="placeholder">تم‌ساز در دسترس نیست.</div>'; }
       else if (c === 'ai') renderAiPage(body);
+      else if (c === 'my-bots') { if (window.VXBotCards && typeof window.VXBotCards.renderCreatorPage === 'function') window.VXBotCards.renderCreatorPage(body); else body.innerHTML = '<div class="placeholder">صفحهٔ ربات‌ها در دسترس نیست.</div>'; }
       else if (c === 'help') renderHelpPage(body);
       else if (c === 'logout') { logout(); return; }
       else body.innerHTML = '<div class="placeholder">این بخش در دسترس نیست.</div>';

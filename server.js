@@ -20,6 +20,8 @@ const ai = require('./ai');
 const aiFeatures = require('./server/ai-features');
 const prompts = require('./ai/prompts');
 const bots = require('./server/bots');
+const botWebhook = require('./server/bot-webhook');
+const { registerBotCardRoutes } = require('./server/bot-card-routes');
 const botChannels = require('./server/bot-channels');
 const entitlements = require('./server/entitlements');
 /* سقف‌های عددی از لایهٔ واحد entitlements خوانده می‌شوند؛ عدد پیش‌فرض فقط
@@ -270,6 +272,85 @@ function botApiKeys() { return Array.isArray(db.botApiKeys) ? db.botApiKeys : (d
 /* فروشگاه idempotency در حافظه است: ۲۴ ساعت، سقف ۵۰۰۰ کلید. */
 const botIdempotency = bots.createIdempotencyStore();
 
+/* ---------- پروفایل سازنده‌ی ربات + صف به‌روزرسانی‌ها (Stage 17 item 7) ---------- */
+function botProfiles() {
+  if (!db.botProfiles || typeof db.botProfiles !== 'object' || Array.isArray(db.botProfiles)) db.botProfiles = {};
+  return db.botProfiles;
+}
+function botProfileOf(username, { create = false } = {}) {
+  const all = botProfiles();
+  let p = all[username];
+  if ((!p || typeof p !== 'object' || Array.isArray(p)) && create) {
+    p = { owner: null, commands: [], webhookUrl: null, webhookSecret: null, createdAt: Date.now(), updatedAt: Date.now() };
+    all[username] = p;
+  }
+  return p && typeof p === 'object' && !Array.isArray(p) ? p : null;
+}
+function isBotManager(botUsername, user) {
+  if (!user) return false;
+  if (user.isAdmin) return true;
+  const p = botProfileOf(botUsername);
+  return !!(p && p.owner && p.owner === user.username);
+}
+function botUpdatesStore() {
+  if (!db.botUpdates || typeof db.botUpdates !== 'object' || Array.isArray(db.botUpdates)) db.botUpdates = {};
+  return db.botUpdates;
+}
+function botUpdateQueue(botUsername) {
+  const all = botUpdatesStore();
+  if (!Array.isArray(all[botUsername])) all[botUsername] = [];
+  return all[botUsername];
+}
+function deliverBotWebhook(botUsername, update) {
+  try {
+    const prof = botProfileOf(botUsername);
+    if (!prof || !prof.webhookUrl) return;
+    botWebhook.deliverWebhook(prof, update, { log: (m) => log.warn('bot-webhook', String(m).slice(0, 160)) }).catch(() => {});
+  } catch (e) { /* best-effort */ }
+}
+function enqueueBotUpdate(botUsername, update) {
+  if (!botUsername) return null;
+  const seq = (Number(db.botUpdateSeq) || 0) + 1;
+  db.botUpdateSeq = seq;
+  const rec = Object.assign({ update_id: seq, at: Date.now() }, update || {});
+  const q = botUpdateQueue(botUsername);
+  q.push(rec);
+  if (q.length > bots.LIMITS.updateQueueMax) q.splice(0, q.length - bots.LIMITS.updateQueueMax);
+  saveDB();
+  deliverBotWebhook(botUsername, rec);
+  return rec;
+}
+function publicBotProfile(username) {
+  const p = botProfileOf(username) || {};
+  return {
+    owner: p.owner || null,
+    commands: Array.isArray(p.commands) ? p.commands.map((c) => ({ name: c.name || c.command || '', description: c.description || '' })) : [],
+    webhookUrl: p.webhookUrl || null,
+    webhookConfigured: !!p.webhookUrl,
+    webhookSecretSet: !!p.webhookSecret,
+    createdAt: p.createdAt || null,
+    updatedAt: p.updatedAt || null,
+  };
+}
+function publicOwnedBot(u) {
+  return {
+    username: u.username,
+    displayName: u.displayName,
+    bio: u.bio || '',
+    avatar: u.avatar || null,
+    isBot: true,
+    createdAt: u.createdAt || null,
+    banned: !!u.banned,
+    profile: {
+      ...publicBotProfile(u.username),
+      // Owner-only view: the signing secret is shown so the creator can verify
+      // webhook deliveries. publicBotProfile() (used by admin listing) omits it.
+      webhookSecret: (botProfileOf(u.username) || {}).webhookSecret || null,
+    },
+    keys: botApiKeys().filter((k) => k.botUsername === u.username).map(bots.publicKeyRecord),
+  };
+}
+
 // فقط ادمین اصلی (شماره ثبت‌شده در ADMIN_PHONES) دسترسی‌های حساس را دارد
 function isOriginalAdmin(user) {
   if (!user || !user.isAdmin) return false;
@@ -325,6 +406,11 @@ function normalizeGroups() {
 if (!Array.isArray(db.aiDigestSchedules)) db.aiDigestSchedules = [];
   if (!db.savedMessages || typeof db.savedMessages !== 'object') db.savedMessages = {};
   if (!Array.isArray(db.botApiKeys)) db.botApiKeys = [];
+  if (!db.botProfiles || typeof db.botProfiles !== 'object' || Array.isArray(db.botProfiles)) db.botProfiles = {};
+  if (!db.botUpdates || typeof db.botUpdates !== 'object' || Array.isArray(db.botUpdates)) db.botUpdates = {};
+  if (!Number.isFinite(db.botUpdateSeq)) db.botUpdateSeq = 0;
+  if (!db.cardSubmissions || typeof db.cardSubmissions !== 'object' || Array.isArray(db.cardSubmissions)) db.cardSubmissions = {};
+  if (!db.miniAppResults || typeof db.miniAppResults !== 'object' || Array.isArray(db.miniAppResults)) db.miniAppResults = {};
   if (!db.docs || typeof db.docs !== 'object' || Array.isArray(db.docs)) db.docs = {};
   for (const k of ['feedPosts', 'feedLikes', 'feedBookmarks', 'feedReposts', 'feedFollows', 'feedBlocks', 'feedMutes']) {
     if (!Array.isArray(db[k])) db[k] = [];
@@ -1335,7 +1421,7 @@ if (LIVEKIT_WS_URL) {
       // URL نامعتبر — صرفاً ws: wss: را نگه دار
     }
   }
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'sha256-lcnobenJs5a2OIeMX42KZDSzEFLMj8Tb/BAA+jBv72k=' 'sha256-MjnHriIIh7vDrL3Sm8sEV2NFDv13jAfy+aMRbAev7gY=' 'sha256-Oa838a1i2OI5Yw/fatxKV/cXSV0WVLPN0zVoElvxHnU='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src " + connectSrc + "; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'sha256-lcnobenJs5a2OIeMX42KZDSzEFLMj8Tb/BAA+jBv72k=' 'sha256-MjnHriIIh7vDrL3Sm8sEV2NFDv13jAfy+aMRbAev7gY=' 'sha256-Oa838a1i2OI5Yw/fatxKV/cXSV0WVLPN0zVoElvxHnU='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src " + connectSrc + "; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(), payment=()');
   if (IS_PROD || req.secure || req.headers['x-forwarded-proto'] === 'https') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -1549,6 +1635,27 @@ app.use((req, res, next) => {
   const p = String(req.path || '').toLowerCase();
   if (/\/(\.git|\.env|node_modules|data\/db\.json|\.sessions\.json)(\/|$)/.test(p) || p.includes('..')) {
     return res.status(404).json({ error: 'پیدا نشد' });
+  }
+  next();
+});
+// Mini-apps are same-origin pages framed by the chat client inside a sandboxed
+// iframe (allow-scripts allow-forms, no allow-same-origin → opaque origin, no
+// access to cookies/localStorage/token). Only this path relaxes XFO/CSP framing
+// from DENY/none to SAMEORIGIN/self.
+app.use('/mini-apps', (req, res, next) => {
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  // The sandboxed iframe has an opaque origin, so its own scripts/stylesheets
+  // are treated as cross-origin subresources by CORP. Only these mini-app
+  // assets (plus the shared theme tokens/fonts they load) opt out of CORP.
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  const csp = res.getHeader('Content-Security-Policy');
+  if (typeof csp === 'string') res.setHeader('Content-Security-Policy', csp.replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+  next();
+});
+app.use((req, res, next) => {
+  const p = req.path || '';
+  if (p === '/tg/tokens.css' || p === '/font-face.css' || p.startsWith('/fonts/')) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   }
   next();
 });
@@ -3704,6 +3811,7 @@ app.get('/api/user/:username', auth, (req, res) => {
   const ctx = req.user.username === target.username ? 'self' : (req.user.isAdmin ? 'adminFull' : 'public');
   const u = projectUserFor(req.user.username, target, { context: ctx, viewerIsAdmin: !!req.user.isAdmin });
   if (!u) return res.status(404).json({ error: 'کاربر یافت نشد' });
+  if (target.isBot) { const prof = botProfileOf(target.username); u.botOwner = (prof && prof.owner) || null; }
   res.json({ u });
 });
 
@@ -7365,6 +7473,41 @@ function projectContactFor(forWhom, contact) {
   }
   return c;
 }
+/* Per-viewer projection of a bot card: strips other users' callback/form state
+   and attaches only the viewer's own state. */
+function publicCardView(card, forWhom, msgId) {
+  if (!card || typeof card !== 'object' || Array.isArray(card)) return card;
+  const out = {};
+  for (const k of Object.keys(card)) {
+    if (k === 'callbacks' || k === 'formSubmitted' || k === 'myCallback' || k === 'form' || k === 'poll' || k === 'buttons') continue;
+    out[k] = card[k];
+  }
+  if (card.poll && typeof card.poll === 'object') {
+    out.poll = {
+      question: card.poll.question,
+      options: Array.isArray(card.poll.options) ? card.poll.options.slice() : [],
+      votes: (card.poll.votes && typeof card.poll.votes === 'object' && !Array.isArray(card.poll.votes)) ? { ...card.poll.votes } : {},
+    };
+  }
+  if (card.form && typeof card.form === 'object') {
+    out.form = {
+      title: card.form.title,
+      fields: Array.isArray(card.form.fields) ? card.form.fields.map((f) => ({ ...f, ...(Array.isArray(f.options) ? { options: f.options.slice() } : {}) })) : [],
+    };
+    const subs = msgId && db.cardSubmissions && db.cardSubmissions[msgId];
+    out.form.submitted = !!(forWhom && subs && subs[forWhom]);
+  }
+  if (Array.isArray(card.buttons)) {
+    out.buttons = card.buttons.map((b, index) => ({ ...b, index }));
+  }
+  if (forWhom && card.callbacks && typeof card.callbacks === 'object' && card.callbacks[forWhom]) {
+    const cb = card.callbacks[forWhom];
+    out.myCallback = { index: cb.index, at: cb.at };
+  }
+  const wr = msgId && db.miniAppResults && db.miniAppResults[msgId] && db.miniAppResults[msgId][forWhom];
+  if (wr) out.myWebapp = { app: wr.app, data: wr.data, at: wr.at };
+  return out;
+}
 function enrichMsg(m, forWhom) {
   const u = db.users.find((x) => x.username === m.from);
   const { hiddenFor: _hf, ...pub } = m;
@@ -7380,6 +7523,7 @@ function enrichMsg(m, forWhom) {
     if (orig && !canSeeField(forWhom, orig, 'forwards')) { out.fwdFrom = ''; out.fwdHidden = true; }
   }
   if (out.kind === 'contact' && out.contact) out.contact = projectContactFor(forWhom, out.contact);
+  if (out.kind === 'card' && out.card) out.card = publicCardView(m.card, forWhom, m.id);
   return out;
 }
 // بهینه: map کاربران برای enrichMsg سریع
@@ -7405,6 +7549,7 @@ function enrichMsgBatch(messages, forWhom) {
       if (orig && !canSeeField(forWhom, orig, 'forwards')) { out.fwdFrom = ''; out.fwdHidden = true; }
     }
     if (out.kind === 'contact' && out.contact) out.contact = projectContactFor(forWhom, out.contact);
+    if (out.kind === 'card' && out.card) out.card = publicCardView(m.card, forWhom, m.id);
     return out;
   });
 }
@@ -8645,6 +8790,7 @@ app.get('/api/admin/bots', auth, (req, res) => {
     createdAt: u.createdAt || null,
     banned: !!u.banned,
     channels: db.groups.filter((g) => g.owner === u.username).map((g) => ({ id: g.id, name: g.name, username: g.username || null, type: g.type, category: g.category || null })),
+    profile: publicBotProfile(u.username),
     keys: botApiKeys().filter((k) => k.botUsername === u.username).map(bots.publicKeyRecord),
   }));
   res.json({ bots: out });
@@ -8679,6 +8825,10 @@ app.post('/api/admin/bots', auth, (req, res) => {
     profileBg: null,
   };
   db.users.push(bot);
+  const prof = botProfileOf(username, { create: true });
+  prof.owner = req.user.username;
+  prof.commands = bots.validateCommands(body.commands || []);
+  prof.updatedAt = Date.now();
   const { raw, rec } = mintBotKey(username, body.keyLabel);
   saveDB();
   pushUsers();
@@ -8826,6 +8976,40 @@ app.post('/api/bot/post', botAuth, async (req, res) => {
   const result = { messageId: msg.id, roomId, time: msg.time };
   if (post.idempotencyKey) botIdempotency.set(bot.username, post.idempotencyKey, result);
   res.status(201).json({ ok: true, ...result });
+});
+
+// ---------- ربات‌های سازنده + پیام‌های کارتی + مینی‌اپ‌ها (Stage 17 item 7) ----------
+registerBotCardRoutes(app, {
+  bots,
+  getDb: () => db,
+  saveDB,
+  broadcast,
+  pushUsers,
+  auth,
+  botAuth,
+  authRateOk,
+  canAccess,
+  findMsg,
+  findGroup,
+  memberOf,
+  isGroupAdmin,
+  botProfileOf,
+  isBotManager,
+  publicOwnedBot,
+  publicCardView,
+  mintBotKey,
+  botApiKeys,
+  botIdempotency,
+  enqueueBotUpdate,
+  botUpdateQueue,
+  ingestImage: (imageUrl, opts) => bots.ingestRemoteImage(imageUrl, {
+    uploadDir: UPLOAD_DIR,
+    durableUpload: (buf, filename, ct) => durableUpload(buf, filename, ct),
+    ...(opts || {}),
+  }),
+  nextUid,
+  reservedUsernames: RESERVED_USERNAMES,
+  historyLimit: HISTORY_LIMIT,
 });
 
 // ---------- وضعیت چت‌ها: بایگانی / سنجاق ----------
@@ -9140,6 +9324,8 @@ function broadcast(obj, exceptWs) {
     let payload = obj;
     if (obj && obj.type === 'message' && obj.message) {
       payload = { ...obj, message: enrichMsg(obj.message, viewer) };
+    } else if (obj && obj.type === 'message-updated' && obj.card) {
+      payload = { ...obj, card: publicCardView(obj.card, viewer, obj.id) };
     }
     wsSend(info.ws, payload);
   }

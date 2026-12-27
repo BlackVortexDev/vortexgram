@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>تقسیم هزینه — VortexGram</title>
+  <link rel="stylesheet" href="/tg/tokens.css?v=10" />
+  <link rel="stylesheet" href="/mini-apps/mini-app.css?v=1" />
+</head>
+<body>
+  <main class="vx-ma" data-app="expense">
+    <header class="vx-ma-head">
+      <div>
+        <h1 class="vx-ma-title">تقسیم هزینه</h1>
+        <p class="vx-ma-sub">هزینه را بین افراد به‌طور مساوی تقسیم کن.</p>
+      </div>
+      <button type="button" class="vx-ma-close" data-ma-close aria-label="بستن">×</button>
+    </header>
+    <section class="vx-ma-card">
+      <label class="vx-ma-label" for="exp-title">عنوان هزینه
+        <input id="exp-title" class="vx-ma-input" type="text" maxlength="120" placeholder="مثلاً: شام دورهمی" />
+      </label>
+      <label class="vx-ma-label" for="exp-total">مبلغ کل
+        <input id="exp-total" class="vx-ma-input" type="number" min="0" step="1000" inputmode="decimal" placeholder="مثلاً: 500000" />
+      </label>
+      <div>
+        <p class="vx-ma-note">افراد (۲ تا ۲۰ نفر)</p>
+        <div class="vx-ma-list" id="exp-people"></div>
+        <button type="button" class="vx-ma-btn ghost" id="exp-add" style="margin-top:8px">افزودن نفر</button>
+      </div>
+      <div class="vx-ma-result" id="exp-summary" hidden></div>
+      <button type="button" class="vx-ma-btn" id="exp-submit" disabled>ثبت تقسیم هزینه</button>
+      <div class="vx-ma-result" id="ma-result" hidden></div>
+    </section>
+  </main>
+  <script src="/mini-apps/mini-app.js?v=1"></script>
+  <script src="/mini-apps/expense.js?v=1"></script>
+</body>
+</html>

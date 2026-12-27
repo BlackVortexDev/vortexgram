@@ -156,13 +156,18 @@ function pinnedLookup(addresses) {
 
 function startRequest(url, options = {}) {
   const transport = String(url).startsWith('https:') ? https : http;
+  const method = String(options.method || 'GET').toUpperCase();
+  const reqOptions = { ...options, method };
+  delete reqOptions.body;
   return new Promise((resolve, reject) => {
-    const request = transport.get(url, options, resolve);
+    const request = transport.request(url, reqOptions, resolve);
     request.on('timeout', () => {
       request.destroy(new Error('timeout'));
       reject(new Error('timeout'));
     });
     request.on('error', reject);
+    if (options.body !== undefined && options.body !== null) request.write(options.body);
+    request.end();
   });
 }
 
@@ -171,6 +176,8 @@ async function fetchPublicUrl(startUrl, options = {}) {
     maxRedirects = 3,
     timeoutMs = 3000,
     headers = {},
+    method = 'GET',
+    body,
     lookup = dns.promises.lookup,
     request = startRequest,
   } = options;
@@ -186,7 +193,10 @@ async function fetchPublicUrl(startUrl, options = {}) {
     const port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
     if (!ALLOWED_PORTS.has(port)) throw new Error('bad request port');
     const addresses = await lookupPublicAddresses(parsed.hostname, lookup);
-    const response = await request(url, { headers, timeout: timeoutMs, timeoutMs, lookup: pinnedLookup(addresses) });
+    const reqOpts = { headers, timeout: timeoutMs, timeoutMs, lookup: pinnedLookup(addresses) };
+    if (method && String(method).toUpperCase() !== 'GET') reqOpts.method = String(method).toUpperCase();
+    if (body !== undefined && body !== null) reqOpts.body = body;
+    const response = await request(url, reqOpts);
     const location = response && response.headers ? response.headers.location : null;
     if (REDIRECT_STATUSES.has(response.statusCode) && location && hops < maxRedirects) {
       try {

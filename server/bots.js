@@ -57,7 +57,32 @@ const LIMITS = {
   // per-bot posting budget
   rateMax: 30,
   rateWindowMs: 60 * 1000,
+  // card messages (Stage 17 item 7)
+  cardRateMax: 30,
+  cardBytesMax: 16 * 1024,
+  cardTitleMax: 120,
+  cardTextMax: 2000,
+  cardImageUrlMax: 2048,
+  cardUrlMax: 1024,
+  cardButtonsMax: 8,
+  cardButtonLabelMax: 40,
+  cardCallbackDataMax: 128,
+  cardFormMax: 8,
+  cardFormLabelMax: 80,
+  cardFormValueMax: 1000,
+  cardFormOptionsMax: 10,
+  webhookUrlMax: 2048,
+  commandsMax: 20,
+  commandNameMax: 32,
+  commandDescMax: 80,
+  updateQueueMax: 100,
 };
+
+// Mini-apps bundled with the client. Webapp buttons may only reference these;
+// arbitrary URLs are never loaded into the sandboxed iframe.
+const MINI_APPS = new Set(['poll', 'expense', 'calendar']);
+const CARD_BUTTON_TYPES = new Set(['callback', 'link', 'webapp']);
+const CARD_FORM_TYPES = new Set(['text', 'textarea', 'number', 'select', 'email']);
 
 const AI_LABEL = 'تولید شده با هوش مصنوعی';
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
@@ -126,6 +151,21 @@ function cleanText(v, max) {
 function cleanLine(v, max) {
   // single-line field (display names, titles, labels): newlines are not allowed
   return cleanText(v, max).replace(/\n+/g, ' ').trim();
+}
+
+// Card fields are plain text only: strip HTML tags and any leftover angle
+// brackets *before* length-capping so a malicious bot cannot persist markup.
+// The client also renders every field through textContent (defense in depth).
+function stripMarkup(s) {
+  return String(s == null ? '' : s).replace(/<[^>]*>/g, '').replace(/[<>]/g, '');
+}
+function cardText(v, max) {
+  const src = stripMarkup(v);
+  return cleanText(src, max * 2).slice(0, max).trim();
+}
+function cardLine(v, max) {
+  const src = stripMarkup(v);
+  return cleanLine(src, max * 2).slice(0, max).trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -382,6 +422,217 @@ function validatePost(body) {
 }
 
 // ---------------------------------------------------------------------------
+// Card message validation (Stage 17 item 7)
+// ---------------------------------------------------------------------------
+/**
+ * Validate + normalize a bot card payload.
+ * Returns { ok:true, card } or { ok:false, status, error }.
+ *
+ * The output is a plain object with only allow-listed keys. Every string is
+ * control/bidi-stripped and markup-stripped; URLs are http(s) only and reject
+ * private literal hosts; webapp buttons are limited to bundled mini-app ids.
+ */
+function validateCard(input) {
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : null;
+  if (!raw) return { ok: false, status: 400, error: 'card الزامی است (شیء JSON)' };
+
+  const card = {};
+
+  const title = cardLine(raw.title, LIMITS.cardTitleMax);
+  if (title) card.title = title;
+  let text = cardText(raw.text !== undefined ? raw.text : raw.description, LIMITS.cardTextMax);
+  if (text) card.text = text;
+
+  if (raw.imageUrl !== undefined && raw.imageUrl !== null && String(raw.imageUrl).trim() !== '') {
+    const u = safePublicUrl(raw.imageUrl, { maxLen: LIMITS.cardImageUrlMax });
+    if (!u || u.error) return { ok: false, status: 400, error: 'تصویر کارت نامعتبر است: ' + ((u && u.error) || '') };
+    if (/\.svg$/i.test(u.pathname || '')) return { ok: false, status: 400, error: 'تصویر SVG برای کارت مجاز نیست' };
+    card.imageUrl = u.toString();
+  }
+
+  if (raw.poll !== undefined && raw.poll !== null) {
+    const p = raw.poll && typeof raw.poll === 'object' && !Array.isArray(raw.poll) ? raw.poll : {};
+    const question = cardLine(p.question, LIMITS.pollQuestionMax);
+    if (!question) return { ok: false, status: 400, error: 'پرسش نظرسنجی الزامی است' };
+    const options = [];
+    for (const o of (Array.isArray(p.options) ? p.options : [])) {
+      const v = cardLine(o, LIMITS.pollOptionMax);
+      if (v) options.push(v);
+      if (options.length >= LIMITS.pollOptionMaxCount) break;
+    }
+    if (options.length < 2) return { ok: false, status: 400, error: 'نظرسنجی حداقل به دو گزینه نیاز دارد' };
+    card.poll = { question, options, votes: {} };
+  }
+
+  if (raw.form !== undefined && raw.form !== null) {
+    const f = raw.form && typeof raw.form === 'object' && !Array.isArray(raw.form) ? raw.form : {};
+    const formTitle = cardLine(f.title, LIMITS.cardTitleMax) || 'فرم';
+    const fields = [];
+    const seen = new Set();
+    for (const rf of (Array.isArray(f.fields) ? f.fields : [])) {
+      if (!rf || typeof rf !== 'object') continue;
+      const label = cardLine(rf.label, LIMITS.cardFormLabelMax);
+      if (!label) continue;
+      let type = cleanLine(rf.type, 16).toLowerCase() || 'text';
+      if (!CARD_FORM_TYPES.has(type)) type = 'text';
+      let name = cleanLine(rf.name || rf.id, 24).toLowerCase().replace(/[^a-z0-9_]/g, '');
+      if (!name || !/^[a-z]/.test(name)) name = 'f' + (fields.length + 1);
+      while (seen.has(name)) name = name.slice(0, 20) + '_' + (fields.length + 1);
+      seen.add(name);
+      const field = { name, label, type, required: !!rf.required };
+      if (type === 'select') {
+        const opts = [];
+        for (const o of (Array.isArray(rf.options) ? rf.options : [])) {
+          const v = cardLine(o, LIMITS.pollOptionMax);
+          if (v) opts.push(v);
+          if (opts.length >= LIMITS.cardFormOptionsMax) break;
+        }
+        if (opts.length < 2) return { ok: false, status: 400, error: 'فیلد انتخابی حداقل به دو گزینه نیاز دارد' };
+        field.options = opts;
+      }
+      fields.push(field);
+      if (fields.length >= LIMITS.cardFormMax) break;
+    }
+    if (!fields.length) return { ok: false, status: 400, error: 'فرم حداقل به یک فیلد نیاز دارد' };
+    card.form = { title: formTitle, fields };
+  }
+
+  if (raw.buttons !== undefined && raw.buttons !== null) {
+    if (!Array.isArray(raw.buttons)) return { ok: false, status: 400, error: 'buttons باید آرایه باشد' };
+    if (raw.buttons.length > LIMITS.cardButtonsMax) return { ok: false, status: 400, error: 'حداکثر ' + LIMITS.cardButtonsMax + ' دکمه مجاز است' };
+    const buttons = [];
+    for (const rb of raw.buttons) {
+      if (!rb || typeof rb !== 'object') continue;
+      const label = cardLine(rb.label || rb.text, LIMITS.cardButtonLabelMax);
+      if (!label) return { ok: false, status: 400, error: 'برچسب دکمه الزامی است' };
+      let type = cleanLine(rb.type, 16).toLowerCase();
+      if (!type) type = rb.url ? 'link' : ((rb.app || rb.miniApp) ? 'webapp' : 'callback');
+      if (!CARD_BUTTON_TYPES.has(type)) return { ok: false, status: 400, error: 'نوع دکمه نامعتبر است' };
+      if (type === 'callback') {
+        const data = cardLine(rb.data !== undefined ? rb.data : (rb.callbackData !== undefined ? rb.callbackData : rb.value), LIMITS.cardCallbackDataMax);
+        if (!data) return { ok: false, status: 400, error: 'دکمهٔ callback به data نیاز دارد' };
+        buttons.push({ type, label, data });
+      } else if (type === 'link') {
+        const u = safePublicUrl(rb.url, { maxLen: LIMITS.cardUrlMax });
+        if (!u || u.error) return { ok: false, status: 400, error: 'لینک دکمه نامعتبر است' };
+        buttons.push({ type, label, url: u.toString() });
+      } else {
+        const app = cleanLine(rb.app || rb.miniApp || rb.webApp, 24).toLowerCase();
+        if (!MINI_APPS.has(app)) return { ok: false, status: 400, error: 'مینی‌اپ درخواستی در فهرست مجاز نیست' };
+        buttons.push({ type, label, app });
+      }
+      if (buttons.length >= LIMITS.cardButtonsMax) break;
+    }
+    if (buttons.length) card.buttons = buttons;
+  }
+
+  // Reject unknown/extra top-level keys? We simply never copy them: output is
+  // built from allow-listed fields only. Require at least one visible field.
+  if (!card.title && !card.text && !card.imageUrl && !card.poll && !card.form && !card.buttons) {
+    return { ok: false, status: 400, error: 'کارت خالی است' };
+  }
+
+  if (Buffer.byteLength(JSON.stringify(card), 'utf8') > LIMITS.cardBytesMax) {
+    return { ok: false, status: 400, error: 'حجم کارت از حد مجاز بیشتر است' };
+  }
+  return { ok: true, card };
+}
+
+/** Validate command settings for the creator page. Returns cleaned list. */
+function validateCommands(list) {
+  const out = [];
+  const seen = new Set();
+  for (const item of (Array.isArray(list) ? list : [])) {
+    const rawName = (item && typeof item === 'object') ? (item.name || item.command) : item;
+    const name = cleanLine(rawName, LIMITS.commandNameMax * 2).replace(/^\//, '').toLowerCase().slice(0, LIMITS.commandNameMax);
+    if (!/^[a-z0-9_]{1,32}$/.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    const desc = cardLine(item && item.description, LIMITS.commandDescMax);
+    out.push({ name, description: desc || '' });
+    if (out.length >= LIMITS.commandsMax) break;
+  }
+  return out;
+}
+
+/** Validate + sanitize user-submitted card form values against the card schema. */
+function validateFormValues(form, input) {
+  if (!form || !Array.isArray(form.fields)) return { ok: false, status: 404, error: 'فرم یافت نشد' };
+  const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const out = {};
+  for (const field of form.fields) {
+    if (!field || !field.name) continue;
+    const raw = src[field.name];
+    const empty = raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '');
+    if (empty) {
+      if (field.required) return { ok: false, status: 400, error: 'فیلد «' + field.label + '» الزامی است' };
+      continue;
+    }
+    if (field.type === 'number') {
+      const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+      if (!Number.isFinite(n)) return { ok: false, status: 400, error: 'مقدار «' + field.label + '» باید عدد باشد' };
+      out[field.name] = n;
+    } else if (field.type === 'select') {
+      const v = cardLine(raw, LIMITS.cardFormValueMax);
+      if (!Array.isArray(field.options) || !field.options.includes(v)) {
+        return { ok: false, status: 400, error: 'انتخاب «' + field.label + '» نامعتبر است' };
+      }
+      out[field.name] = v;
+    } else if (field.type === 'email') {
+      const v = cardLine(raw, 254);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return { ok: false, status: 400, error: 'ایمیل «' + field.label + '» نامعتبر است' };
+      out[field.name] = v;
+    } else {
+      const v = cardText(raw, LIMITS.cardFormValueMax);
+      if (field.required && !v) return { ok: false, status: 400, error: 'فیلد «' + field.label + '» الزامی است' };
+      if (v) out[field.name] = v;
+    }
+  }
+  return { ok: true, values: out };
+}
+
+/** Sanitize structured data posted by a sandboxed mini-app. */
+function sanitizeWebappData(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: 'داده نامعتبر است' };
+  const out = {};
+  let count = 0;
+  const cleanValue = (v, depth) => {
+    if (v === null) return null;
+    if (typeof v === 'string') return cardText(v, LIMITS.cardFormValueMax);
+    if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+    if (typeof v === 'boolean') return v;
+    if (depth <= 0) return undefined;
+    if (Array.isArray(v)) {
+      const arr = [];
+      for (const item of v.slice(0, 50)) {
+        const c = cleanValue(item, depth - 1);
+        if (c !== undefined) arr.push(c);
+      }
+      return arr;
+    }
+    if (typeof v === 'object') {
+      const obj = {};
+      for (const rawKey of Object.keys(v).slice(0, 20)) {
+        const key = String(rawKey).replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40);
+        if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+        const c = cleanValue(v[rawKey], depth - 1);
+        if (c !== undefined) obj[key] = c;
+      }
+      return obj;
+    }
+    return undefined;
+  };
+  for (const rawKey of Object.keys(input).slice(0, 40)) {
+    const key = String(rawKey).replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40);
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const c = cleanValue(input[rawKey], 2);
+    if (c !== undefined) { out[key] = c; count++; }
+  }
+  if (!count) return { ok: false, error: 'داده خالی است' };
+  if (Buffer.byteLength(JSON.stringify(out), 'utf8') > LIMITS.cardBytesMax) return { ok: false, error: 'حجم داده از حد مجاز بیشتر است' };
+  return { ok: true, data: out };
+}
+
+// ---------------------------------------------------------------------------
 // Idempotency store
 // ---------------------------------------------------------------------------
 /**
@@ -446,6 +697,16 @@ module.exports = {
   LIMITS,
   AI_LABEL,
   POLL_KINDS,
+  MINI_APPS,
+  CARD_BUTTON_TYPES,
+  CARD_FORM_TYPES,
+  validateCard,
+  validateCommands,
+  validateFormValues,
+  sanitizeWebappData,
+  stripMarkup,
+  cardText,
+  cardLine,
   generateKey,
   hashKey,
   parseKey,

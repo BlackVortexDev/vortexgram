@@ -1,0 +1,902 @@
+/* VortexGram — bot card renderer, mini-app glass sheet, creator bots page
+   (Stage 17 item 7). Classic script loaded after app.js.
+
+   Security notes
+   --------------
+   * Every card field is rendered through document.createTextNode/textContent;
+     no card value ever touches innerHTML. Links are http(s)-only and open with
+     rel="noopener noreferrer".
+   * Mini-apps run in a sandboxed iframe WITHOUT allow-same-origin (opaque
+     origin, no cookies/localStorage/token access). Parent listens only for
+     the allow-listed `vx-miniapp-*` messages, requires event.source to be the
+     iframe's contentWindow, and sanitizes every submitted payload.
+   * The API key returned by POST /api/bots or rotate-key is displayed once in
+     a modal and never stored in localStorage. */
+(function () {
+  'use strict';
+
+  var MINI_APPS = {
+    poll: { title: 'نظرسنجی سریع', sub: 'ساخت نظرسنجی و ارسال برای ربات' },
+    expense: { title: 'تقسیم هزینه', sub: 'تقسیم مساوی هزینه بین افراد' },
+    calendar: { title: 'رویداد و تقویم', sub: 'ثبت رویداد با تاریخ و یادآور' }
+  };
+  var ALLOWED_MESSAGES = ['vx-miniapp-ready', 'vx-miniapp-submit', 'vx-miniapp-close', 'vx-miniapp-resize'];
+  var ALLOWED_MSG = {};
+  ALLOWED_MESSAGES.forEach(function (t) { ALLOWED_MSG[t] = true; });
+  var IFRAME_SANDBOX = 'allow-scripts allow-forms';
+
+  function st() {
+    try { if (typeof state !== 'undefined' && state) return state; } catch (e) {}
+    try { return window.state || {}; } catch (e) { return {}; }
+  }
+  function token() {
+    try { var t = localStorage.getItem('ft_token'); if (t) return t; } catch (e) {}
+    return (st() && st().token) || '';
+  }
+  function toastMsg(m) {
+    try { if (typeof toast === 'function') { toast(String(m)); return; } } catch (e) {}
+    try { if (typeof window.toastMsg === 'function') window.toastMsg(String(m)); } catch (e) {}
+  }
+  function meName() { var s = st(); return (s && s.me && s.me.username) || ''; }
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function clear(node) { while (node && node.firstChild) node.removeChild(node.firstChild); return node; }
+  function currentTheme() {
+    try {
+      var t = document.documentElement.getAttribute('data-theme');
+      if (t === 'day' || t === 'light' || t === 'ios') return 'day';
+      if (t) return 'night';
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'day' : 'night';
+    } catch (e) { return 'night'; }
+  }
+
+  function postJson(path, body) {
+    return fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
+      body: JSON.stringify(body || {})
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error((d && d.error) || 'درخواست ناموفق بود');
+        return d;
+      });
+    });
+  }
+  function getJson(path) {
+    return fetch(path, { headers: { Authorization: 'Bearer ' + token() } }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error((d && d.error) || 'درخواست ناموفق بود');
+        return d;
+      });
+    });
+  }
+  function sendJson(method, path, body) {
+    return fetch(path, {
+      method: method,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
+      body: JSON.stringify(body || {})
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error((d && d.error) || 'درخواست ناموفق بود');
+        return d;
+      });
+    });
+  }
+
+  function validImageUrl(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return false;
+    if (s.indexOf('/uploads/') === 0) return true;
+    return /^https?:\/\//i.test(s);
+  }
+  function safeHttpUrl(raw) {
+    var s = String(raw || '').trim();
+    if (!/^https?:\/\//i.test(s)) return '';
+    try { var u = new URL(s); if (u.protocol === 'http:' || u.protocol === 'https:') return u.toString(); } catch (e) {}
+    return '';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Card renderer                                                       */
+  /* ------------------------------------------------------------------ */
+
+  function setDisabled(scope, on) {
+    if (!scope) return;
+    scope.querySelectorAll('button').forEach(function (b) { b.disabled = !!on || b.dataset.done === '1'; });
+  }
+
+  function pollEl(msgId, roomId, card) {
+    var poll = card.poll;
+    var wrap = el('div', 'vx-bcard-poll');
+    wrap.appendChild(el('div', 'vx-bcard-q', poll.question || ''));
+    var votes = (poll.votes && typeof poll.votes === 'object' && !Array.isArray(poll.votes)) ? poll.votes : {};
+    var counts = poll.options.map(function () { return 0; });
+    var total = 0;
+    Object.keys(votes).forEach(function (u) {
+      var v = Number(votes[u]);
+      if (Number.isInteger(v) && v >= 0 && v < counts.length) { counts[v]++; total++; }
+    });
+    var mine = votes[meName()];
+    var opts = el('div', 'vx-bcard-opts');
+    poll.options.forEach(function (label, i) {
+      var btn = el('button', 'vx-bcard-opt');
+      btn.type = 'button';
+      if (Number(mine) === i) { btn.classList.add('is-voted'); btn.setAttribute('aria-pressed', 'true'); }
+      var pct = total ? Math.round(counts[i] * 100 / total) : 0;
+      var fill = el('span', 'vx-bcard-opt-fill');
+      fill.style.width = pct + '%';
+      btn.appendChild(fill);
+      btn.appendChild(el('span', 'vx-bcard-opt-label', label));
+      btn.appendChild(el('span', 'vx-bcard-opt-meta', counts[i] ? (String(counts[i]) + ' · ' + pct + '٪') : ''));
+      btn.addEventListener('click', function () {
+        if (btn.dataset.busy === '1') return;
+        btn.dataset.busy = '1';
+        setDisabled(wrap, true);
+        postJson('/api/card/vote', { roomId: roomId, msgId: msgId, option: i })
+          .then(function (d) {
+            if (d && d.card) applyCardUpdate(msgId, roomId, d.card);
+            else setDisabled(wrap, false);
+          })
+          .catch(function (err) { setDisabled(wrap, false); toastMsg(err.message || 'خطا'); });
+      });
+      opts.appendChild(btn);
+    });
+    wrap.appendChild(opts);
+    wrap.appendChild(el('div', 'vx-bcard-poll-foot', total ? ('مجموع رأی‌ها: ' + total) : 'هنوز رأیی ثبت نشده'));
+    return wrap;
+  }
+
+  function showFormErr(node, text) {
+    node.hidden = false;
+    node.textContent = text;
+  }
+
+  function formEl(msgId, roomId, card) {
+    var form = card.form;
+    var wrap = el('div', 'vx-bcard-form');
+    if (form.title) wrap.appendChild(el('div', 'vx-bcard-form-title', form.title));
+    if (form.submitted) {
+      wrap.appendChild(el('div', 'vx-bcard-form-done', '✓ فرم ارسال شد'));
+      return wrap;
+    }
+    var inputs = [];
+    form.fields.forEach(function (f) {
+      var lab = el('label', 'vx-bcard-field');
+      lab.appendChild(document.createTextNode(String(f.label || f.name || '')));
+      var input;
+      if (f.type === 'select' && Array.isArray(f.options) && f.options.length) {
+        input = document.createElement('select');
+        input.className = 'vx-bcard-select';
+        if (!f.required) {
+          var o0 = document.createElement('option');
+          o0.value = '';
+          o0.textContent = '— انتخاب کنید —';
+          input.appendChild(o0);
+        }
+        f.options.forEach(function (o) {
+          var op = document.createElement('option');
+          op.value = String(o);
+          op.textContent = String(o);
+          input.appendChild(op);
+        });
+      } else if (f.type === 'textarea') {
+        input = document.createElement('textarea');
+        input.className = 'vx-bcard-textarea';
+        input.maxLength = 1000;
+      } else {
+        input = document.createElement('input');
+        input.className = 'vx-bcard-input';
+        input.type = f.type === 'number' ? 'number' : (f.type === 'email' ? 'email' : 'text');
+        if (f.type === 'email') input.dir = 'ltr';
+        if (f.type === 'number') input.inputMode = 'decimal';
+        if (f.type !== 'number') input.maxLength = 1000;
+      }
+      input.name = String(f.name || '');
+      input.required = !!f.required;
+      lab.appendChild(input);
+      inputs.push({ field: f, input: input });
+      wrap.appendChild(lab);
+    });
+    var msg = el('div', 'vx-bcard-hint');
+    msg.hidden = true;
+    msg.setAttribute('role', 'alert');
+    var submit = el('button', 'vx-bcard-btn is-primary', 'ارسال فرم');
+    submit.type = 'button';
+    submit.addEventListener('click', function () {
+      if (submit.dataset.busy === '1') return;
+      var values = {};
+      for (var i = 0; i < inputs.length; i++) {
+        var f = inputs[i].field;
+        var input = inputs[i].input;
+        var v = String(input.value == null ? '' : input.value).trim();
+        if (!v) {
+          if (f.required) { showFormErr(msg, 'فیلد «' + (f.label || f.name) + '» الزامی است'); try { input.focus(); } catch (e) {} return; }
+          continue;
+        }
+        if (f.type === 'number') {
+          var n = Number(v);
+          if (!Number.isFinite(n)) { showFormErr(msg, 'عدد نامعتبر در «' + (f.label || f.name) + '»'); return; }
+          values[f.name] = n;
+        } else {
+          values[f.name] = v;
+        }
+      }
+      submit.dataset.busy = '1';
+      submit.disabled = true;
+      msg.hidden = true;
+      postJson('/api/card/form', { roomId: roomId, msgId: msgId, values: values })
+        .then(function (d) { if (d && d.card) applyCardUpdate(msgId, roomId, d.card); else { submit.dataset.busy = ''; submit.disabled = false; } })
+        .catch(function (err) { submit.dataset.busy = ''; submit.disabled = false; showFormErr(msg, err.message || 'خطا'); });
+    });
+    wrap.appendChild(msg);
+    wrap.appendChild(submit);
+    return wrap;
+  }
+
+  function buttonsEl(msgId, roomId, m, card) {
+    var wrap = el('div', 'vx-bcard-buttons');
+    card.buttons.forEach(function (b, idx) {
+      if (!b || typeof b !== 'object') return;
+      var index = Number.isInteger(b.index) ? b.index : idx;
+      var label = String(b.label || '');
+      if (b.type === 'link') {
+        var url = safeHttpUrl(b.url);
+        var a = el('a', 'vx-bcard-btn', label);
+        if (url) {
+          a.href = url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          wrap.appendChild(a);
+        }
+        return;
+      }
+      if (b.type === 'webapp') {
+        var app = String(b.app || '').toLowerCase();
+        if (!MINI_APPS[app]) return;
+        var wb = el('button', 'vx-bcard-btn', label);
+        wb.type = 'button';
+        wb.dataset.app = app;
+        if (card.myWebapp && card.myWebapp.app === app) {
+          wb.classList.add('is-done');
+          wb.appendChild(document.createTextNode(' ✓'));
+        }
+        wb.addEventListener('click', function () {
+          openMiniApp(app, { msgId: msgId, roomId: roomId, card: card, from: m && m.from });
+        });
+        wrap.appendChild(wb);
+        return;
+      }
+      if (b.type !== 'callback') return;
+      var cb = el('button', 'vx-bcard-btn', label);
+      cb.type = 'button';
+      cb.dataset.index = String(index);
+      if (card.myCallback && Number(card.myCallback.index) === index) {
+        cb.classList.add('is-done');
+        cb.appendChild(document.createTextNode(' ✓'));
+      }
+      cb.addEventListener('click', function () {
+        if (cb.dataset.busy === '1') return;
+        cb.dataset.busy = '1';
+        cb.disabled = true;
+        postJson('/api/card/callback', { roomId: roomId, msgId: msgId, index: index, data: b.data })
+          .then(function (d) {
+            if (d && d.card) applyCardUpdate(msgId, roomId, d.card);
+            else { cb.disabled = false; cb.dataset.busy = ''; }
+          })
+          .catch(function (err) { cb.disabled = false; cb.dataset.busy = ''; toastMsg(err.message || 'خطا'); });
+      });
+      wrap.appendChild(cb);
+    });
+    return wrap;
+  }
+
+  function render(m) {
+    var card = (m && m.card && typeof m.card === 'object') ? m.card : {};
+    var msgId = (m && m.id) || '';
+    var roomId = (m && m.roomId) || ((st() && st().room) || '');
+    var root = el('div', 'vx-bcard');
+    root.dataset.msgId = msgId;
+
+    if (card.title) root.appendChild(el('div', 'vx-bcard-title', card.title));
+    if (card.text) root.appendChild(el('div', 'vx-bcard-text', card.text));
+
+    if (card.imageUrl && validImageUrl(card.imageUrl)) {
+      var fig = el('figure', 'vx-bcard-media');
+      var img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.addEventListener('error', function () { fig.hidden = true; });
+      img.src = card.imageUrl;
+      fig.appendChild(img);
+      root.appendChild(fig);
+    }
+
+    if (card.poll && Array.isArray(card.poll.options) && card.poll.options.length >= 2) {
+      root.appendChild(pollEl(msgId, roomId, card));
+    }
+    if (card.form && Array.isArray(card.form.fields) && card.form.fields.length) {
+      root.appendChild(formEl(msgId, roomId, card));
+    }
+    if (Array.isArray(card.buttons) && card.buttons.length) {
+      var btns = buttonsEl(msgId, roomId, m, card);
+      if (btns.firstChild) root.appendChild(btns);
+    }
+    if (card.myWebapp && card.myWebapp.app && MINI_APPS[card.myWebapp.app]) {
+      root.appendChild(el('div', 'vx-bcard-hint', 'نتیجهٔ مینی‌اپ «' + MINI_APPS[card.myWebapp.app].title + '» برای ربات ارسال شده است.'));
+    }
+    if (!root.firstChild) root.appendChild(el('div', 'vx-bcard-hint', 'کارت'));
+    return root;
+  }
+
+  function applyCardUpdate(msgId, roomId, card, opts) {
+    if (!msgId || !card) return false;
+    var s = st();
+    var msg = null;
+    try {
+      var room = s && s.rooms && s.rooms[roomId];
+      if (room && Array.isArray(room.messages)) {
+        msg = room.messages.find(function (x) { return x && x.id === msgId; });
+        if (msg) msg.card = card;
+      }
+    } catch (e) {}
+    var bodies = document.querySelectorAll('#messages .msg .msg-body');
+    var body = null;
+    for (var i = 0; i < bodies.length; i++) {
+      var wrap = bodies[i].closest('.msg');
+      if (wrap && wrap.dataset && wrap.dataset.id === msgId) { body = bodies[i]; break; }
+    }
+    if (!body) return false;
+    // Never yank an input/select/textarea the user is currently editing.
+    var active = document.activeElement;
+    if (active && body.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName || '')) return true;
+    var fresh = render({
+      id: msgId,
+      roomId: roomId,
+      from: msg ? msg.from : '',
+      card: card
+    });
+    clear(body);
+    body.appendChild(fresh);
+    return true;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Mini-app glass sheet                                                */
+  /* ------------------------------------------------------------------ */
+
+  var activeSheet = null;
+
+  function sanitizeClientData(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    function clean(v, depth) {
+      if (v === null) return null;
+      if (typeof v === 'string') return v.replace(/[<>]/g, '').slice(0, 1000);
+      if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+      if (typeof v === 'boolean') return v;
+      if (depth <= 0) return undefined;
+      if (Array.isArray(v)) {
+        var arr = [];
+        for (var i = 0; i < Math.min(v.length, 50); i++) {
+          var cv = clean(v[i], depth - 1);
+          if (cv !== undefined) arr.push(cv);
+        }
+        return arr;
+      }
+      if (typeof v === 'object') {
+        var obj = {};
+        var keys = Object.keys(v).slice(0, 20);
+        for (var k = 0; k < keys.length; k++) {
+          var key = String(keys[k]).replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40);
+          if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+          var c = clean(v[keys[k]], depth - 1);
+          if (c !== undefined) obj[key] = c;
+        }
+        return obj;
+      }
+      return undefined;
+    }
+    var out = {};
+    var count = 0;
+    var ks = Object.keys(input).slice(0, 40);
+    for (var i = 0; i < ks.length; i++) {
+      var key = String(ks[i]).replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40);
+      if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      var c = clean(input[ks[i]], 2);
+      if (c !== undefined) { out[key] = c; count++; }
+    }
+    if (!count) return null;
+    try { if (JSON.stringify(out).length > 16000) return null; } catch (e) { return null; }
+    return out;
+  }
+
+  function closeMiniApp() {
+    if (!activeSheet) return;
+    var s = activeSheet;
+    activeSheet = null;
+    try { s.cleanup(); } catch (e) {}
+    try { s.overlay.remove(); } catch (e) {}
+    try { if (s.returnFocus && document.contains(s.returnFocus)) s.returnFocus.focus(); } catch (e) {}
+  }
+
+  function openMiniApp(app, opts) {
+    if (!MINI_APPS[app]) return;
+    opts = opts || {};
+    closeMiniApp();
+    var msgId = String(opts.msgId || '');
+    var roomId = String(opts.roomId || (st() && st().room) || '');
+    var card = opts.card && typeof opts.card === 'object' ? opts.card : {};
+    var returnFocus = document.activeElement;
+
+    var overlay = el('div', 'vx-ma-backdrop');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', MINI_APPS[app].title);
+    var sheet = el('div', 'vx-ma-sheet');
+    var head = el('div', 'vx-ma-head');
+    var headTxt = el('div', 'vx-ma-head-txt');
+    headTxt.appendChild(el('h3', 'vx-ma-title', MINI_APPS[app].title));
+    headTxt.appendChild(el('span', 'vx-ma-sub', 'مینی‌اپ ایزوله — فقط با اجازهٔ تو داده می‌فرستد'));
+    var closeBtn = el('button', 'vx-ma-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'بستن مینی‌اپ');
+    closeBtn.addEventListener('click', closeMiniApp);
+    head.appendChild(headTxt);
+    head.appendChild(closeBtn);
+    var status = el('p', 'vx-ma-status', 'در حال بارگذاری…');
+    status.setAttribute('role', 'status');
+    var frameWrap = el('div', 'vx-ma-frame-wrap');
+    var iframe = document.createElement('iframe');
+    iframe.className = 'vx-ma-frame';
+    iframe.setAttribute('sandbox', IFRAME_SANDBOX);
+    iframe.setAttribute('referrerpolicy', 'no-referrer');
+    iframe.setAttribute('title', MINI_APPS[app].title);
+    iframe.src = '/mini-apps/' + app + '.html?app=' + encodeURIComponent(app) + '&v=1&theme=' + encodeURIComponent(currentTheme());
+    frameWrap.appendChild(iframe);
+    sheet.appendChild(head);
+    sheet.appendChild(status);
+    sheet.appendChild(frameWrap);
+    overlay.appendChild(sheet);
+
+    var submitting = false;
+
+    function postContext() {
+      try {
+        if (!iframe.contentWindow) return;
+        var ctx = {};
+        if (app === 'poll' && card.poll) ctx.poll = { question: card.poll.question, options: (card.poll.options || []).slice() };
+        if (app === 'expense' && card.myWebapp && card.myWebapp.app === 'expense') ctx.expense = card.myWebapp.data;
+        if (app === 'calendar' && card.myWebapp && card.myWebapp.app === 'calendar') ctx.event = card.myWebapp.data;
+        iframe.contentWindow.postMessage({ vx: 1, type: 'vx-miniapp-context', context: ctx }, '*');
+      } catch (e) {}
+    }
+
+    function onMessage(ev) {
+      if (!iframe.contentWindow || ev.source !== iframe.contentWindow) return;
+      var d = ev.data;
+      if (!d || typeof d !== 'object' || d.vx !== 1 || d.app !== app) return;
+      var type = typeof d.type === 'string' ? d.type : '';
+      if (!ALLOWED_MSG[type]) return;
+      if (type === 'vx-miniapp-ready') {
+        status.hidden = true;
+        postContext();
+        return;
+      }
+      if (type === 'vx-miniapp-close') { closeMiniApp(); return; }
+      if (type === 'vx-miniapp-resize') {
+        var h = Number(d.height);
+        if (Number.isFinite(h)) {
+          var maxH = Math.round((window.innerHeight || 700) * 0.76);
+          iframe.style.height = Math.max(240, Math.min(h, maxH)) + 'px';
+        }
+        return;
+      }
+      if (type === 'vx-miniapp-submit') {
+        if (submitting) return;
+        var data = sanitizeClientData(d.data);
+        if (!data) {
+          status.hidden = false;
+          status.textContent = 'دادهٔ ارسالی نامعتبر است.';
+          return;
+        }
+        submitting = true;
+        status.hidden = false;
+        status.textContent = 'در حال ارسال به ربات…';
+        postJson('/api/card/miniapp', { roomId: roomId, msgId: msgId, app: app, data: data })
+          .then(function (res) {
+            status.textContent = 'نتیجه برای ربات ارسال شد.';
+            if (res && res.card) applyCardUpdate(msgId, roomId, res.card);
+            toastMsg('نتیجه برای ربات ارسال شد');
+            try {
+              iframe.contentWindow.postMessage({ vx: 1, type: 'vx-miniapp-submitted' }, '*');
+            } catch (e) {}
+          })
+          .catch(function (err) {
+            status.textContent = (err && err.message) || 'ارسال ناموفق بود';
+            toastMsg((err && err.message) || 'ارسال ناموفق بود');
+          })
+          .finally(function () { submitting = false; });
+      }
+    }
+
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); closeMiniApp(); } }
+    function onBackdrop(e) { if (e.target === overlay) closeMiniApp(); }
+
+    iframe.addEventListener('load', function () { status.textContent = 'ایزوله‌سازی فعال است؛ در انتظار آماده‌شدن مینی‌اپ…'; });
+    window.addEventListener('message', onMessage);
+    document.addEventListener('keydown', onKey);
+    overlay.addEventListener('click', onBackdrop);
+
+    activeSheet = {
+      overlay: overlay,
+      cleanup: function () {
+        window.removeEventListener('message', onMessage);
+        document.removeEventListener('keydown', onKey);
+        overlay.removeEventListener('click', onBackdrop);
+      },
+      returnFocus: returnFocus
+    };
+    document.body.appendChild(overlay);
+    try { closeBtn.focus(); } catch (e) {}
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Creator bots page (Settings → ربات‌های من)                         */
+  /* ------------------------------------------------------------------ */
+
+  function showKeyModal(rawKey, warning) {
+    var existing = document.querySelector('.vx-bot-key-modal');
+    if (existing) existing.remove();
+    var overlay = el('div', 'vx-bot-key-modal');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'کلید API ربات');
+    var card = el('div', 'vx-bot-key-card');
+    card.appendChild(el('h3', '', 'کلید API ربات'));
+    card.appendChild(el('p', 'vx-bot-key-warn', warning || 'این کلید فقط همین یک‌بار نمایش داده می‌شود. آن را در جای امن ذخیره کنید؛ بعداً قابل بازیابی نیست.'));
+    var code = el('code', 'vx-bot-key-code', rawKey || '');
+    card.appendChild(code);
+    var row = el('div', 'vx-bot-actions');
+    var copyBtn = el('button', 'vx-bot-btn primary', 'کپی کلید');
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', function () {
+      var done = function () { toastMsg('کلید کپی شد'); };
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(rawKey || '').then(done).catch(function () { toastMsg('کپی ناموفق بود — کلید را دستی انتخاب کن'); });
+        } else { toastMsg('کپی در این مرورگر پشتیبانی نمی‌شود — کلید را دستی انتخاب کن'); }
+      } catch (e) { toastMsg('کپی ناموفق بود'); }
+    });
+    var closeBtn = el('button', 'vx-bot-btn', 'بستن');
+    closeBtn.type = 'button';
+    function close() { try { overlay.remove(); } catch (e) {} document.removeEventListener('keydown', onKey); }
+    function onKey(e) { if (e.key === 'Escape') close(); }
+    closeBtn.addEventListener('click', close);
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
+    document.addEventListener('keydown', onKey);
+    row.appendChild(copyBtn);
+    row.appendChild(closeBtn);
+    card.appendChild(row);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    try { copyBtn.focus(); } catch (e) {}
+  }
+
+  function setPageMsg(node, text, kind) {
+    if (!node) return;
+    node.textContent = text || '';
+    node.className = 'vx-bot-msg' + (kind === 'err' ? ' is-err' : kind === 'ok' ? ' is-ok' : '');
+  }
+
+  function renderCreatorPage(body) {
+    clear(body);
+    var page = el('div', 'vx-bots-page');
+    page.appendChild(el('p', 'vx-bots-lead', 'ربات‌هایت را بساز و مدیریت کن. کلید API فقط یک‌بار هنگام ساخت یا چرخش نمایش داده می‌شود؛ دستورها، آدرس وب‌هوک و کلید امضای درخواست‌ها را از همین‌جا تنظیم کن.'));
+
+    var pageMsg = el('div', 'vx-bot-msg');
+    pageMsg.setAttribute('role', 'status');
+    var listBox = el('div', 'vx-bots-list');
+    var createBox = el('div', 'vx-bot-create');
+    createBox.appendChild(el('h3', '', 'ساخت ربات جدید'));
+    createBox.appendChild(el('p', 'vx-bot-bio', 'نام کاربری ربات با @ شروع نمی‌شود و فقط حروف کوچک انگلیسی، عدد و _ می‌پذیرد (۳ تا ۲۰ کاراکتر).'));
+
+    function field(labelText, input, hint) {
+      var lab = el('label', 'vx-bot-field');
+      lab.appendChild(document.createTextNode(labelText));
+      lab.appendChild(input);
+      if (hint) lab.appendChild(el('span', 'vx-bot-bio', hint));
+      return lab;
+    }
+    var cUser = el('input', 'vx-bot-in');
+    cUser.type = 'text';
+    cUser.dir = 'ltr';
+    cUser.maxLength = 20;
+    cUser.placeholder = 'my_helper_bot';
+    cUser.autocomplete = 'off';
+    var cName = el('input', 'vx-bot-in');
+    cName.type = 'text';
+    cName.maxLength = 30;
+    cName.placeholder = 'دستیار من';
+    var cBio = el('input', 'vx-bot-in');
+    cBio.type = 'text';
+    cBio.maxLength = 200;
+    cBio.placeholder = 'ربات نظرسنجی و کارت‌های تیمی';
+    createBox.appendChild(field('نام کاربری ربات', cUser, 'مثال: team_helper'));
+    createBox.appendChild(field('نام نمایشی', cName));
+    createBox.appendChild(field('بیو (اختیاری)', cBio));
+    var createBtn = el('button', 'vx-bot-btn primary', 'ساخت ربات و دریافت کلید');
+    createBtn.type = 'button';
+    createBox.appendChild(createBtn);
+
+    function load() {
+      getJson('/api/bots/mine').then(function (d) {
+        if (!document.body.contains(page)) return;
+        renderList(d.bots || []);
+      }).catch(function (err) {
+        if (!document.body.contains(page)) return;
+        setPageMsg(pageMsg, (err && err.message) || 'خطا در دریافت فهرست ربات‌ها', 'err');
+      });
+    }
+
+    function renderList(bots) {
+      clear(listBox);
+      if (!bots.length) {
+        listBox.appendChild(el('div', 'vx-bot-empty', 'هنوز رباتی نساخته‌ای. از فرم پایین اولین رباتت را بساز.'));
+        return;
+      }
+      bots.forEach(function (bot) {
+        try { listBox.appendChild(botCardEl(bot, load, pageMsg)); } catch (e) {}
+      });
+    }
+
+    createBtn.addEventListener('click', function () {
+      if (createBtn.dataset.busy === '1') return;
+      var username = String(cUser.value || '').trim().replace(/^@/, '').toLowerCase();
+      var displayName = String(cName.value || '').trim();
+      var bio = String(cBio.value || '').trim();
+      if (!/^[a-z0-9_]{3,20}$/.test(username)) { setPageMsg(pageMsg, 'نام کاربری ربات: ۳ تا ۲۰ حرف انگلیسی کوچک، عدد یا _', 'err'); try { cUser.focus(); } catch (e) {} return; }
+      if (displayName.length < 2) { setPageMsg(pageMsg, 'نام نمایشی حداقل ۲ حرف باشد', 'err'); try { cName.focus(); } catch (e) {} return; }
+      createBtn.dataset.busy = '1';
+      createBtn.disabled = true;
+      setPageMsg(pageMsg, 'در حال ساخت ربات…');
+      sendJson('POST', '/api/bots', { username: username, displayName: displayName, bio: bio })
+        .then(function (d) {
+          createBtn.dataset.busy = '';
+          createBtn.disabled = false;
+          cUser.value = ''; cName.value = ''; cBio.value = '';
+          setPageMsg(pageMsg, 'ربات @' + username + ' ساخته شد. کلید API را ذخیره کن.', 'ok');
+          showKeyModal(d.apiKey || '', d.warning);
+          load();
+        })
+        .catch(function (err) {
+          createBtn.dataset.busy = '';
+          createBtn.disabled = false;
+          setPageMsg(pageMsg, (err && err.message) || 'ساخت ربات ناموفق بود', 'err');
+        });
+    });
+
+    page.appendChild(pageMsg);
+    page.appendChild(listBox);
+    page.appendChild(createBox);
+    body.appendChild(page);
+    load();
+  }
+
+  function botCardEl(bot, reload, pageMsg) {
+    var username = String(bot.username || '');
+    var card = el('div', 'vx-bot-card');
+    card.dataset.bot = username;
+
+    var head = el('div', 'vx-bot-head');
+    var name = String(bot.displayName || username || '?');
+    head.appendChild(el('span', 'vx-bot-av', name.charAt(0)));
+    var idBox = el('div', 'vx-bot-id');
+    var nameEl = el('span', 'vx-bot-name');
+    nameEl.textContent = name;
+    var userEl = el('span', 'vx-bot-user');
+    userEl.textContent = '@' + username;
+    idBox.appendChild(nameEl);
+    idBox.appendChild(userEl);
+    head.appendChild(idBox);
+    card.appendChild(head);
+
+    if (bot.bio) {
+      var bioEl = el('p', 'vx-bot-bio');
+      bioEl.textContent = bot.bio;
+      card.appendChild(bioEl);
+    }
+
+    var keysBox = el('div', 'vx-bot-keys');
+    var keys = Array.isArray(bot.keys) ? bot.keys : [];
+    if (!keys.length) {
+      keysBox.appendChild(el('span', '', 'کلید فعالی ندارد'));
+    } else {
+      keys.slice().reverse().forEach(function (k) {
+        var row = el('div', 'vx-bot-key' + (k.status === 'active' ? ' is-active' : ''));
+        row.appendChild(el('span', '', String(k.keyPrefix || '') + '…'));
+        row.appendChild(el('span', '', k.status === 'active' ? 'فعال' : 'باطل‌شده'));
+        keysBox.appendChild(row);
+      });
+    }
+    card.appendChild(keysBox);
+
+    var msg = el('div', 'vx-bot-msg');
+    msg.setAttribute('role', 'status');
+    card.appendChild(msg);
+
+    var actions = el('div', 'vx-bot-actions');
+    var editBtn = el('button', 'vx-bot-btn', 'تنظیمات و دستورها');
+    editBtn.type = 'button';
+    var rotateBtn = el('button', 'vx-bot-btn', 'چرخاندن کلید');
+    rotateBtn.type = 'button';
+    var revokeBtn = el('button', 'vx-bot-btn danger', 'لغو همهٔ کلیدها');
+    revokeBtn.type = 'button';
+    actions.appendChild(editBtn);
+    actions.appendChild(rotateBtn);
+    actions.appendChild(revokeBtn);
+    card.appendChild(actions);
+
+    /* Editor (collapsed by default) */
+    var editor = el('div', 'vx-bot-editor');
+    editor.hidden = true;
+    var prof = bot.profile && typeof bot.profile === 'object' ? bot.profile : {};
+
+    function field(labelText, input) {
+      var lab = el('label', 'vx-bot-field');
+      lab.appendChild(document.createTextNode(labelText));
+      lab.appendChild(input);
+      return lab;
+    }
+    var fName = el('input', 'vx-bot-in');
+    fName.type = 'text';
+    fName.maxLength = 30;
+    fName.value = bot.displayName || '';
+    var fBio = el('input', 'vx-bot-in');
+    fBio.type = 'text';
+    fBio.maxLength = 200;
+    fBio.value = bot.bio || '';
+    editor.appendChild(field('نام نمایشی', fName));
+    editor.appendChild(field('بیو', fBio));
+
+    var cmdWrap = el('div');
+    cmdWrap.appendChild(el('div', 'vx-bot-field', 'دستورها (حداکثر ۲۰ مورد)'));
+    var cmdList = el('div', 'vx-bot-keys');
+    function addCmdRow(name, desc) {
+      if (cmdList.querySelectorAll('.vx-bot-cmd-row').length >= 20) return;
+      var row = el('div', 'vx-bot-cmd-row');
+      var nIn = el('input', 'vx-bot-in');
+      nIn.type = 'text'; nIn.dir = 'ltr'; nIn.maxLength = 32; nIn.placeholder = 'command'; nIn.value = name || '';
+      var dIn = el('input', 'vx-bot-in');
+      dIn.type = 'text'; dIn.maxLength = 80; dIn.placeholder = 'توضیح دستور'; dIn.value = desc || '';
+      var del = el('button', 'vx-bot-cmd-del', '×');
+      del.type = 'button';
+      del.setAttribute('aria-label', 'حذف دستور');
+      del.addEventListener('click', function () { row.remove(); });
+      row.appendChild(nIn); row.appendChild(dIn); row.appendChild(del);
+      cmdList.appendChild(row);
+    }
+    (Array.isArray(prof.commands) ? prof.commands : []).forEach(function (c) { addCmdRow(c && c.name, c && c.description); });
+    cmdWrap.appendChild(cmdList);
+    var addCmdBtn = el('button', 'vx-bot-btn', 'افزودن دستور');
+    addCmdBtn.type = 'button';
+    addCmdBtn.addEventListener('click', function () { addCmdRow('', ''); });
+    cmdWrap.appendChild(addCmdBtn);
+    editor.appendChild(cmdWrap);
+
+    var fHook = el('input', 'vx-bot-in');
+    fHook.type = 'url';
+    fHook.dir = 'ltr';
+    fHook.maxLength = 2048;
+    fHook.placeholder = 'https://example.com/webhook';
+    fHook.value = prof.webhookUrl || '';
+    editor.appendChild(field('آدرس وب‌هوک (HTTPS عمومی)', fHook));
+
+    if (prof.webhookSecret) {
+      editor.appendChild(el('div', 'vx-bot-field', 'کلید امضای وب‌هوک (هدر X-Vortex-Signature)'));
+      var sec = el('code', 'vx-bot-secret', prof.webhookSecret);
+      editor.appendChild(sec);
+    }
+    var saveBtn = el('button', 'vx-bot-btn primary', 'ذخیرهٔ تغییرات');
+    saveBtn.type = 'button';
+    editor.appendChild(saveBtn);
+    card.appendChild(editor);
+
+    editBtn.addEventListener('click', function () {
+      editor.hidden = !editor.hidden;
+      editBtn.setAttribute('aria-expanded', editor.hidden ? 'false' : 'true');
+      if (!editor.hidden) { try { fName.focus(); } catch (e) {} }
+    });
+    editBtn.setAttribute('aria-expanded', 'false');
+
+    rotateBtn.addEventListener('click', function () {
+      if (rotateBtn.dataset.busy === '1') return;
+      if (!window.confirm('کلید قبلی @' + username + ' باطل می‌شود و کلید تازه فقط یک‌بار نمایش داده می‌شود. ادامه؟')) return;
+      rotateBtn.dataset.busy = '1'; rotateBtn.disabled = true;
+      sendJson('POST', '/api/bots/' + encodeURIComponent(username) + '/rotate-key', {})
+        .then(function (d) {
+          rotateBtn.dataset.busy = ''; rotateBtn.disabled = false;
+          setPageMsg(msg, 'کلید جدید ساخته شد؛ کلید قبلی باطل شد.', 'ok');
+          showKeyModal(d.apiKey || '', d.warning);
+          reload();
+        })
+        .catch(function (err) {
+          rotateBtn.dataset.busy = ''; rotateBtn.disabled = false;
+          setPageMsg(msg, (err && err.message) || 'چرخش کلید ناموفق بود', 'err');
+        });
+    });
+
+    revokeBtn.addEventListener('click', function () {
+      if (revokeBtn.dataset.busy === '1') return;
+      if (!window.confirm('همهٔ کلیدهای فعال @' + username + ' لغو شوند؟ ربات تا ساخت کلید جدید نمی‌تواند پیام بفرستد.')) return;
+      revokeBtn.dataset.busy = '1'; revokeBtn.disabled = true;
+      sendJson('POST', '/api/bots/' + encodeURIComponent(username) + '/revoke-keys', {})
+        .then(function (d) {
+          revokeBtn.dataset.busy = ''; revokeBtn.disabled = false;
+          setPageMsg(msg, (Number(d.revoked) || 0) + ' کلید لغو شد.', 'ok');
+          reload();
+        })
+        .catch(function (err) {
+          revokeBtn.dataset.busy = ''; revokeBtn.disabled = false;
+          setPageMsg(msg, (err && err.message) || 'لغو کلید ناموفق بود', 'err');
+        });
+    });
+
+    saveBtn.addEventListener('click', function () {
+      if (saveBtn.dataset.busy === '1') return;
+      var commands = [];
+      cmdList.querySelectorAll('.vx-bot-cmd-row').forEach(function (row) {
+        var ins = row.querySelectorAll('input');
+        var cn = String(ins[0] && ins[0].value || '').trim().replace(/^\//, '').toLowerCase();
+        var cd = String(ins[1] && ins[1].value || '').trim();
+        if (cn) commands.push({ name: cn, description: cd });
+      });
+      var hookVal = String(fHook.value || '').trim();
+      if (hookVal && !/^https?:\/\//i.test(hookVal)) {
+        setPageMsg(msg, 'آدرس وب‌هوک باید با http:// یا https:// شروع شود', 'err');
+        return;
+      }
+      saveBtn.dataset.busy = '1'; saveBtn.disabled = true;
+      setPageMsg(msg, 'در حال ذخیره…');
+      sendJson('PATCH', '/api/bots/' + encodeURIComponent(username), {
+        displayName: String(fName.value || '').trim(),
+        bio: String(fBio.value || '').trim(),
+        commands: commands,
+        webhookUrl: hookVal || null
+      }).then(function (d) {
+        saveBtn.dataset.busy = ''; saveBtn.disabled = false;
+        setPageMsg(msg, 'تغییرات ذخیره شد.', 'ok');
+        if (d && d.bot) {
+          if (d.bot.profile && d.bot.profile.webhookSecret) {
+            try { toastMsg('کلید امضای وب‌هوک ساخته/به‌روزرسانی شد'); } catch (e) {}
+          }
+        }
+        reload();
+      }).catch(function (err) {
+        saveBtn.dataset.busy = ''; saveBtn.disabled = false;
+        setPageMsg(msg, (err && err.message) || 'ذخیرهٔ تغییرات ناموفق بود', 'err');
+        setPageMsg(pageMsg, (err && err.message) || 'ذخیرهٔ تغییرات ناموفق بود', 'err');
+      });
+    });
+
+    return card;
+  }
+
+  window.VXBotCards = {
+    render: render,
+    applyCardUpdate: applyCardUpdate,
+    renderCreatorPage: renderCreatorPage,
+    openMiniApp: openMiniApp,
+    closeMiniApp: closeMiniApp,
+    sanitizeClientData: sanitizeClientData,
+    showKeyModal: showKeyModal,
+    _meta: {
+      MINI_APPS: Object.keys(MINI_APPS),
+      ALLOWED_MESSAGES: ALLOWED_MESSAGES.slice(),
+      IFRAME_SANDBOX: IFRAME_SANDBOX
+    }
+  };
+})();

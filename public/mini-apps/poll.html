@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>نظرسنجی سریع — VortexGram</title>
+  <link rel="stylesheet" href="/tg/tokens.css?v=10" />
+  <link rel="stylesheet" href="/mini-apps/mini-app.css?v=1" />
+</head>
+<body>
+  <main class="vx-ma" data-app="poll">
+    <header class="vx-ma-head">
+      <div>
+        <h1 class="vx-ma-title">نظرسنجی سریع</h1>
+        <p class="vx-ma-sub">یک پرسش بساز و نتیجه را برای ربات بفرست.</p>
+      </div>
+      <button type="button" class="vx-ma-close" data-ma-close aria-label="بستن">×</button>
+    </header>
+    <section class="vx-ma-card">
+      <label class="vx-ma-label" for="poll-question">پرسش
+        <input id="poll-question" class="vx-ma-input" type="text" maxlength="120" placeholder="مثلاً: کدام گزینه را ترجیح می‌دهی؟" />
+      </label>
+      <div class="vx-ma-options" id="poll-options"></div>
+      <div class="vx-ma-row">
+        <button type="button" class="vx-ma-btn ghost" id="poll-add">افزودن گزینه</button>
+        <span class="vx-ma-note" id="poll-count">۲ تا ۶ گزینه</span>
+      </div>
+      <button type="button" class="vx-ma-btn" id="poll-submit" disabled>ثبت نظرسنجی</button>
+      <div class="vx-ma-result" id="ma-result" hidden></div>
+      <p class="vx-ma-note">داده‌ها فقط به‌صورت متن ساده برای ربات ارسال می‌شوند.</p>
+    </section>
+  </main>
+  <script src="/mini-apps/mini-app.js?v=1"></script>
+  <script src="/mini-apps/poll.js?v=1"></script>
+</body>
+</html>
