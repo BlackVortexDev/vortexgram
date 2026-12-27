@@ -132,8 +132,8 @@ test('stage17 item 3: reply quote summarises 2 lines or a media label, jumping h
   assert.ok(css.includes('@keyframes replyJumpGlow') && css.includes('75% { box-shadow:'), 'highlight holds for most of the duration');
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=339') && html.includes('style.css?v=234'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/style.css?v=234'), 'SW shell matches');
+  assert.ok(html.includes('app.js?v=339') && html.includes('style.css?v=235'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/style.css?v=235') && sw.includes('vortex-v510'), 'SW shell matches');
 });
 
 test('stage17 item 4: long-press lifts the message, dims/blurs the background, reaction bar above and action menu below with edge detection', () => {
@@ -175,8 +175,8 @@ test('stage17 item 4: long-press lifts the message, dims/blurs the background, r
 
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=339') && html.includes('style.css?v=234'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/style.css?v=234') && sw.includes('vortex-v509'), 'SW bumped');
+  assert.ok(html.includes('app.js?v=339') && html.includes('style.css?v=235'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/style.css?v=235') && sw.includes('vortex-v510'), 'SW bumped');
 });
 
 test('stage17 item 5: mobile search hides keyboard hints, opens preview via long-press or «پیش‌نمایش», and gives results full height', () => {
@@ -212,5 +212,38 @@ test('stage17 item 5: mobile search hides keyboard hints, opens preview via long
   assert.ok(/\.vx-palette-pvbtn\s*\{\s*display:\s*inline-flex;\s*\}/.test(css), 'preview button shown on mobile');
 
   assert.ok(html.includes('app.js?v=339') && html.includes('shell.css?v=36'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v509'), 'SW bumped');
+  assert.ok(sw.includes('/app.js?v=339') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v510'), 'SW bumped');
+});
+
+test('stage17 item 6: reaction chips wrap inside the message without overlapping the next bubble; group avatars fit their gutter and stay inside the viewport', () => {
+  const app = read('public/app.js');
+  const css = read('public/style.css');
+  const parity = read('public/tg/telegram-parity.css');
+  const geometry = read('public/tg/tg-geometry.css');
+  const shell = read('public/shell.css');
+  const html = read('public/index.html');
+  const sw = read('public/sw.js');
+
+  // Group avatar shares the 30px gutter/container instead of overflowing it.
+  assert.ok(/\.msg-av\s*\{\s*width:\s*30px\s*!important;\s*height:\s*30px\s*!important;\s*\}/.test(geometry), 'avatar container is 30px');
+  assert.ok(shell.includes('padding-left: 30px'), 'message reserves a 30px avatar gutter');
+  const parityAv = parity.slice(parity.indexOf('/* Group avatars:'), parity.indexOf('7. Profile action buttons'));
+  assert.ok(/\.msg \.msg-av \.av\s*\{\s*width:\s*30px\s*!important;\s*height:\s*30px\s*!important;\s*\}/.test(parityAv), 'avatar fits the 30px container');
+  assert.ok(!/\.msg \.msg-av \.av\s*\{[^}]*40px/.test(parity), 'no 40px avatar override remains');
+  assert.ok(/\.msg \.msg-av \.av\s*\{\s*width:\s*30px/.test(parity), 'avatar override compiled');
+
+  // Reaction chips: own wrapping row constrained to the message width; never shrink or spill.
+  const reactionsCss = css.slice(css.indexOf('.reactions{'), css.indexOf('.reply-ref{'));
+  const row = reactionsCss.slice(reactionsCss.indexOf('.reactions{'), reactionsCss.indexOf('.reac{'));
+  assert.ok(/display:\s*flex/.test(row) && /flex-wrap:\s*wrap/.test(row), 'chips wrap onto multiple lines');
+  assert.ok(/max-width:\s*100%/.test(row) && /min-width:\s*0/.test(row), 'chip row cannot exceed the message width');
+  assert.ok(/align-self:\s*stretch/.test(row) && /box-sizing:\s*border-box/.test(row), 'row spans the message content box without overflow');
+  assert.ok(/gap:\s*4px/.test(row) && /margin-top:\s*3px/.test(row), 'row spacing stays in normal flow');
+  const chip = reactionsCss.slice(reactionsCss.indexOf('.reac{'), reactionsCss.indexOf('.reac .reac-em'));
+  assert.ok(/flex:\s*0 0 auto/.test(chip) && /max-width:\s*100%/.test(chip) && /min-width:\s*0/.test(chip), 'chips never shrink below their content or exceed the row');
+  assert.ok(/white-space:\s*nowrap/.test(chip), 'chip label stays on one line');
+  assert.ok(app.includes("wrap.appendChild(reactionsEl(m));") && app.includes("if (hasReactions) wrap.appendChild(reactionsEl(m));"), 'reaction row lives in normal flow after the bubble, before the next message');
+
+  assert.ok(html.includes('style.css?v=235') && html.includes('tg/telegram-parity.css?v=34'), 'assets bumped');
+  assert.ok(sw.includes('/style.css?v=235') && sw.includes('/tg/telegram-parity.css?v=34') && sw.includes('vortex-v510'), 'SW bumped');
 });

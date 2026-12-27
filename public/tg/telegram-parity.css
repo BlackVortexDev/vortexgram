@@ -457,7 +457,9 @@ html[data-theme="night"] .composer > #composer-input::placeholder {
 .msg .msg-av { display: none; }
 .msg.grp-last .msg-av,
 .msg.grp-only .msg-av { display: block; }
-.msg .msg-av .av { width: 40px !important; height: 40px !important; }
+/* Stage 17: keep the sender avatar inside its 30px gutter/container so the
+   bubble clip (contain: paint on mobile) and the viewport edge never crop it. */
+.msg .msg-av .av { width: 30px !important; height: 30px !important; }
 
 /* ═══════════════════════════════════════════════════════════════════════════
    7. Profile action buttons — Telegram iOS tiles (30% / 104px / 58px)
