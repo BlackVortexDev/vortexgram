@@ -654,16 +654,18 @@
     el.innerHTML = '<header class="vx-docs-top">'
       + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="back" aria-label="بازگشت" title="بازگشت">' + icn('chevron-right') + '</button>'
       + '<div class="vx-docs-title-pill vx-docs-glass">'
-      + '<input type="text" class="vx-docs-title-input" maxlength="120" placeholder="عنوان سند…" aria-label="عنوان سند" autocomplete="off" spellcheck="false" />'
+      + '<input type="text" class="vx-docs-title-input" dir="auto" maxlength="120" placeholder="عنوان سند…" aria-label="عنوان سند" autocomplete="off" spellcheck="false" />'
       + '</div>'
       + '<div class="vx-docs-trailing">'
-      + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="share" aria-label="اشتراک و دعوت همکاران" title="اشتراک و دعوت" hidden>' + icn('user-plus') + '</button>'
       + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="more" aria-label="گزینه‌های بیشتر سند" title="بیشتر" aria-haspopup="menu" aria-expanded="false">' + icn('more-horizontal') + '</button>'
+      + '</div>'
+      + '</header>'
+      + '<div class="vx-docs-aux" hidden>'
+      + '<button type="button" class="vx-docs-circle vx-docs-glass" data-act="share" aria-label="اشتراک و دعوت همکاران" title="اشتراک و دعوت" hidden>' + icn('user-plus') + '</button>'
       + '<button type="button" class="vx-docs-circle" data-act="history" aria-label="تاریخچهٔ نسخه‌ها" title="تاریخچهٔ نسخه‌ها" hidden></button>'
       + '<button type="button" class="vx-docs-circle" data-act="comments" aria-label="نظرات" title="نظرات" hidden></button>'
       + '<button type="button" class="vx-docs-circle" data-act="send" aria-label="ارسال به چت" title="ارسال به چت" hidden></button>'
       + '</div>'
-      + '</header>'
       + '<div class="vx-docs-metabar">'
       + '<div class="vx-docs-modes" role="group" aria-label="حالت نمایش">'
       + '<button type="button" class="vx-docs-mode" data-mode="write" aria-pressed="false">' + icn('edit-3') + '<span>نوشتن</span></button>'
@@ -1181,8 +1183,10 @@
       try { collabOnLocalInput(ed); } catch (e) {}
       try { collabOnCursor(ed); } catch (e) {}
     };
+    const syncTitleTip = () => { try { titleIn.title = String(titleIn.value || ''); } catch (e) {} };
     const onTitleInput = () => {
       if (ed.destroyed) return;
+      syncTitleTip();
       ed.rev++;
       if (!(ed.col && ed.col.joined)) writeDraft(ed.id, titleIn.value, ta.value);
       setStatus('در حال ذخیره…', 'saving');
@@ -1381,20 +1385,23 @@
         else unresolved = Number(ed.col.commentCount) || 0;
       }
       const items = [];
+      if (ed.isOwner) {
+        items.push({ id: 'share', icon: 'user-plus', label: 'همکاران و دعوت', disabled: !hasId, onSelect: () => { try { shareBtn.click(); } catch (e) {} } });
+      }
       if (hasId) {
         items.push({ id: 'history', icon: 'history', label: 'تاریخچهٔ نسخه‌ها', onSelect: () => { if (ed.picker) return; try { ed.picker = openHistorySheet(ed); } catch (e) {} } });
         items.push({ id: 'comments', icon: 'message-square', label: unresolved ? ('نظرات (' + toFa(unresolved) + ')') : 'نظرات', onSelect: () => { if (ed.picker) return; try { ed.picker = openCommentsSheet(ed); } catch (e) {} } });
       }
-      items.push({ id: 'export-md', icon: 'download', label: 'خروجی Markdown', separatorBefore: hasId, disabled: !String(ta.value || '').trim(), onSelect: exportMarkdown });
+      items.push({ id: 'export-md', icon: 'download', label: 'خروجی Markdown', separatorBefore: items.length > 0, disabled: !String(ta.value || '').trim(), onSelect: exportMarkdown });
       items.push({ id: 'export-pdf', icon: 'printer', label: 'خروجی PDF / چاپ', onSelect: () => { try { window.print(); } catch (e) {} } });
       items.push({ id: 'export-copy', icon: 'copy', label: 'کپی متن', disabled: !String(ta.value || '').trim(), onSelect: copyMarkdown });
       items.push({ id: 'send', icon: 'send', label: 'ارسال به چت', separatorBefore: true, onSelect: () => { try { sendBtn.click(); } catch (e) {} } });
-      if (ed.isOwner && hasId) {
-        items.push({ id: 'share', icon: 'user-plus', label: 'همکاران و دعوت', separatorBefore: true, onSelect: () => { try { shareBtn.click(); } catch (e) {} } });
-      }
       try {
-        if (typeof vxMenu === 'function') vxMenu(moreBtn, items, 'گزینه‌های بیشتر سند');
-        else if (window.VXMenu && VXMenu.open) VXMenu.open({ anchor: moreBtn, items: items, ariaLabel: 'گزینه‌های بیشتر سند' });
+        const closeMenu = () => { try { moreBtn.setAttribute('aria-expanded', 'false'); } catch (e) {} };
+        moreBtn.setAttribute('aria-expanded', 'true');
+        const extra = { onClose: closeMenu };
+        if (typeof vxMenu === 'function') vxMenu(moreBtn, items, 'گزینه‌های بیشتر سند', extra);
+        else if (window.VXMenu && VXMenu.open) VXMenu.open(Object.assign({ anchor: moreBtn, items: items, ariaLabel: 'گزینه‌های بیشتر سند' }, extra));
       } catch (e) {}
     };
     moreBtn.onclick = openMoreMenu;
@@ -1483,6 +1490,7 @@
         }
         titleIn.value = d.doc.title || '';
         ta.value = d.doc.markdown || '';
+        syncTitleTip();
         titleIn.disabled = !ed.owner;
         ta.readOnly = !ed.owner;
         const draft = readDraft(editingId);
@@ -1517,6 +1525,7 @@
       const draft = readDraft(null);
       if (draft && (draft.markdown || draft.title)) {
         titleIn.value = draft.title || '';
+        syncTitleTip();
         ta.value = draft.markdown || '';
         ed.rev = 1;
         showDraftBar(true);
@@ -2392,7 +2401,7 @@
       groupId: col.groupId, groupName: col.groupName, groupRole: col.groupRole,
     });
     if (ui.titleIn && String(ui.titleIn.value || '') !== String(snap.title || '')) {
-      if (document.activeElement !== ui.titleIn || !localDirty) ui.titleIn.value = snap.title || '';
+      if (document.activeElement !== ui.titleIn || !localDirty) { ui.titleIn.value = snap.title || ''; try { ui.titleIn.title = ui.titleIn.value; } catch (e) {} }
     }
     colApplyReadonly(ed, snap.canEdit !== false);
     const yBound = colYBind(ed, snap);
@@ -2940,7 +2949,22 @@
     let sending = false;
     let chip = null;
     let selInfo = null;
+    let scrimEl = null;
     let destroyed = false;
+    function isNarrowPanel() { return window.innerWidth < 768; }
+    function ensurePanelScrim() {
+      if (scrimEl) return scrimEl;
+      scrimEl = document.createElement('div');
+      scrimEl.className = 'vx-docs-inline-scrim';
+      scrimEl.setAttribute('aria-hidden', 'true');
+      scrimEl.addEventListener('click', () => { try { close(); } catch (e) {} });
+      document.body.appendChild(scrimEl);
+      return scrimEl;
+    }
+    function removePanelScrim() {
+      if (scrimEl && scrimEl.parentNode) scrimEl.parentNode.removeChild(scrimEl);
+      scrimEl = null;
+    }
 
     function meName() { return colMyName(); }
     function canResolve(c) { return !!c && (c.author === meName() || !!(cfg.canModerate && cfg.canModerate())); }
@@ -3042,26 +3066,26 @@
     }
     function placePanel() {
       if (!panel) return;
+      /* Stage 17 item 2: paragraph comments never squeeze the editor.
+         <768px → fixed bottom sheet (max 70dvh) over a scrim;
+         ≥768px → fixed inline-end side panel (min 320px). Both mount on
+         document.body so the editor/preview layout stays untouched. */
       if (panel.parentNode) panel.parentNode.removeChild(panel);
-      const para = active ? active.paragraph : -1;
-      const anchor = article && para >= 0 ? article.querySelector('.vx-docs-pblock[data-p="' + para + '"]') : null;
-      const hostVisible = !!(cfg.getHostVisible && cfg.getHostVisible());
-      if (anchor && hostVisible) {
-        let top = anchor;
-        while (top.parentElement && top.parentElement !== article) top = top.parentElement;
-        if (top.parentElement === article) top.insertAdjacentElement('afterend', panel);
-        else article.appendChild(panel);
-        panel.classList.remove('is-docked');
-        try { panel.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-      } else if (writeHost) {
-        writeHost.appendChild(panel);
-        panel.classList.add('is-docked');
-      } else if (anchor && anchor.parentElement) {
-        anchor.insertAdjacentElement('afterend', panel);
-        panel.classList.remove('is-docked');
-      } else if (article) {
-        article.appendChild(panel);
-        panel.classList.remove('is-docked');
+      panel.classList.remove('is-docked', 'is-sheet', 'is-side');
+      if (isNarrowPanel()) {
+        ensurePanelScrim();
+        document.body.appendChild(panel);
+        panel.classList.add('is-sheet');
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-modal', 'true');
+        panel.setAttribute('aria-label', 'نظرات پاراگراف');
+      } else {
+        removePanelScrim();
+        document.body.appendChild(panel);
+        panel.classList.add('is-side');
+        panel.setAttribute('role', 'region');
+        panel.removeAttribute('aria-modal');
+        panel.setAttribute('aria-label', 'نظرات پاراگراف');
       }
     }
     async function resolveComment(c, resolved) {
@@ -3278,6 +3302,7 @@
       if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
       panel = null;
       active = null;
+      removePanelScrim();
       hideChip();
     }
     function refresh() {
@@ -3386,6 +3411,7 @@
     }
     const onDocDown = () => { if (chip && !chip.hidden) hideChip(); };
     const onWinScroll = () => { if (chip && !chip.hidden) hideChip(); };
+    const onWinResize = () => { if (active && panel) placePanel(); };
     if (article) {
       article.addEventListener('click', onArticleClick);
       article.addEventListener('mouseup', scheduleCheckSelection);
@@ -3402,6 +3428,7 @@
     document.addEventListener('mouseup', scheduleCheckSelection);
     document.addEventListener('keyup', scheduleCheckSelection);
     window.addEventListener('scroll', onWinScroll, true);
+    window.addEventListener('resize', onWinResize);
     return {
       decorate: decorate,
       open: function (paragraph, quote) { openPanel(paragraph, quote, null); },
@@ -3428,6 +3455,8 @@
         document.removeEventListener('mouseup', scheduleCheckSelection);
         document.removeEventListener('keyup', scheduleCheckSelection);
         window.removeEventListener('scroll', onWinScroll, true);
+        window.removeEventListener('resize', onWinResize);
+        removePanelScrim();
       },
     };
   }

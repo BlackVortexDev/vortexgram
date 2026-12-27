@@ -2948,6 +2948,7 @@ function previewText(m) {
   if (m.kind === 'poll') return '📊 نظرسنجی';
   if (m.kind === 'checklist') return '✅ چک‌لیست';
   if (m.kind === 'doc') return '📄 ' + ((m.doc && m.doc.title) || m.content || 'سند');
+  if (m.kind === 'card') { const c = (m.card && typeof m.card === 'object') ? m.card : {}; return '🤖 ' + (c.title || (c.poll && c.poll.question) || (c.form && c.form.title) || (c.text ? String(c.text).slice(0, 40) : 'کارت')); }
   if (m.kind === 'location') return '📍 ' + ((m.geo && m.geo.label) || (m.content || 'موقعیت')).slice(0, 50);
   if (m.kind === 'contact') return '👤 ' + (((m.contact && (m.contact.name || m.contact.username)) || m.content || 'مخاطب'));
   let text = String(m.content || '');
@@ -2963,6 +2964,54 @@ function previewText(m) {
   // نمایش برچسب کوتاه فارسی و جداسازی directional، هم خوانایی و هم ellipsis درست را حفظ میکند.
   if (/\/join\//i.test(text)) return 'پیوند دعوت';
   return text.slice(0, 60);
+}
+/* Stage 17 item 3: reply quotes show a concise media label («عکس»، «فایل»،
+   «صوتی») instead of a long preview, and text summaries are bounded. */
+function replyMediaLabel(m) {
+  if (!m) return '';
+  switch (m.kind) {
+    case 'image': case 'gif': case 'album': return 'عکس';
+    case 'video': return 'ویدیو';
+    case 'file': return 'فایل';
+    case 'voice': case 'audio': return 'صوتی';
+    case 'sticker': return 'استیکر';
+    case 'poll': return 'نظرسنجی';
+    case 'checklist': return 'چک‌لیست';
+    case 'doc': return 'سند';
+    case 'card': return 'کارت';
+    case 'location': return 'موقعیت';
+    case 'contact': return 'مخاطب';
+    default: return '';
+  }
+}
+function replySummaryFromSnippet(snippet) {
+  const s = String(snippet == null ? '' : snippet).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (/^(عکس|فایل|صوتی|ویدیو|استیکر|نظرسنجی|چک‌لیست|سند|کارت|موقعیت|مخاطب)$/.test(s)) return s;
+  if (/^\u{1F916}/u.test(s)) return 'کارت';
+  if (/^(\u{1F4F7}|\u{1F5BC})/u.test(s)) return 'عکس';
+  if (/^\u{1F3AC}/u.test(s)) return 'ویدیو';
+  if (/^\u{1F4CE}/u.test(s)) return 'فایل';
+  if (/^(\u{1F399}|\u{1F3B5})/u.test(s)) return 'صوتی';
+  if (/^\u{1F4CA}/u.test(s)) return 'نظرسنجی';
+  if (/^\u2705/u.test(s)) return 'چک‌لیست';
+  if (/^\u{1F4C4}/u.test(s)) return 'سند';
+  if (/^\u{1F4CD}/u.test(s)) return 'موقعیت';
+  if (/^\u{1F464}/u.test(s)) return 'مخاطب';
+  return s.length > 140 ? s.slice(0, 139).trimEnd() + '…' : s;
+}
+function replySummaryText(m) {
+  if (!m) return '';
+  const media = replyMediaLabel(m);
+  if (media) return media;
+  let text = String(m.content || '').replace(/\s+/g, ' ').trim();
+  if (m.storyReply) {
+    const nl = text.indexOf('\n');
+    text = (nl >= 0 ? text.slice(nl + 1) : text).replace(/\s+/g, ' ').trim();
+  }
+  if (/\/join\//i.test(text)) return 'پیوند دعوت';
+  if (!text) return 'پیام';
+  return text.length > 140 ? text.slice(0, 139).trimEnd() + '…' : text;
 }
 function msgSenderName(m) {
   if (!m) return '';
@@ -3789,6 +3838,7 @@ function pinPreview(m) {
   if (!m) return "";
   if (m.kind === "text" || m.kind === "system") return esc(String(m.content || "").slice(0, 90));
   if (m.kind === "doc") return ic("file-text") + "<span>" + esc(String((m.doc && m.doc.title) || m.content || "سند")) + "</span>";
+  if (m.kind === "card") return ic("robot") + "<span>" + esc(String((m.card && (m.card.title || (m.card.poll && m.card.poll.question) || (m.card.form && m.card.form.title))) || m.content || "کارت")) + "</span>";
   const icn = m.kind === "image" || m.kind === "gif" ? "image" : m.kind === "video" ? "video" : m.kind === "audio" || m.kind === "voice" ? "music" : m.kind === "file" ? "file" : "pin";
   return ic(icn) + "<span>" + esc(String(m.name || m.content || roomTitle(m.roomId || state.room) || "پیام")) + "</span>";
 }
@@ -3834,7 +3884,18 @@ function pinToggle(msgId, scope) {
       return d;
     }).catch(() => ({}));
 }
-function jumpToMsg(id) { const el = document.querySelector('#messages .msg[data-id="' + id + '"]'); if (!el) { toast('پیام هدف در این گفتگو بارگذاری نشده'); return; } el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.remove('pin-highlight'); void el.offsetWidth; el.classList.add('pin-highlight'); setTimeout(() => el.classList.remove('pin-highlight'), 1400); }
+function jumpToMsg(id) {
+  const safeId = (window.CSS && CSS.escape) ? CSS.escape(String(id)) : String(id).replace(/"/g, '');
+  const el = document.querySelector('#messages .msg[data-id="' + safeId + '"]');
+  if (!el) { toast('پیام هدف در این گفتگو بارگذاری نشده'); return; }
+  try { el.scrollIntoView({ behavior: (typeof vxReducedMotion === 'function' && vxReducedMotion()) ? 'auto' : 'smooth', block: 'center' }); } catch (e) { el.scrollIntoView(); }
+  el.classList.remove('pin-highlight', 'reply-jump-highlight');
+  void el.offsetWidth;
+  el.classList.add('reply-jump-highlight', 'pin-highlight');
+  try { if (el.__vxJumpTimer) clearTimeout(el.__vxJumpTimer); } catch (e) {}
+  /* Stage 17 item 3: keep the original highlighted for several seconds. */
+  el.__vxJumpTimer = setTimeout(() => { try { el.classList.remove('reply-jump-highlight', 'pin-highlight'); } catch (e) {} }, 3200);
+}
 function isNearBottom() { const c = $('messages'); return !!c && (c.scrollHeight - c.scrollTop - c.clientHeight) < 90; }
 function updateScrollFab() {
   const fab = $('scroll-fab'), c = $('messages');
@@ -4325,22 +4386,29 @@ function refreshDeletedRefs(id) {
 }
 function replyRef(rt) {
   const r = document.createElement('div'); r.className = 'reply-ref';
-  let from = '', txt = '', targetId = '';
+  let from = '', txt = '', targetId = '', media = false;
   if (rt && typeof rt.snippet === 'string') {
     from = rt.name === state.me.username ? 'شما' : ((state.users.find((u) => u.username === rt.name) || {}).displayName || rt.name || '');
-    txt = rt.snippet; targetId = rt.id || '';
+    if (rt.kind) { const ml = replyMediaLabel(rt); txt = ml || replySummaryFromSnippet(rt.snippet); media = !!ml; }
+    else txt = replySummaryFromSnippet(rt.snippet);
+    targetId = rt.id || '';
   } else if (rt) {
     from = rt.from === state.me.username ? 'شما' : (rt.fromName || roomTitle(rt.roomId || state.room));
-    txt = previewText(rt); targetId = rt.id || '';
+    const ml = replyMediaLabel(rt);
+    media = !!ml;
+    txt = ml || replySummaryText(rt); targetId = rt.id || '';
   }
   if (!txt) txt = 'پیام';
   const deleted = !!targetId && state.deletedIds && state.deletedIds.has(targetId);
-  if (deleted) { from = ''; txt = 'پیام حذف شده'; }
+  if (deleted) { from = ''; txt = 'پیام حذف شده'; media = false; }
   if (targetId) r.setAttribute('data-target', targetId);
-  r.innerHTML = (deleted ? '<span class="rr-from rr-del"><i data-lucide="trash-2" class="rr-ico"></i>پیام حذف شده</span>' : '<span class="rr-from"><i data-lucide="corner-up-right" class="rr-ico"></i>' + esc(from) + '</span><span class="rr-text">' + esc(txt) + '</span>');
+  if (media) r.classList.add('is-media');
+  r.innerHTML = (deleted ? '<span class="rr-from rr-del"><i data-lucide="trash-2" class="rr-ico"></i>پیام حذف شده</span>' : '<span class="rr-from"><i data-lucide="corner-up-right" class="rr-ico"></i>' + esc(from) + '</span><span class="rr-text" data-kind="' + (media ? 'media' : 'text') + '">' + esc(txt) + '</span>');
   if (!deleted && targetId) {
     r.setAttribute('role', 'button'); r.title = 'پرش به پیام'; r.setAttribute('aria-label', 'پرش به پیام');
+    r.tabIndex = 0;
     r.onclick = (ev) => { ev.stopPropagation(); if (targetId) jumpToMsg(targetId); };
+    r.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); jumpToMsg(targetId); } };
   }
   if (deleted) r.classList.add('deleted');
   applyIcons(r);
@@ -4804,6 +4872,7 @@ function bodyEl(m) {
   else if (m.kind === 'contact') { b.appendChild(contactEl(m)); }
   else if (m.kind === 'system') { b.innerHTML = '<div class="sys-msg">' + ic('pin') + '<span>' + esc(m.content || '') + '</span></div>'; }
   else if (m.kind === 'doc') { b.appendChild(window.VXDocs && window.VXDocs.card ? window.VXDocs.card(m) : document.createTextNode('📄 ' + ((m.doc && m.doc.title) || m.content || 'سند'))); }
+  else if (m.kind === 'card') { b.appendChild(window.VXBotCards && window.VXBotCards.render ? window.VXBotCards.render(m) : document.createTextNode('🤖 ' + (m.content || 'کارت'))); }
   else { b.innerHTML = formatText(m.content || ''); }
   if (m.edited || m.editedAt) { const t = document.createElement('span'); t.className = 'msg-edited'; t.textContent = ' (ویرایش شد)'; b.appendChild(t); }
   return b;
@@ -5440,7 +5509,9 @@ function openReactionFloat(m, anchor, point) {
   let left = (r.left + r.width / 2) - (bw / 2);
   left = Math.max(8, Math.min(left, window.innerWidth - bw - 8));
   let top = r.top - bh - 10;
-  if (top < 8) top = Math.min(window.innerHeight - bh - 8, r.bottom + 10);
+  let placement = 'above';
+  if (top < 8) { top = Math.min(window.innerHeight - bh - 8, r.bottom + 10); placement = 'below'; }
+  bar.dataset.placement = placement;
   bar.style.left = Math.round(left) + 'px';
   bar.style.top = Math.round(Math.max(8, top)) + 'px';
   requestAnimationFrame(() => { try { bar.classList.add('is-in'); } catch (e) {} });
@@ -5504,7 +5575,7 @@ function sendMessage(opts) {
   setTimeout(() => { _lastSendContent = ''; }, 3000);
   const rt = state.replyTo; const m = { kind: 'text', content: txt };
   if (opts && opts.silent) m.silent = true;
-  if (rt) m.replyTo = { id: rt.id, name: rt.from || '', snippet: previewText(rt) };
+  if (rt) m.replyTo = { id: rt.id, name: rt.from || '', snippet: replySummaryText(rt), kind: replyMediaLabel(rt) || undefined };
   doSend(m);
   flySentBubble(txt);
   try { if (window.VXSmart && window.VXSmart.onRoomActivity) window.VXSmart.onRoomActivity(state.room); } catch (e) {}
@@ -5551,7 +5622,7 @@ function scheduleSendPrompt() {
   const mins = Math.max(1, Math.min(10080, parseInt(minsRaw, 10) || 5));
   const rt = state.replyTo;
   const item = { id: 's' + Date.now(), roomId: state.room, content: txt, silent: false, at: Date.now() + mins * 60000 };
-  if (rt) item.replyTo = { id: rt.id, name: rt.from || '', snippet: previewText(rt) };
+  if (rt) item.replyTo = { id: rt.id, name: rt.from || '', snippet: replySummaryText(rt), kind: replyMediaLabel(rt) || undefined };
   const list = schedList(); list.push(item); schedSave(list);
   armScheduled(item);
   $('composer-input').value = ''; setReply(null); syncComposerState(); saveDraft(state.room, '');
@@ -8342,7 +8413,7 @@ function setReply(m) {
   bar.innerHTML = '';
   if (!m) { bar.classList.add('hidden'); return; }
   const sender = msgSenderName(m);
-  const label = previewText(m) || 'پیام';
+  const label = replySummaryText(m) || 'پیام';
   const s = document.createElement('div'); s.className = 'rp-ico'; s.innerHTML = ic('reply');
   const b = document.createElement('div'); b.className = 'rp-body';
   const nm = document.createElement('div'); nm.className = 'rp-name'; nm.textContent = sender;
@@ -8665,6 +8736,12 @@ function updateMessage(d) {
     const arr = d.roomId && state.rooms[d.roomId];
     if (arr) { const m2 = arr.messages.find((x) => x.id === d.id); if (m2) m2.checklist = c; }
     const b = el && el.querySelector('.msg-body'); if (b) b.replaceChildren(checklistEl({ id: d.id, roomId: d.roomId, checklist: c }));
+  }
+  if (d.card && d.roomId) {
+    const arr = state.rooms[d.roomId];
+    const m2 = arr && arr.messages.find((x) => x.id === d.id);
+    if (m2) { m2.card = d.card; if (!m2.roomId) m2.roomId = d.roomId; }
+    if (window.VXBotCards && window.VXBotCards.applyCardUpdate) window.VXBotCards.applyCardUpdate(d.id, d.roomId, d.card);
   }
   luc();
   if (prevFocusEl && document.body.contains(prevFocusEl)) prevFocusEl.focus();
@@ -9477,12 +9554,58 @@ function saveMessageAsDoc(m) {
     })
     .catch(() => toast('ذخیره به‌عنوان سند ممکن نشد'));
 }
+/* Stage 17 item 4: long-press spotlight. Selected message lifts, background
+   dims/blurs behind a scrim, reaction bar sits directly above the bubble and
+   the action menu below it — with edge detection so neither overlaps. */
+let _lpUi = null;
+function closeLongPressUi() {
+  if (!_lpUi) return;
+  const cur = _lpUi; _lpUi = null;
+  try { if (cur.msgEl) cur.msgEl.classList.remove('vx-lp-active'); } catch (e) {}
+  try { document.body.classList.remove('vx-lp-open'); } catch (e) {}
+  try { if (cur.scrim && cur.scrim.parentNode) cur.scrim.parentNode.removeChild(cur.scrim); } catch (e) {}
+}
 function openLongPressMenu(m, msgEl, point) {
   if (!m || !msgEl) return;
   vxHaptic(14);
   try { closeCtxMenus(); } catch (e) {}
+  try { closeLongPressUi(); } catch (e) {}
+  try { closeReactionFloat(); } catch (e) {}
   const bubble = msgEl.querySelector('.bubble') || msgEl;
-  openReactionFloat(m, bubble, point);
+  const scrim = document.createElement('div');
+  scrim.className = 'vx-lp-scrim';
+  scrim.setAttribute('aria-hidden', 'true');
+  scrim.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    try { closeCtxMenus(); } catch (err) {}
+    try { closeReactionFloat(); } catch (err) {}
+    try { closeLongPressUi(); } catch (err) {}
+  });
+  document.body.appendChild(scrim);
+  document.body.classList.add('vx-lp-open');
+  msgEl.classList.add('vx-lp-active');
+  _lpUi = { msgEl: msgEl, scrim: scrim };
+  requestAnimationFrame(() => { try { scrim.classList.add('is-in'); } catch (e) {} });
+  const bar = openReactionFloat(m, bubble, point);
+  /* Feed VXMenu a virtual anchor covering bubble + reaction bar so the menu
+     stays below the message when there is room, and flips above the reaction
+     bar (not on top of it) near the bottom edge. */
+  let menuRect = null;
+  try {
+    if (bar && bubble && bubble.getBoundingClientRect) {
+      const br = bubble.getBoundingClientRect();
+      const bh = bar.offsetHeight || 54;
+      const barTop = parseFloat(bar.style.top) || (br.top - bh - 10);
+      const barBottom = barTop + bh;
+      if (br.width || br.height) {
+        if (barBottom <= br.top + 1) {
+          menuRect = { left: br.left, right: br.right, top: barTop, bottom: br.bottom, width: br.width, height: br.bottom - barTop };
+        } else if (barTop >= br.bottom - 1) {
+          menuRect = { left: br.left, right: br.right, top: br.top, bottom: barBottom, width: br.width, height: barBottom - br.top };
+        }
+      }
+    }
+  } catch (e) { menuRect = null; }
   const mine = !!(state.me && m.from === state.me.username);
   const items = [
     { id: 'reply', icon: 'reply', label: 'پاسخ', onSelect: () => setReply(m) },
@@ -9517,15 +9640,17 @@ function openLongPressMenu(m, msgEl, point) {
       },
     });
   }
-  items.push({ id: 'select', icon: 'check-square', label: 'انتخاب', onSelect: () => { closeReactionFloat(); toggleSelectMsg(m.id); } });
+  items.push({ id: 'select', icon: 'check-square', label: 'انتخاب', onSelect: () => { closeReactionFloat(); closeLongPressUi(); toggleSelectMsg(m.id); } });
   VXMenu.open({
     id: 'msg-longpress',
     anchor: bubble,
+    rect: menuRect || undefined,
     point: null,
     ariaLabel: 'عملیات پیام',
     items: items,
     onClose: function () {
       closeReactionFloat();
+      closeLongPressUi();
     },
   });
   swallowNextClick(350);
@@ -11941,6 +12066,8 @@ const SETCATS = {
   'theme-builder':   { title: 'تم‌ساز',            icon: 'palette',    desc: 'ساخت و ذخیرهٔ تم سفارشی با پیش‌نمایش زنده', grp: 'تنظیمات' },
   /* AI */
   'ai':              { title: 'URIDOX AI',        icon: 'sparkles',   desc: 'دستیار هوشمند', grp: 'VortexGram Plus' },
+  /* ربات‌های سازنده */
+  'my-bots':         { title: 'ربات‌های من',       icon: 'robot',      desc: 'ساخت ربات، کلید API، دستورها و وب‌هوک', grp: 'تنظیمات' },
   /* کمک */
   'help':            { title: 'کمک و درباره',     icon: 'info',       desc: 'پرسش‌ها، حریم خصوصی، شرایط، نسخه', grp: 'پشتیبانی' },
   /* خروج */
@@ -11989,6 +12116,7 @@ function getCatSubtitle(cat) {
     if (cat === 'appearance') return 'رنگ، حباب، شیشه، چگالی';
     if (cat === 'theme-builder') return 'پیش‌نمایش زنده و ذخیرهٔ تم';
     if (cat === 'ai') return S.get('ai.enabled') !== false ? 'فعال' : 'غیرفعال';
+    if (cat === 'my-bots') return 'ساخت ربات، کلید API، دستورها و وب‌هوک';
     if (cat === 'help') return 'راهنما، قوانین، نسخه';
   } catch(e) {}
   return '';
@@ -12106,6 +12234,7 @@ function buildSetSearchIndex() {
     { cat: 'general', title: 'زبان', sub2: 'تنظیمات کلی', kw: 'language زبان', focus: '#gen-lang' },
     { cat: 'general', title: 'انیمیشن‌ها', sub2: 'تنظیمات کلی', kw: 'animation انیمیشن', focus: '#gen-anim' },
     { cat: 'skins', title: 'اسکین‌ها و تم‌ها', sub2: 'تنظیمات کلی', kw: 'skin theme تم اسکین پوسته' },
+    { cat: 'my-bots', title: 'ربات‌های من', sub2: 'تنظیمات', kw: 'bot robot ربات ربات‌ها api key توکن webhook وب‌هوک' },
     { cat: 'notifications', title: 'اعلان‌های خصوصی', sub2: 'اعلان‌ها', kw: 'private خصوصی' },
     { cat: 'notifications', title: 'اعلان‌های گروه', sub2: 'اعلان‌ها', kw: 'group گروه' },
     { cat: 'notifications', title: 'اعلان‌های کانال', sub2: 'اعلان‌ها', kw: 'channel کانال' },
@@ -12297,6 +12426,7 @@ function renderSettingsPage(cat, sub, wrap) {
       else if (c === 'appearance') renderAppearancePage(body);
       else if (c === 'theme-builder') { if (window.VXIdentity && typeof window.VXIdentity.renderBuilder === 'function') window.VXIdentity.renderBuilder(body); else body.innerHTML = '<div class="placeholder">تم‌ساز در دسترس نیست.</div>'; }
       else if (c === 'ai') renderAiPage(body);
+      else if (c === 'my-bots') { if (window.VXBotCards && typeof window.VXBotCards.renderCreatorPage === 'function') window.VXBotCards.renderCreatorPage(body); else body.innerHTML = '<div class="placeholder">صفحهٔ ربات‌ها در دسترس نیست.</div>'; }
       else if (c === 'help') renderHelpPage(body);
       else if (c === 'logout') { logout(); return; }
       else body.innerHTML = '<div class="placeholder">این بخش در دسترس نیست.</div>';
@@ -15560,7 +15690,32 @@ let vxPalette = {
   open: false, items: [], active: 0, lastFocus: null,
   seq: 0, timer: null, loading: false, error: '',
   query: '', type: 'all', chat: '', date: 'any', server: null,
+  previewOpen: false,
 };
+let _vpLp = null, _vpSwallowUntil = 0;
+function vxPaletteIsMobile() {
+  try { return window.innerWidth < 768 || (window.matchMedia && window.matchMedia('(max-width: 767px)').matches); } catch (e) { return window.innerWidth < 768; }
+}
+function vxPaletteCancelLp() {
+  if (!_vpLp) return;
+  try { clearTimeout(_vpLp.timer); } catch (e) {}
+  _vpLp = null;
+}
+function vxPaletteOpenPreview(idx) {
+  if (!vxPaletteIsMobile()) return;
+  if (Number.isFinite(idx) && vxPalette.items[idx]) vxPaletteSetActive(idx);
+  const el = $('vx-palette');
+  if (!el) return;
+  vxPalette.previewOpen = true;
+  el.classList.add('vx-pv-open');
+  vxPalettePreview();
+  try { const pv = $('vx-palette-preview'); if (pv && pv.scrollTo) pv.scrollTo(0, 0); } catch (e) {}
+}
+function vxPaletteClosePreview() {
+  vxPalette.previewOpen = false;
+  const el = $('vx-palette');
+  if (el) el.classList.remove('vx-pv-open');
+}
 
 /* Persian-aware normalization + original-index match ranges (mirrors
    server/search-util.js) so Persian/Arabic variants, digits and ZWNJ match
@@ -15833,6 +15988,14 @@ function vxPalettePreview() {
   if (!a) return;
   const pv = a.preview || {};
   const q = pv.query || (vxPalette.query || '');
+  /* Stage 17 item 5: mobile opens preview on demand (long-press or the
+     «پیش‌نمایش» button); a close control dismisses the bottom preview sheet. */
+  const closePv = document.createElement('button');
+  closePv.type = 'button'; closePv.className = 'vxp-pv-close';
+  closePv.textContent = 'بستن';
+  closePv.setAttribute('aria-label', 'بستن پیش‌نمایش');
+  closePv.onclick = () => vxPaletteClosePreview();
+  el.appendChild(closePv);
   const kind = document.createElement('span');
   kind.className = 'vxp-pv-kind'; kind.textContent = pv.kindLabel || a.group || '';
   el.appendChild(kind);
@@ -15909,7 +16072,17 @@ function vxPaletteRender() {
       hn.className = 'vx-palette-hint'; hn.textContent = a.hint;
       btn.appendChild(hn);
     }
-    list.appendChild(btn);
+    const row = document.createElement('div');
+    row.className = 'vx-palette-row';
+    row.appendChild(btn);
+    const pvBtn = document.createElement('button');
+    pvBtn.type = 'button';
+    pvBtn.className = 'vx-palette-pvbtn';
+    pvBtn.textContent = 'پیش‌نمایش';
+    pvBtn.setAttribute('aria-label', 'پیش‌نمایش ' + String(a.label || ''));
+    pvBtn.onclick = (ev) => { ev.stopPropagation(); ev.preventDefault(); vxPaletteOpenPreview(idx); };
+    row.appendChild(pvBtn);
+    list.appendChild(row);
   });
   if (vxPalette.loading) {
     const st = document.createElement('div');
@@ -15933,6 +16106,7 @@ function vxPaletteRender() {
     const cur = list.querySelector('[aria-selected="true"]');
     if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
   }
+  if (!vxPalette.items.length && vxPalette.previewOpen) vxPaletteClosePreview();
   luc();
   applyIcons(list);
   vxPalettePreview();
@@ -16062,6 +16236,9 @@ function vxPaletteOpen() {
   const el = $('vx-palette'); if (!el) return;
   vxPalette.lastFocus = document.activeElement;
   vxPaletteFillChats();
+  vxPaletteCancelLp();
+  vxPalette.previewOpen = false;
+  el.classList.remove('vx-pv-open');
   el.classList.remove('hidden');
   vxPalette.open = true;
   const inp = $('vx-palette-input');
@@ -16080,6 +16257,9 @@ function vxPaletteOpen() {
 function vxPaletteClose() {
   const el = $('vx-palette'); if (!el) return;
   if (!vxPalette.open && el.classList.contains('hidden')) return;
+  vxPaletteCancelLp();
+  vxPalette.previewOpen = false;
+  el.classList.remove('vx-pv-open');
   el.classList.add('hidden');
   vxPalette.open = false;
   ++vxPalette.seq;
@@ -16109,9 +16289,33 @@ function vxInitPalette() {
     else if (e.key === 'End') { e.preventDefault(); vxPaletteSetActive(vxPalette.items.length - 1); }
   });
   list.addEventListener('click', (e) => {
+    if (Date.now() < _vpSwallowUntil) { _vpSwallowUntil = 0; e.preventDefault(); e.stopPropagation(); return; }
     const item = e.target.closest ? e.target.closest('.vx-palette-item') : null;
     if (item) vxPaletteRun(parseInt(item.dataset.idx, 10));
   });
+  /* Mobile long-press on a result opens its preview; a small move cancels so
+     scrolling the full-height result list still works naturally. */
+  list.addEventListener('pointerdown', (e) => {
+    if (!vxPaletteIsMobile()) return;
+    if (e.target.closest && e.target.closest('.vx-palette-pvbtn')) return;
+    const item = e.target.closest ? e.target.closest('.vx-palette-item') : null;
+    if (!item) return;
+    const idx = parseInt(item.dataset.idx, 10);
+    if (!Number.isFinite(idx)) return;
+    vxPaletteCancelLp();
+    _vpLp = { idx: idx, x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+      _vpLp = null;
+      _vpSwallowUntil = Date.now() + 450;
+      vxPaletteOpenPreview(idx);
+    }, 480) };
+  });
+  list.addEventListener('pointermove', (e) => {
+    if (!_vpLp) return;
+    if (Math.abs(e.clientX - _vpLp.x) > 10 || Math.abs(e.clientY - _vpLp.y) > 10) vxPaletteCancelLp();
+  });
+  list.addEventListener('pointerup', vxPaletteCancelLp);
+  list.addEventListener('pointercancel', vxPaletteCancelLp);
+  list.addEventListener('pointerleave', vxPaletteCancelLp);
   list.addEventListener('mouseover', (e) => {
     const item = e.target.closest ? e.target.closest('.vx-palette-item') : null;
     if (!item) return;
@@ -16122,7 +16326,8 @@ function vxInitPalette() {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
       if (state.me) { e.preventDefault(); vxPaletteToggle(); }
     } else if (e.key === 'Escape' && vxPalette.open) {
-      vxPaletteClose();
+      if (vxPalette.previewOpen && vxPaletteIsMobile()) vxPaletteClosePreview();
+      else vxPaletteClose();
     }
   });
 }

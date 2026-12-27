@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>رویداد و تقویم — VortexGram</title>
+  <link rel="stylesheet" href="/tg/tokens.css?v=10" />
+  <link rel="stylesheet" href="/mini-apps/mini-app.css?v=1" />
+</head>
+<body>
+  <main class="vx-ma" data-app="calendar">
+    <header class="vx-ma-head">
+      <div>
+        <h1 class="vx-ma-title">رویداد و تقویم</h1>
+        <p class="vx-ma-sub">یک رویداد بساز و زمانش را به ربات بسپار.</p>
+      </div>
+      <button type="button" class="vx-ma-close" data-ma-close aria-label="بستن">×</button>
+    </header>
+    <section class="vx-ma-card">
+      <label class="vx-ma-label" for="cal-title">عنوان رویداد
+        <input id="cal-title" class="vx-ma-input" type="text" maxlength="120" placeholder="مثلاً: جلسه تیم" />
+      </label>
+      <div class="vx-ma-row">
+        <label class="vx-ma-label" for="cal-date" style="flex:1 1 150px">تاریخ
+          <input id="cal-date" class="vx-ma-input" type="date" />
+        </label>
+        <label class="vx-ma-label" for="cal-time" style="flex:1 1 120px">ساعت
+          <input id="cal-time" class="vx-ma-input" type="time" />
+        </label>
+      </div>
+      <label class="vx-ma-label" for="cal-reminder">یادآوری
+        <select id="cal-reminder" class="vx-ma-select">
+          <option value="none">بدون یادآور</option>
+          <option value="10m">۱۰ دقیقه قبل</option>
+          <option value="1h">۱ ساعت قبل</option>
+          <option value="1d">۱ روز قبل</option>
+        </select>
+      </label>
+      <label class="vx-ma-label" for="cal-note">توضیح (اختیاری)
+        <textarea id="cal-note" class="vx-ma-textarea" maxlength="300" placeholder="جزئیات رویداد…"></textarea>
+      </label>
+      <button type="button" class="vx-ma-btn" id="cal-submit" disabled>ثبت رویداد</button>
+      <div class="vx-ma-result" id="ma-result" hidden></div>
+      <p class="vx-ma-note">تاریخ و ساعت فقط برای نمایش و ارسال به ربات استفاده می‌شوند.</p>
+    </section>
+  </main>
+  <script src="/mini-apps/mini-app.js?v=1"></script>
+  <script src="/mini-apps/calendar.js?v=1"></script>
+</body>
+</html>
