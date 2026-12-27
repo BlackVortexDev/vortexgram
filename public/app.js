@@ -3897,11 +3897,31 @@ function jumpToMsg(id) {
   el.__vxJumpTimer = setTimeout(() => { try { el.classList.remove('reply-jump-highlight', 'pin-highlight'); } catch (e) {} }, 3200);
 }
 function isNearBottom() { const c = $('messages'); return !!c && (c.scrollHeight - c.scrollTop - c.clientHeight) < 90; }
+function scrollFabOverlapsCardForm(fab) {
+  if (!fab) return false;
+  const fr = fab.getBoundingClientRect();
+  if (!fr.width || !fr.height) return false;
+  const box = $('messages');
+  const cr = box ? box.getBoundingClientRect() : { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
+  const forms = document.querySelectorAll('#messages .vx-bcard-form');
+  for (let i = 0; i < forms.length; i++) {
+    const r = forms[i].getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    // Ignore form cards clipped outside the message scroller.
+    if (r.bottom <= cr.top || r.top >= cr.bottom || r.right <= cr.left || r.left >= cr.right) continue;
+    if (r.top >= fr.bottom || r.bottom <= fr.top || r.left >= fr.right || r.right <= fr.left) continue;
+    return true;
+  }
+  return false;
+}
 function updateScrollFab() {
   const fab = $('scroll-fab'), c = $('messages');
   if (!fab || !c) return;
   const near = isNearBottom();
   fab.classList.toggle('hidden', near);
+  const overCard = !near && scrollFabOverlapsCardForm(fab);
+  fab.classList.toggle('is-over-card', overCard);
+  fab.tabIndex = (near || overCard) ? -1 : 0;
   let badge = fab.querySelector('.sf-badge');
   if (near) { if (badge) badge.remove(); return; }
   const cr = c.getBoundingClientRect();
@@ -3913,7 +3933,14 @@ function updateScrollFab() {
 }
 $('scroll-fab').onclick = () => { scrollBottom(); };
 $('messages').addEventListener('scroll', updateScrollFab);
-try { new MutationObserver(updateScrollFab).observe($('messages'), { childList: true }); } catch (e) {}
+window.addEventListener('resize', updateScrollFab);
+try {
+  let fabRaf = 0;
+  new MutationObserver(() => {
+    if (fabRaf) return;
+    fabRaf = requestAnimationFrame(() => { fabRaf = 0; updateScrollFab(); });
+  }).observe($('messages'), { childList: true, subtree: true });
+} catch (e) {}
 
 /* Chat list header: transparent at the top, glass once the list scrolls under it
    (the source keeps the bar's material tied to the list's offset). */

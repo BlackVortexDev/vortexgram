@@ -621,6 +621,8 @@ test('stage17 item7 static: mini-apps are framed same-origin only, sandboxed wit
       const csp = r.headers.get('content-security-policy') || '';
       assert.ok(/frame-ancestors 'self'/.test(csp), app + ': CSP frame-ancestors self');
       assert.ok(!/frame-ancestors 'none'/.test(csp), app + ': global DENY overridden');
+      assert.ok(/(?:^|;\s*)sandbox allow-scripts allow-forms(?:;|$)/.test(csp), app + ': CSP response sandbox allows scripts/forms');
+      assert.ok(!/allow-same-origin/.test(csp), app + ': CSP sandbox never grants same-origin');
       assert.ok(!/script-src[^;]*unsafe-inline/.test(csp), app + ': no unsafe-inline scripts');
     }
     const root = await fetch(base + '/');
@@ -670,5 +672,5 @@ test('stage17 item7 static: mini-apps are framed same-origin only, sandboxed wit
   assert.ok(app.includes("'my-bots'") && app.includes('renderCreatorPage'), 'settings exposes ربات‌های من');
   assert.ok(app.includes("m.kind === 'card'") && app.includes('VXBotCards'), 'message rendering hooks bot cards');
   const sw = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8');
-  assert.ok(sw.includes('/bot-cards.js?v=1') && sw.includes('/tg/bot-cards.css?v=1'), 'SW shell includes new card assets');
+  assert.ok(sw.includes('/bot-cards.js?v=2') && sw.includes('/tg/bot-cards.css?v=2'), 'SW shell includes new card assets');
 });

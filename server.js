@@ -1649,7 +1649,12 @@ app.use('/mini-apps', (req, res, next) => {
   // assets (plus the shared theme tokens/fonts they load) opt out of CORP.
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   const csp = res.getHeader('Content-Security-Policy');
-  if (typeof csp === 'string') res.setHeader('Content-Security-Policy', csp.replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+  if (typeof csp === 'string') {
+    // Defense in depth: the response itself is sandboxed as well as the
+    // iframe attribute (allow-scripts + allow-forms, never allow-same-origin),
+    // so even a direct navigation to a mini-app page has an opaque origin.
+    res.setHeader('Content-Security-Policy', csp.replace("frame-ancestors 'none'", "frame-ancestors 'self'") + '; sandbox allow-scripts allow-forms');
+  }
   next();
 });
 app.use((req, res, next) => {

@@ -132,8 +132,8 @@ test('stage17 item 3: reply quote summarises 2 lines or a media label, jumping h
   assert.ok(css.includes('@keyframes replyJumpGlow') && css.includes('75% { box-shadow:'), 'highlight holds for most of the duration');
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=340') && html.includes('style.css?v=235'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=340') && sw.includes('/style.css?v=235') && sw.includes('vortex-v511'), 'SW shell matches');
+  assert.ok(html.includes('app.js?v=341') && html.includes('style.css?v=236'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=341') && sw.includes('/style.css?v=236') && sw.includes('vortex-v512'), 'SW shell matches');
 });
 
 test('stage17 item 4: long-press lifts the message, dims/blurs the background, reaction bar above and action menu below with edge detection', () => {
@@ -175,8 +175,8 @@ test('stage17 item 4: long-press lifts the message, dims/blurs the background, r
 
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=340') && html.includes('style.css?v=235'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=340') && sw.includes('/style.css?v=235') && sw.includes('vortex-v511'), 'SW bumped');
+  assert.ok(html.includes('app.js?v=341') && html.includes('style.css?v=236'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=341') && sw.includes('/style.css?v=236') && sw.includes('vortex-v512'), 'SW bumped');
 });
 
 test('stage17 item 5: mobile search hides keyboard hints, opens preview via long-press or «پیش‌نمایش», and gives results full height', () => {
@@ -211,8 +211,8 @@ test('stage17 item 5: mobile search hides keyboard hints, opens preview via long
   assert.ok(/\.vx-palette\.vx-pv-open \.vx-palette-preview\s*\{[\s\S]*display:\s*flex;[\s\S]*position:\s*absolute;[\s\S]*bottom:\s*0/.test(css), 'preview opens as bottom overlay sheet on mobile');
   assert.ok(/\.vx-palette-pvbtn\s*\{\s*display:\s*inline-flex;\s*\}/.test(css), 'preview button shown on mobile');
 
-  assert.ok(html.includes('app.js?v=340') && html.includes('shell.css?v=36'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=340') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v511'), 'SW bumped');
+  assert.ok(html.includes('app.js?v=341') && html.includes('shell.css?v=36'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=341') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v512'), 'SW bumped');
 });
 
 test('stage17 item 6: reaction chips wrap inside the message without overlapping the next bubble; group avatars fit their gutter and stay inside the viewport', () => {
@@ -236,7 +236,10 @@ test('stage17 item 6: reaction chips wrap inside the message without overlapping
   const reactionsCss = css.slice(css.indexOf('.reactions{'), css.indexOf('.reply-ref{'));
   const row = reactionsCss.slice(reactionsCss.indexOf('.reactions{'), reactionsCss.indexOf('.reac{'));
   assert.ok(/display:\s*flex/.test(row) && /flex-wrap:\s*wrap/.test(row), 'chips wrap onto multiple lines');
-  assert.ok(/max-width:\s*100%/.test(row) && /min-width:\s*0/.test(row), 'chip row cannot exceed the message width');
+  // width:0 keeps the intrinsic width at zero so the reaction row cannot make
+  // the shrink-to-fit .msg wider than the bubble; min-width:100% then stretches
+  // it back to exactly the bubble width and max-width:100% caps/wraps it.
+  assert.ok(/width:\s*0/.test(row) && /min-width:\s*100%/.test(row) && /max-width:\s*100%/.test(row), 'chip row is constrained to the bubble width and never widens the message');
   assert.ok(/align-self:\s*stretch/.test(row) && /box-sizing:\s*border-box/.test(row), 'row spans the message content box without overflow');
   assert.ok(/gap:\s*4px/.test(row) && /margin-top:\s*3px/.test(row), 'row spacing stays in normal flow');
   const chip = reactionsCss.slice(reactionsCss.indexOf('.reac{'), reactionsCss.indexOf('.reac .reac-em'));
@@ -244,8 +247,8 @@ test('stage17 item 6: reaction chips wrap inside the message without overlapping
   assert.ok(/white-space:\s*nowrap/.test(chip), 'chip label stays on one line');
   assert.ok(app.includes("wrap.appendChild(reactionsEl(m));") && app.includes("if (hasReactions) wrap.appendChild(reactionsEl(m));"), 'reaction row lives in normal flow after the bubble, before the next message');
 
-  assert.ok(html.includes('style.css?v=235') && html.includes('tg/telegram-parity.css?v=34'), 'assets bumped');
-  assert.ok(sw.includes('/style.css?v=235') && sw.includes('/tg/telegram-parity.css?v=34') && sw.includes('vortex-v511'), 'SW bumped');
+  assert.ok(html.includes('style.css?v=236') && html.includes('tg/telegram-parity.css?v=35'), 'assets bumped');
+  assert.ok(sw.includes('/style.css?v=236') && sw.includes('/tg/telegram-parity.css?v=35') && sw.includes('vortex-v512'), 'SW bumped');
 });
 
 test('stage17 item 7: bot card renderer, mini-apps and creator page are wired in the shell with bumped cache versions', () => {
@@ -253,11 +256,11 @@ test('stage17 item 7: bot card renderer, mini-apps and creator page are wired in
   const sw = read('public/sw.js');
   const app = read('public/app.js');
 
-  assert.ok(html.includes('tg/bot-cards.css?v=1'), 'bot card stylesheet included');
-  assert.ok(html.includes('bot-cards.js?v=1'), 'bot card renderer included');
-  assert.ok(html.includes('app.js?v=340'), 'app.js version bumped');
-  assert.ok(sw.includes('/tg/bot-cards.css?v=1') && sw.includes('/bot-cards.js?v=1'), 'SW shell includes card assets');
-  assert.ok(sw.includes('/app.js?v=340') && sw.includes('vortex-v511'), 'SW cache bumped');
+  assert.ok(html.includes('tg/bot-cards.css?v=2'), 'bot card stylesheet included');
+  assert.ok(html.includes('bot-cards.js?v=2'), 'bot card renderer included');
+  assert.ok(html.includes('app.js?v=341'), 'app.js version bumped');
+  assert.ok(sw.includes('/tg/bot-cards.css?v=2') && sw.includes('/bot-cards.js?v=2'), 'SW shell includes card assets');
+  assert.ok(sw.includes('/app.js?v=341') && sw.includes('vortex-v512'), 'SW cache bumped');
   for (const f of ['mini-app.css', 'mini-app.js', 'poll.html', 'poll.js', 'expense.html', 'expense.js', 'calendar.html', 'calendar.js']) {
     assert.ok(fs.existsSync(path.join(ROOT, 'public', 'mini-apps', f)), 'mini-app asset exists: ' + f);
     if (f.endsWith('.css') || f.endsWith('.js')) assert.ok(sw.includes('/mini-apps/' + f), 'SW shell includes /mini-apps/' + f);
@@ -265,4 +268,36 @@ test('stage17 item 7: bot card renderer, mini-apps and creator page are wired in
   assert.ok(app.includes("'my-bots'") && app.includes('VXBotCards.renderCreatorPage'), 'settings exposes creator bots page');
   assert.ok(app.includes("m.kind === 'card'") && app.includes('VXBotCards.render'), 'message bubbles hook the card renderer');
   assert.ok(app.includes("case 'card': return 'کارت'"), 'reply/label helpers understand cards');
+});
+
+test('stage17 follow-up: creator counters/status badge, night font parity, FAB avoids card forms and creator page padding', () => {
+  const botCards = read('public/bot-cards.js');
+  const botCss = read('public/tg/bot-cards.css');
+  const style = read('public/style.css');
+  const parity = read('public/tg/telegram-parity.css');
+  const app = read('public/app.js');
+
+  // 1) LTR fields mirror the reserved counter padding so counters never cover text/placeholders.
+  const pageCss = botCss.slice(botCss.indexOf('.vx-bots-page {'), botCss.indexOf('.vx-bots-lead'));
+  assert.ok(/padding-inline:\s*16px/.test(pageCss), 'my-bots page has horizontal padding');
+  assert.ok(botCss.includes('.vx-bots-page .vx-fi-wrap:has(> [dir="ltr"])'), 'counter padding targets LTR bot fields');
+  assert.ok(/padding-inline-start:\s*58px\s*!important/.test(botCss) && /padding-inline-end:\s*14px\s*!important/.test(botCss), 'LTR fields reserve the counter gutter');
+
+  // 2) Key prefix stays monospace/LTR; the status badge is normal RTL text with no tracking.
+  assert.ok(botCards.includes("el('span', 'vx-bot-key-prefix', prefix + '…')"), 'key prefix and ellipsis share an isolated LTR span');
+  assert.ok(botCards.includes("el('span', 'vx-bot-key-status'"), 'status badge has its own class');
+  const statusCss = botCss.slice(botCss.indexOf('.vx-bot-key-status {'), botCss.indexOf('.vx-bot-key.is-active'));
+  assert.ok(/direction:\s*rtl/.test(statusCss) && /font-family:\s*var\(--font\)/.test(statusCss) && /letter-spacing:\s*0/.test(statusCss), 'status badge is non-monospace RTL with zero letter-spacing');
+
+  // 3) Reaction row cannot widen the shrink-to-fit message beyond the bubble.
+  assert.ok(/\.reactions\{[^}]*width:0;min-width:100%/.test(style), 'reaction row width constrained to bubble');
+
+  // 4) Night uses the same font stack and bubble typography as day.
+  assert.ok(!/SF Pro/.test(parity), 'no night-only SF Pro font override');
+  assert.ok(!/html\[data-theme="night"\]\s+#conversation[\s\S]{0,200}font-family/.test(parity), 'conversation keeps theme font at night');
+  assert.ok(style.includes("--font:'Vazirmatn',system-ui,-apple-system,'Segoe UI',Tahoma,Roboto,sans-serif;"), 'day/night font token stacks match');
+
+  // 5) Jump-to-bottom hides while it would overlap card form fields; 6) see padding above.
+  assert.ok(app.includes('function scrollFabOverlapsCardForm(fab)') && app.includes("fab.classList.toggle('is-over-card', overCard)"), 'scroll FAB overlap guard wired');
+  assert.ok(style.includes('.scroll-fab.is-over-card{') && parity.includes('html[data-theme] #scroll-fab.is-over-card'), 'FAB hidden state styled for both base and parity layers');
 });

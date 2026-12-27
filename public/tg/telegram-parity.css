@@ -1445,7 +1445,7 @@ html[data-theme="night"] {
   --tgm-online: var(--vx-p-4cc91f);
   --tgm-dot-ring: var(--vx-p-000000);
   --tgm-read: var(--vx-p-ffffff);
-  --tgm-font: -apple-system, 'SF Pro Text', 'SF Pro Display', system-ui, sans-serif;
+  --tgm-font: var(--tg-font);
 }
 
 /* ── Global backgrounds ─────────────────────────────────────────────────── */
@@ -1459,12 +1459,8 @@ html[data-theme="night"] #messages {
 }
 html[data-theme="night"] #conversation { background: var(--vx-p-000000) !important; }
 html[data-theme="night"] #chat-list-column { color: var(--vx-p-ffffff); }
-html[data-theme="night"] #chat-list-column,
-html[data-theme="night"] #conversation,
-html[data-theme="night"] .settings-main,
-html[data-theme="night"] .vxm-full {
-  font-family: -apple-system, 'SF Pro Text', 'SF Pro Display', system-ui, sans-serif;
-}
+/* Day and night share the app font stack (the old night-only Apple system
+   font override made Persian text render with a different typeface/metrics). */
 
 /* ── Navigation bar ─────────────────────────────────────────────────────── */
 html[data-theme="night"] .cl-head,
@@ -1606,7 +1602,7 @@ html[data-theme="night"] .set-row-disabled { color: var(--vx-p-8f8f8f) !importan
   .cl-search input {
     height: 36px !important;
     border-radius: var(--tg-r-10) !important;
-    font-family: -apple-system, 'SF Pro Text', 'SF Pro Display', system-ui, sans-serif !important;
+    font-family: var(--font) !important;
   }
 }
 html[data-theme="night"] .cl-search input {
@@ -1660,19 +1656,15 @@ html[data-theme="night"] .msg:not(:has(.media)) > .bubble {
   padding: 8px 12px !important;
   border-radius: var(--tg-r-18) !important;
 }
+/* Typography (family, size, line-height, tracking) stays identical to day;
+   night only changes the bubble/meta colours. */
 html[data-theme="night"] .msg:not(:has(.media)) > .bubble > .msg-body,
 html[data-theme="night"] .msg:not(:has(.media)) > .bubble {
-  font-size: var(--tg-fs-17) !important;
   font-weight: var(--tg-fw-regular) !important;
-  line-height: 1.35 !important;
-  letter-spacing: -.4px !important;
   color: var(--vx-p-ffffff) !important;
 }
 html[data-theme="night"] .msg:not(:has(.media)) .msg-meta,
 html[data-theme="night"] .msg:not(:has(.media)) .msg-time {
-  font-size: var(--tg-fs-12) !important;
-  font-weight: var(--tg-fw-regular) !important;
-  line-height: 16px !important;
   color: var(--vx-p-ffffff-a50) !important;
 }
 html[data-theme="night"] .msg .msg-meta .msg-time svg,
@@ -3414,6 +3406,11 @@ html[data-theme] #scroll-fab .icon { width: 20px; height: 20px; }
 html[data-theme] #scroll-fab.hidden {
   opacity: 0 !important;
   transform: translateY(8px) scale(.9) !important;
+  pointer-events: none !important;
+}
+html[data-theme] #scroll-fab.is-over-card {
+  opacity: 0 !important;
+  visibility: hidden !important;
   pointer-events: none !important;
 }
 html[data-theme] #scroll-fab .sf-badge {

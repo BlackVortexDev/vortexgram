@@ -717,8 +717,9 @@
     } else {
       keys.slice().reverse().forEach(function (k) {
         var row = el('div', 'vx-bot-key' + (k.status === 'active' ? ' is-active' : ''));
-        row.appendChild(el('span', '', String(k.keyPrefix || '') + '…'));
-        row.appendChild(el('span', '', k.status === 'active' ? 'فعال' : 'باطل‌شده'));
+        var prefix = String(k.prefix || k.keyPrefix || '');
+        row.appendChild(el('span', 'vx-bot-key-prefix', prefix + '…'));
+        row.appendChild(el('span', 'vx-bot-key-status', k.status === 'active' ? 'فعال' : 'باطل‌شده'));
         keysBox.appendChild(row);
       });
     }
