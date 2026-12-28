@@ -46,13 +46,42 @@ function registerBotCardRoutes(app, deps) {
     });
   }
 
+  /* Apply Phase 2 profile fields shared by create + PATCH. */
+  function applyProfileFields(prof, body) {
+    const L = bots.LIMITS;
+    const bounded = (raw, max, multiline) => {
+      const stripped = bots.stripMarkup(String(raw === undefined || raw === null ? '' : raw));
+      const clean = multiline ? bots.cleanText(stripped, max * 2) : bots.cleanLine(stripped, max * 2);
+      if (clean.length > max) return { error: (multiline ? 'توضیحات' : 'توضیح کوتاه') + ' حداکثر ' + max + ' کاراکتر است' };
+      return { value: clean };
+    };
+    if (body.shortDescription !== undefined) {
+      const r = bounded(body.shortDescription, L.shortDescriptionMax, false);
+      if (r.error) return r;
+      prof.shortDescription = r.value;
+    }
+    if (body.description !== undefined) {
+      const r = bounded(body.description, L.descriptionMax, true);
+      if (r.error) return r;
+      prof.description = r.value;
+    }
+    if (body.groupPrivacy !== undefined) prof.groupPrivacy = body.groupPrivacy !== false;
+    if (body.allowGroups !== undefined) prof.allowGroups = body.allowGroups !== false;
+    if (body.menuButton !== undefined) {
+      const v = bots.validateMenuButton(body.menuButton);
+      if (!v.ok) return { error: v.error };
+      prof.menuButton = v.menuButton;
+    }
+    return null;
+  }
+
   /* -------------------- creator: manage own bots -------------------- */
 
   app.get('/api/bots/mine', auth, (req, res) => {
     res.json({ bots: ownerBots(req.user.username).map(publicOwnedBot) });
   });
 
-  app.post('/api/bots', auth, (req, res) => {
+  app.post('/api/bots', auth, async (req, res) => {
     if (!authRateOk('owner-bot-create:' + req.user.username, 8, 60 * 1000)) {
       return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
     }
@@ -93,9 +122,31 @@ function registerBotCardRoutes(app, deps) {
     const prof = botProfileOf(username, { create: true });
     prof.owner = req.user.username;
     prof.commands = bots.validateCommands(body.commands || []);
+    prof.commandScopes = { default: prof.commands };
+    const pfErr = applyProfileFields(prof, body);
+    if (pfErr) {
+      db.users = db.users.filter((u) => u.username !== username);
+      delete getDb().botProfiles[username];
+      return res.status(400).json({ error: pfErr.error });
+    }
     prof.webhookUrl = null;
     prof.webhookSecret = null;
     prof.updatedAt = Date.now();
+    if (body.avatarUrl !== undefined && body.avatarUrl !== null && String(body.avatarUrl).trim() !== '') {
+      const au = bots.safePublicUrl(String(body.avatarUrl), { maxLen: bots.LIMITS.inlineUrlMax });
+      if (!au || au.error) {
+        db.users = db.users.filter((u) => u.username !== username);
+        delete getDb().botProfiles[username];
+        return res.status(400).json({ error: 'آدرس عکس ربات نامعتبر است: ' + ((au && au.error) || '') });
+      }
+      const ing = await ingestImage(au.toString());
+      if (ing && ing.error) {
+        db.users = db.users.filter((u) => u.username !== username);
+        delete getDb().botProfiles[username];
+        return res.status(400).json({ error: ing.error });
+      }
+      if (ing && ing.url) bot.avatar = ing.url;
+    }
     const { raw, rec } = mintBotKey(username, body.keyLabel);
     saveDB();
     pushUsers();
@@ -109,7 +160,7 @@ function registerBotCardRoutes(app, deps) {
     });
   });
 
-  app.patch('/api/bots/:username', auth, (req, res) => {
+  app.patch('/api/bots/:username', auth, async (req, res) => {
     if (!authRateOk('owner-bot-update:' + req.user.username, 60, 60 * 1000)) {
       return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
     }
@@ -121,15 +172,30 @@ function registerBotCardRoutes(app, deps) {
     const updatedAt = Date.now();
 
     if (body.displayName !== undefined) {
-      const dn = bots.cleanLine(body.displayName, bots.LIMITS.botNameMax);
+      const dn = bots.cleanLine(bots.stripMarkup(body.displayName), bots.LIMITS.botNameMax);
       if (!dn || dn.length < 2) return res.status(400).json({ error: 'نام نمایشی حداقل ۲ حرف' });
       bot.displayName = dn;
     }
     if (body.bio !== undefined) {
-      bot.bio = bots.cleanLine(body.bio, bots.LIMITS.botBioMax);
+      bot.bio = bots.cleanLine(bots.stripMarkup(body.bio), bots.LIMITS.botBioMax);
+    }
+    const pfErr = applyProfileFields(prof, body);
+    if (pfErr) return res.status(400).json({ error: pfErr.error });
+    if (body.avatarUrl !== undefined) {
+      if (body.avatarUrl === null || String(body.avatarUrl).trim() === '') {
+        bot.avatar = null;
+      } else {
+        const au = bots.safePublicUrl(String(body.avatarUrl), { maxLen: bots.LIMITS.inlineUrlMax });
+        if (!au || au.error) return res.status(400).json({ error: 'آدرس عکس ربات نامعتبر است: ' + ((au && au.error) || '') });
+        const ing = await ingestImage(au.toString());
+        if (ing && ing.error) return res.status(400).json({ error: ing.error });
+        if (ing && ing.url) bot.avatar = ing.url;
+      }
     }
     if (body.commands !== undefined) {
       prof.commands = bots.validateCommands(body.commands);
+      if (!prof.commandScopes || typeof prof.commandScopes !== 'object' || Array.isArray(prof.commandScopes)) prof.commandScopes = {};
+      prof.commandScopes.default = prof.commands;
     }
     if (body.webhookUrl !== undefined) {
       const raw = body.webhookUrl;
@@ -254,10 +320,7 @@ function registerBotCardRoutes(app, deps) {
     // Never hotlink: pull the card image through the SSRF-safe ingest and
     // serve it from /uploads (or R2), exactly like bot posts.
     if (card.imageUrl) {
-      const ing = await ingestImage(card.imageUrl, {
-        uploadDir: deps.uploadDir,
-        durableUpload: deps.durableUpload,
-      });
+      const ing = await ingestImage(card.imageUrl);
       if (ing && ing.error) return res.status(400).json({ error: ing.error });
       card.imageUrl = ing.url;
     }

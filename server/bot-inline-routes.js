@@ -29,6 +29,8 @@ function registerBotInlineRoutes(app, deps) {
     bots, getDb, saveDB, broadcast, notifyUser, auth, botAuth, authRateOk,
     canAccess, findMsg, findGroup, memberOf, isGroupAdmin,
     enqueueBotUpdate, botIdempotency, historyLimit,
+    botProfileOf, publicBotProfile, publicBotDirectory, botUserStateOf, publicBotUserState,
+    markBotStarted, markBotStopped, resolveBotCommands, normalizeCommandsList,
   } = deps;
 
   const L = bots.LIMITS;
@@ -137,9 +139,13 @@ function registerBotInlineRoutes(app, deps) {
   function validateMarkupInput(raw, { allowEmpty = false } = {}) {
     if (raw === null) return allowEmpty ? { ok: true, markup: null } : { ok: false, status: 400, error: 'reply_markup نامعتبر است' };
     const v = bots.validateReplyMarkup(raw, { allowEmpty });
-    if (!v.ok) return v;
-    if (!v.markup.inline_keyboard.length) return { ok: true, markup: allowEmpty ? null : v.markup };
-    return { ok: true, markup: v.markup };
+    if (!v.ok) return { ok: false, status: v.status || 400, error: v.error || 'reply_markup نامعتبر است' };
+    const mk = v.markup;
+    if (!mk) return { ok: true, markup: null };
+    if (Array.isArray(mk.inline_keyboard) && mk.inline_keyboard.length === 0) {
+      return { ok: true, markup: allowEmpty ? null : null };
+    }
+    return { ok: true, markup: mk };
   }
 
   /* -------------------- bot API: send / edit / delete -------------------- */
@@ -160,7 +166,7 @@ function registerBotInlineRoutes(app, deps) {
     if (rawMarkup !== undefined && rawMarkup !== null) {
       const mv = validateMarkupInput(rawMarkup, { allowEmpty: false });
       if (!mv.ok) return res.status(mv.status || 400).json({ error: mv.error });
-      if (mv.markup && mv.markup.inline_keyboard.length) replyMarkup = mv.markup;
+      if (mv.markup) replyMarkup = mv.markup;
     }
 
     const target = resolveRoomTarget(body.roomId, body.chatId, bot.username);
@@ -246,7 +252,7 @@ function registerBotInlineRoutes(app, deps) {
       content: m.content,
       edited: !!m.edited,
       editedAt: m.editedAt || null,
-      replyMarkup: m.replyMarkup ? bots.publicInlineMarkup(m.replyMarkup) : null,
+      replyMarkup: m.replyMarkup ? bots.publicReplyMarkup(m.replyMarkup) : null,
     };
     broadcast({ type: 'message-updated', roomId, id: m.id, botEdit });
     res.json({ ok: true, messageId: m.id, botMessageId: m.botMsgId || null });
@@ -278,7 +284,7 @@ function registerBotInlineRoutes(app, deps) {
     if (next) m.replyMarkup = next;
     else delete m.replyMarkup;
     saveDB();
-    const publicMarkup = m.replyMarkup ? bots.publicInlineMarkup(m.replyMarkup) : null;
+    const publicMarkup = m.replyMarkup ? bots.publicReplyMarkup(m.replyMarkup) : null;
     broadcast({ type: 'message-updated', roomId, id: m.id, botEdit: { replyMarkup: publicMarkup } });
     res.json({ ok: true, messageId: m.id, botMessageId: m.botMsgId || null });
   });
@@ -430,6 +436,262 @@ function registerBotInlineRoutes(app, deps) {
       notifyUser(q.from, { type: 'callback-answer', queryId: id, text, show_alert: showAlert, url });
     } catch (e) { /* best-effort push; the client also polls */ }
     res.json({ ok: true });
+  });
+
+  /* -------------------- getMe / chat actions (Phase 2) -------------------- */
+
+  app.get('/api/bot/getMe', botAuth, (req, res) => {
+    const bot = req.bot;
+    const prof = publicBotProfile(bot.username);
+    res.json({
+      ok: true,
+      id: bot.uid || null,
+      is_bot: true,
+      first_name: bot.displayName || bot.username,
+      username: bot.username,
+      can_join_groups: prof.allowGroups !== false,
+      can_read_all_group_messages: prof.groupPrivacy === false,
+      supports_inline_queries: false,
+    });
+  });
+
+  const CHAT_ACTIONS = new Set([
+    'typing', 'upload_photo', 'record_video', 'upload_video', 'record_voice',
+    'upload_voice', 'upload_document', 'choose_sticker', 'find_location',
+    'record_video_note', 'upload_video_note',
+  ]);
+
+  app.post('/api/bot/sendChatAction', botAuth, (req, res) => {
+    const bot = req.bot;
+    if (!authRateOk('bot-action:' + bot.username, 180, 60 * 1000)) {
+      return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+    }
+    const body = req.body || {};
+    const action = String(body.action || 'typing').trim().toLowerCase();
+    if (!CHAT_ACTIONS.has(action)) return res.status(400).json({ error: 'action نامعتبر است' });
+    const target = resolveRoomTarget(body.roomId, body.chatId, bot.username);
+    if (!target.ok) return res.status(target.status).json({ error: target.error });
+    broadcast({
+      type: 'typing', roomId: target.roomId, username: bot.username, name: bot.displayName || bot.username,
+      on: true, action, isBot: true, at: Date.now(),
+    });
+    res.json({ ok: true });
+  });
+
+  /* -------------------- commands + scopes (Phase 2) -------------------- */
+
+  function parseCommandScope(raw, botUsername) {
+    const sc = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { type: 'default' };
+    const type = String(sc.type || 'default').trim().toLowerCase();
+    if (type === 'default') return { key: 'default', type: 'default' };
+    if (type === 'all_private_chats' || type === 'all_group_chats' || type === 'all_chat_administrators') {
+      return { key: type, type };
+    }
+    if (type === 'chat') {
+      let chat = String(sc.chat_id !== undefined ? sc.chat_id : (sc.chatId || '')).trim().slice(0, 100);
+      if (!chat) return { error: 'chat_id برای scope نوع chat الزامی است' };
+      if (!chat.startsWith('dm:') && !chat.startsWith('group:')) {
+        const other = getDb().users.find((u) => u.username === chat);
+        if (!other) return { error: 'chat_id نامعتبر است' };
+        chat = 'dm:' + [botUsername, other.username].sort().join('|');
+      }
+      if (!botInRoom(chat, botUsername)) return { error: 'ربات به این گفتگو دسترسی ندارد', status: 403 };
+      return { key: 'chat:' + chat, type: 'chat', chat_id: chat };
+    }
+    return { error: 'نوع scope نامعتبر است' };
+  }
+
+  function scopeEcho(scope) {
+    return { type: scope.type, ...(scope.chat_id ? { chat_id: scope.chat_id } : {}) };
+  }
+
+  function handleSetMyCommands(req, res) {
+    const bot = req.bot;
+    if (!authRateOk('bot-commands:' + bot.username, 60, 60 * 1000)) {
+      return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+    }
+    const body = req.body || {};
+    if (!Array.isArray(body.commands)) return res.status(400).json({ error: 'commands باید آرایه باشد' });
+    const sc = parseCommandScope(body.scope, bot.username);
+    if (sc.error) return res.status(sc.status || 400).json({ error: sc.error });
+    const clean = bots.validateCommands(body.commands);
+    const prof = botProfileOf(bot.username, { create: true });
+    if (!prof.commandScopes || typeof prof.commandScopes !== 'object' || Array.isArray(prof.commandScopes)) prof.commandScopes = {};
+    prof.commandScopes[sc.key] = clean;
+    if (sc.key === 'default') prof.commands = clean;
+    prof.updatedAt = Date.now();
+    saveDB();
+    res.json({ ok: true, commands: clean, scope: scopeEcho(sc) });
+  }
+
+  app.post('/api/bot/setMyCommands', botAuth, handleSetMyCommands);
+  app.post('/api/bot/getMyCommands', botAuth, (req, res) => {
+    const bot = req.bot;
+    const body = req.body || {};
+    const sc = parseCommandScope(body.scope, bot.username);
+    if (sc.error) return res.status(sc.status || 400).json({ error: sc.error });
+    const prof = botProfileOf(bot.username) || {};
+    const scopes = prof.commandScopes && typeof prof.commandScopes === 'object' && !Array.isArray(prof.commandScopes) ? prof.commandScopes : {};
+    const commands = Array.isArray(scopes[sc.key]) ? normalizeCommandsList(scopes[sc.key]) : (sc.key === 'default' ? normalizeCommandsList(prof.commands) : []);
+    res.json({ ok: true, commands, scope: scopeEcho(sc) });
+  });
+  app.get('/api/bot/getMyCommands', botAuth, (req, res) => {
+    const bot = req.bot;
+    let rawScope = { type: 'default' };
+    try {
+      const q = req.query && req.query.scope ? JSON.parse(String(req.query.scope)) : null;
+      if (q && typeof q === 'object') rawScope = q;
+    } catch (e) { rawScope = { type: String((req.query && req.query.scope) || 'default') }; }
+    const sc = parseCommandScope(rawScope, bot.username);
+    if (sc.error) return res.status(sc.status || 400).json({ error: sc.error });
+    const prof = botProfileOf(bot.username) || {};
+    const scopes = prof.commandScopes && typeof prof.commandScopes === 'object' && !Array.isArray(prof.commandScopes) ? prof.commandScopes : {};
+    const commands = Array.isArray(scopes[sc.key]) ? normalizeCommandsList(scopes[sc.key]) : (sc.key === 'default' ? normalizeCommandsList(prof.commands) : []);
+    res.json({ ok: true, commands, scope: scopeEcho(sc) });
+  });
+  app.post('/api/bot/deleteMyCommands', botAuth, (req, res) => {
+    const bot = req.bot;
+    if (!authRateOk('bot-commands:' + bot.username, 60, 60 * 1000)) {
+      return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+    }
+    const body = req.body || {};
+    const sc = parseCommandScope(body.scope, bot.username);
+    if (sc.error) return res.status(sc.status || 400).json({ error: sc.error });
+    const prof = botProfileOf(bot.username, { create: true });
+    if (!prof.commandScopes || typeof prof.commandScopes !== 'object' || Array.isArray(prof.commandScopes)) prof.commandScopes = {};
+    delete prof.commandScopes[sc.key];
+    if (sc.key === 'default') prof.commands = [];
+    prof.updatedAt = Date.now();
+    saveDB();
+    res.json({ ok: true, deleted: true, scope: scopeEcho(sc) });
+  });
+
+  app.post('/api/bot/setChatMenuButton', botAuth, (req, res) => {
+    const bot = req.bot;
+    if (!authRateOk('bot-menu:' + bot.username, 60, 60 * 1000)) {
+      return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+    }
+    const body = req.body || {};
+    const raw = Object.prototype.hasOwnProperty.call(body, 'menu_button') ? body.menu_button
+      : (Object.prototype.hasOwnProperty.call(body, 'menuButton') ? body.menuButton : undefined);
+    if (raw === undefined) return res.status(400).json({ error: 'menu_button الزامی است' });
+    const v = bots.validateMenuButton(raw);
+    if (!v.ok) return res.status(v.status || 400).json({ error: v.error });
+    const prof = botProfileOf(bot.username, { create: true });
+    prof.menuButton = v.menuButton;
+    prof.updatedAt = Date.now();
+    saveDB();
+    res.json({ ok: true, menuButton: v.menuButton });
+  });
+
+  /* Client helper: commands + menu button for every bot in a room. */
+  app.get('/api/bot-commands', auth, (req, res) => {
+    const uname = req.user.username;
+    if (!authRateOk('bot-commands-read:' + uname, 120, 60 * 1000)) {
+      return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+    }
+    const roomId = String(req.query.roomId || '').slice(0, 100);
+    if (!roomId || !/^(dm|group):/.test(roomId)) return res.status(400).json({ error: 'roomId نامعتبر است' });
+    if (!canAccess(roomId, uname)) return res.status(403).json({ error: 'به این گفتگو دسترسی نداری' });
+    const db = getDb();
+    let botUsers = [];
+    if (roomId.startsWith('dm:')) {
+      const parts = roomId.slice(3).split('|');
+      const other = parts.find((p) => p !== uname);
+      const bot = db.users.find((u) => u.username === other && u.isBot && !u.banned);
+      if (bot) botUsers = [bot];
+    } else {
+      const g = findGroup(roomId.slice(6));
+      if (g) {
+        const names = new Set([g.owner].concat((g.members || []).map((m) => (typeof m === 'string' ? m : m && m.username))).filter(Boolean));
+        botUsers = db.users.filter((u) => u.isBot && !u.banned && names.has(u.username));
+      }
+    }
+    const botsOut = botUsers.map((bot) => {
+      const pub = publicBotProfile(bot.username);
+      return {
+        username: bot.username,
+        displayName: bot.displayName || bot.username,
+        avatar: bot.avatar || null,
+        commands: resolveBotCommands(bot.username, roomId),
+        menuButton: pub.menuButton || null,
+        groupPrivacy: pub.groupPrivacy,
+        allowGroups: pub.allowGroups,
+        state: publicBotUserState(bot.username, uname),
+      };
+    });
+    res.json({ ok: true, roomId, bots: botsOut });
+  });
+
+  /* -------------------- start / stop a bot (Phase 2) -------------------- */
+
+  function findCreatorBot(username) {
+    const uname = String(username || '').toLowerCase();
+    return getDb().users.find((u) => u.username === uname && u.isBot) || null;
+  }
+
+  app.post('/api/bots/:username/start', auth, (req, res) => {
+    const bot = findCreatorBot(req.params.username);
+    if (!bot) return res.status(404).json({ error: 'ربات یافت نشد' });
+    if (bot.banned) return res.status(403).json({ error: 'این ربات مسدود شده است' });
+    if (!authRateOk('bot-start:' + req.user.username, 30, 60 * 1000)) {
+      return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+    }
+    const body = req.body || {};
+    const rawParam = String(body.param !== undefined ? body.param : (body.start_param !== undefined ? body.start_param : '')).trim();
+    if (rawParam && !/^[A-Za-z0-9_-]{1,64}$/.test(rawParam)) {
+      return res.status(400).json({ error: 'پارامتر شروع فقط حروف انگلیسی، عدد، _ و - (حداکثر ۶۴)' });
+    }
+    const param = rawParam || null;
+    const now = Date.now();
+    markBotStarted(bot.username, req.user.username, param);
+    const roomId = 'dm:' + [req.user.username, bot.username].sort().join('|');
+    saveDB();
+    enqueueBotUpdate(bot.username, {
+      type: 'message', roomId, chat: { id: roomId, type: 'private' },
+      messageId: 'start_' + crypto.randomBytes(8).toString('hex'),
+      from: req.user.username, fromName: req.user.displayName || req.user.username,
+      kind: 'text', text: '/start' + (param ? ' ' + param : ''),
+      content: '/start' + (param ? ' ' + param : ''),
+      command: 'start', start_param: param, time: now,
+    });
+    res.json({ ok: true, roomId, state: publicBotUserState(bot.username, req.user.username) });
+  });
+
+  app.post('/api/bots/:username/stop', auth, (req, res) => {
+    const bot = findCreatorBot(req.params.username);
+    if (!bot) return res.status(404).json({ error: 'ربات یافت نشد' });
+    if (!authRateOk('bot-stop:' + req.user.username, 30, 60 * 1000)) {
+      return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+    }
+    markBotStopped(bot.username, req.user.username);
+    saveDB();
+    res.json({ ok: true, state: publicBotUserState(bot.username, req.user.username) });
+  });
+
+  /* Mini-app result sent from a reply-keyboard / menu-button web_app. */
+  app.post('/api/bots/:username/miniapp-result', auth, (req, res) => {
+    const bot = findCreatorBot(req.params.username);
+    if (!bot) return res.status(404).json({ error: 'ربات یافت نشد' });
+    if (!authRateOk('bot-miniapp:' + req.user.username, 45, 60 * 1000)) {
+      return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+    }
+    const body = req.body || {};
+    const appId = bots.cleanLine(body.app, 24).toLowerCase();
+    if (!bots.MINI_APPS.has(appId)) return res.status(400).json({ error: 'مینی‌اپ مجاز نیست' });
+    const roomId = String(body.roomId || '').slice(0, 100);
+    if (roomId) {
+      if (!canAccess(roomId, req.user.username)) return res.status(403).json({ error: 'به این گفتگو دسترسی نداری' });
+      if (!botInRoom(roomId, bot.username)) return res.status(403).json({ error: 'ربات عضو این گفتگو نیست' });
+    }
+    const s = bots.sanitizeWebappData(body.data);
+    if (!s.ok) return res.status(400).json({ error: s.error });
+    const now = Date.now();
+    enqueueBotUpdate(bot.username, {
+      type: 'miniapp_result', from: req.user.username, roomId: roomId || null,
+      app: appId, data: s.data, context: body.context === 'reply_keyboard' ? 'reply_keyboard' : 'menu_button', time: now,
+    });
+    res.json({ ok: true, result: { app: appId, data: s.data, at: now } });
   });
 
   /* Exposed for tests / diagnostics only. */

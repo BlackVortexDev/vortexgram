@@ -87,6 +87,15 @@ const LIMITS = {
   inlineUrlMax: 1024,
   inlineCopyTextBytesMax: 256,
   inlineInlineQueryMax: 64,
+  // reply keyboards, force reply, commands/menu (Stage 18 phase 2)
+  replyRowsMax: 12,
+  replyButtonsPerRowMax: 8,
+  replyButtonsMax: 60,
+  replyButtonTextMax: 64,
+  replyPlaceholderMax: 64,
+  shortDescriptionMax: 120,
+  descriptionMax: 512,
+  menuButtonTextMax: 64,
 };
 
 // Mini-apps bundled with the client. Webapp buttons may only reference these;
@@ -566,13 +575,10 @@ const INLINE_ACTION_KEYS = [
  * Output contains allow-listed fields only; callback_data stays server-side and
  * is stripped by publicInlineMarkup() before any message is sent to clients.
  */
-function validateReplyMarkup(input, { allowEmpty = false } = {}) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    return { ok: false, status: 400, error: 'reply_markup نامعتبر است (باید شامل inline_keyboard باشد)' };
-  }
+function validateInlineReplyMarkup(input, { allowEmpty = false } = {}) {
   const rawRows = input.inline_keyboard;
   if (!Array.isArray(rawRows)) {
-    return { ok: false, status: 400, error: 'فقط inline_keyboard پشتیبانی می‌شود' };
+    return { ok: false, status: 400, error: 'inline_keyboard باید آرایه باشد' };
   }
   if (allowEmpty && rawRows.length === 0) return { ok: true, markup: { inline_keyboard: [] } };
   if (rawRows.length > LIMITS.inlineRowsMax) {
@@ -664,6 +670,135 @@ function validateReplyMarkup(input, { allowEmpty = false } = {}) {
   return { ok: true, markup };
 }
 
+function validateMiniAppButton(rb) {
+  const w = rb && typeof rb === 'object' && !Array.isArray(rb) ? rb : {};
+  let app = cleanLine(w.app, 24).toLowerCase();
+  if (!app && typeof w.url === 'string') {
+    const m = /^\/mini-apps\/([a-z0-9_-]+)\.html(?:[?#].*)?$/i.exec(w.url.trim());
+    if (m) app = m[1].toLowerCase();
+  }
+  if (!MINI_APPS.has(app)) return null;
+  return { app, url: '/mini-apps/' + app + '.html' };
+}
+
+/**
+ * Validate any Telegram-style reply markup supported by VortexGram:
+ *   - InlineKeyboardMarkup  { inline_keyboard: [...] }
+ *   - ReplyKeyboardMarkup   { keyboard: [...], resize_keyboard?, one_time_keyboard?,
+ *                             is_persistent?, input_field_placeholder?, selective? }
+ *   - ReplyKeyboardRemove   { remove_keyboard: true, selective? }
+ *   - ForceReply            { force_reply: true, input_field_placeholder?, selective? }
+ */
+function validateReplyMarkup(input, { allowEmpty = false } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, status: 400, error: 'reply_markup نامعتبر است' };
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'inline_keyboard')) {
+    const hasOther = ['keyboard', 'remove_keyboard', 'force_reply'].some((k) => input[k] !== undefined && input[k] !== null && input[k] !== false);
+    if (hasOther) return { ok: false, status: 400, error: 'reply_markup نمی‌تواند چند نوع صفحه‌کلید را هم‌زمان داشته باشد' };
+    return validateInlineReplyMarkup(input, { allowEmpty });
+  }
+  if (input.remove_keyboard === true) {
+    const hasOther = input.keyboard !== undefined || input.force_reply !== undefined;
+    if (hasOther) return { ok: false, status: 400, error: 'reply_markup نمی‌تواند چند نوع صفحه‌کلید را هم‌زمان داشته باشد' };
+    const m = { remove_keyboard: true };
+    if (input.selective === true) m.selective = true;
+    return { ok: true, markup: m };
+  }
+  if (input.force_reply === true) {
+    const hasOther = input.keyboard !== undefined || input.remove_keyboard !== undefined;
+    if (hasOther) return { ok: false, status: 400, error: 'reply_markup نمی‌تواند چند نوع صفحه‌کلید را هم‌زمان داشته باشد' };
+    const m = { force_reply: true };
+    if (input.input_field_placeholder !== undefined && input.input_field_placeholder !== null) {
+      const ph = cleanLine(stripMarkup(input.input_field_placeholder), 0);
+      if (ph.length > LIMITS.replyPlaceholderMax) {
+        return { ok: false, status: 400, error: 'متن راهنمای ورودی حداکثر ' + LIMITS.replyPlaceholderMax + ' کاراکتر است' };
+      }
+      if (ph) m.input_field_placeholder = ph;
+    }
+    if (input.selective === true) m.selective = true;
+    return { ok: true, markup: m };
+  }
+  if (Array.isArray(input.keyboard)) {
+    const rawRows = input.keyboard;
+    if (!rawRows.length) return { ok: false, status: 400, error: 'صفحه‌کلید خالی است' };
+    if (rawRows.length > LIMITS.replyRowsMax) {
+      return { ok: false, status: 400, error: 'حداکثر ' + LIMITS.replyRowsMax + ' ردیف صفحه‌کلید مجاز است' };
+    }
+    const rows = [];
+    let total = 0;
+    for (const rawRow of rawRows) {
+      if (!Array.isArray(rawRow)) return { ok: false, status: 400, error: 'هر ردیف صفحه‌کلید باید آرایه باشد' };
+      if (!rawRow.length) continue;
+      if (rawRow.length > LIMITS.replyButtonsPerRowMax) {
+        return { ok: false, status: 400, error: 'حداکثر ' + LIMITS.replyButtonsPerRowMax + ' دکمه در هر ردیف مجاز است' };
+      }
+      const row = [];
+      for (const rb of rawRow) {
+        if (!rb || typeof rb !== 'object' || Array.isArray(rb)) {
+          return { ok: false, status: 400, error: 'دکمهٔ صفحه‌کلید نامعتبر است' };
+        }
+        const text = cleanLine(stripMarkup(rb.text), 0);
+        if (!text) return { ok: false, status: 400, error: 'متن دکمه الزامی است' };
+        if (text.length > LIMITS.replyButtonTextMax) {
+          return { ok: false, status: 400, error: 'متن دکمه حداکثر ' + LIMITS.replyButtonTextMax + ' کاراکتر است' };
+        }
+        const out = { text };
+        const actions = [];
+        if (rb.request_contact === true) actions.push('contact');
+        if (rb.request_location === true) actions.push('location');
+        if (rb.request_poll !== undefined && rb.request_poll !== null && rb.request_poll !== false) actions.push('poll');
+        if (rb.web_app !== undefined && rb.web_app !== null) actions.push('web_app');
+        if (actions.length > 1) {
+          return { ok: false, status: 400, error: 'هر دکمه فقط یک نوع درخواست می‌تواند داشته باشد' };
+        }
+        if (actions.length === 1) {
+          const kind = actions[0];
+          if (kind === 'contact') out.request_contact = true;
+          else if (kind === 'location') out.request_location = true;
+          else if (kind === 'poll') {
+            const rp = rb.request_poll;
+            if (typeof rp !== 'object' || Array.isArray(rp)) return { ok: false, status: 400, error: 'request_poll باید شیء باشد' };
+            const type = cleanLine(rp.type, 16).toLowerCase();
+            if (type && type !== 'quiz' && type !== 'regular') {
+              return { ok: false, status: 400, error: 'نوع request_poll باید quiz یا regular باشد' };
+            }
+            out.request_poll = { type: type || 'regular' };
+          } else if (kind === 'web_app') {
+            const app = validateMiniAppButton(rb.web_app);
+            if (!app) return { ok: false, status: 400, error: 'فقط مینی‌اپ‌های داخلی مجازند (poll، expense، calendar)' };
+            out.web_app = app;
+          }
+        }
+        row.push(out);
+        total++;
+      }
+      rows.push(row);
+    }
+    if (!rows.length || !total) return { ok: false, status: 400, error: 'صفحه‌کلید خالی است' };
+    if (total > LIMITS.replyButtonsMax) {
+      return { ok: false, status: 400, error: 'حداکثر ' + LIMITS.replyButtonsMax + ' دکمه در هر پیام مجاز است' };
+    }
+    const markup = { keyboard: rows };
+    if (input.resize_keyboard === true) markup.resize_keyboard = true;
+    if (input.one_time_keyboard === true) markup.one_time_keyboard = true;
+    if (input.is_persistent === true) markup.is_persistent = true;
+    if (input.selective === true) markup.selective = true;
+    if (input.input_field_placeholder !== undefined && input.input_field_placeholder !== null) {
+      const ph = cleanLine(stripMarkup(input.input_field_placeholder), 0);
+      if (ph.length > LIMITS.replyPlaceholderMax) {
+        return { ok: false, status: 400, error: 'متن راهنمای ورودی حداکثر ' + LIMITS.replyPlaceholderMax + ' کاراکتر است' };
+      }
+      if (ph) markup.input_field_placeholder = ph;
+    }
+    if (Buffer.byteLength(JSON.stringify(markup), 'utf8') > LIMITS.inlineMarkupBytesMax) {
+      return { ok: false, status: 400, error: 'حجم صفحه‌کلید از حد مجاز بیشتر است' };
+    }
+    return { ok: true, markup };
+  }
+  return { ok: false, status: 400, error: 'نوع reply_markup پشتیبانی نمی‌شود (inline_keyboard، keyboard، remove_keyboard یا force_reply)' };
+}
+
 /**
  * Per-viewer projection of an inline keyboard: removes raw callback_data (the
  * client only knows "this is a callback button"; the server binds the payload
@@ -692,6 +827,61 @@ function publicInlineMarkup(markup) {
   }
   if (!rows.length) return null;
   return { inline_keyboard: rows };
+}
+
+/** Per-viewer projection for any supported reply markup. */
+function publicReplyMarkup(markup) {
+  if (!markup || typeof markup !== 'object' || Array.isArray(markup)) return null;
+  if (Array.isArray(markup.inline_keyboard)) return publicInlineMarkup(markup);
+  if (markup.remove_keyboard === true) return { remove_keyboard: true };
+  if (markup.force_reply === true) {
+    const out = { force_reply: true };
+    if (markup.input_field_placeholder) out.input_field_placeholder = String(markup.input_field_placeholder);
+    return out;
+  }
+  if (!Array.isArray(markup.keyboard)) return null;
+  const rows = [];
+  for (const row of markup.keyboard) {
+    if (!Array.isArray(row)) continue;
+    const outRow = [];
+    for (const b of row) {
+      if (!b || typeof b !== 'object') continue;
+      const o = { text: String(b.text || '') };
+      if (b.request_contact === true) o.request_contact = true;
+      else if (b.request_location === true) o.request_location = true;
+      else if (b.request_poll && typeof b.request_poll === 'object') o.request_poll = { type: b.request_poll.type === 'quiz' ? 'quiz' : 'regular' };
+      else if (b.web_app && b.web_app.app && MINI_APPS.has(b.web_app.app)) o.web_app = { app: b.web_app.app };
+      outRow.push(o);
+    }
+    if (outRow.length) rows.push(outRow);
+  }
+  if (!rows.length) return null;
+  const out = { keyboard: rows };
+  if (markup.resize_keyboard === true) out.resize_keyboard = true;
+  if (markup.one_time_keyboard === true) out.one_time_keyboard = true;
+  if (markup.is_persistent === true) out.is_persistent = true;
+  if (markup.selective === true) out.selective = true;
+  if (markup.input_field_placeholder) out.input_field_placeholder = String(markup.input_field_placeholder);
+  return out;
+}
+
+/** Validate a setChatMenuButton payload; only bundled mini-apps are accepted. */
+function validateMenuButton(input) {
+  if (input === null || input === undefined) return { ok: true, menuButton: null };
+  if (typeof input !== 'object' || Array.isArray(input)) return { ok: false, status: 400, error: 'menu_button نامعتبر است' };
+  const type = cleanLine(input.type, 16).toLowerCase() || 'default';
+  if (type === 'default') return { ok: true, menuButton: { type: 'default' } };
+  if (type === 'commands') {
+    const text = cleanLine(stripMarkup(input.text), LIMITS.menuButtonTextMax) || 'منو';
+    return { ok: true, menuButton: { type: 'commands', text } };
+  }
+  if (type === 'web_app') {
+    const text = cleanLine(stripMarkup(input.text), LIMITS.menuButtonTextMax) || 'باز کردن';
+    const app = validateMiniAppButton(input.web_app);
+    if (!app) return { ok: false, status: 400, error: 'فقط مینی‌اپ‌های داخلی مجازند (poll، expense، calendar)' };
+    return { ok: true, menuButton: { type: 'web_app', text, web_app: { app: app.app, url: app.url } } };
+  }
+  return { ok: false, status: 400, error: 'نوع menu_button باید default، commands یا web_app باشد' };
 }
 
 /** Validate command settings for the creator page. Returns cleaned list. */
@@ -859,6 +1049,8 @@ module.exports = {
   validateCard,
   validateReplyMarkup,
   publicInlineMarkup,
+  publicReplyMarkup,
+  validateMenuButton,
   validateCommands,
   validateFormValues,
   sanitizeWebappData,

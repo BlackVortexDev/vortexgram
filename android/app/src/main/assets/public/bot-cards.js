@@ -430,6 +430,10 @@
     var msgId = String(opts.msgId || '');
     var roomId = String(opts.roomId || (st() && st().room) || '');
     var card = opts.card && typeof opts.card === 'object' ? opts.card : {};
+    /* Stage 19: reply-keyboard / menu-button mini-apps report their result to
+       the creator bot instead of a card message. */
+    var botUsername = String(opts.botUsername || (opts.bot && opts.bot.username) || '').replace(/[^a-z0-9_]/gi, '').toLowerCase();
+    var botContext = opts.context === 'reply_keyboard' ? 'reply_keyboard' : 'menu_button';
     var returnFocus = document.activeElement;
 
     var overlay = el('div', 'vx-ma-backdrop');
@@ -471,6 +475,7 @@
         if (app === 'poll' && card.poll) ctx.poll = { question: card.poll.question, options: (card.poll.options || []).slice() };
         if (app === 'expense' && card.myWebapp && card.myWebapp.app === 'expense') ctx.expense = card.myWebapp.data;
         if (app === 'calendar' && card.myWebapp && card.myWebapp.app === 'calendar') ctx.event = card.myWebapp.data;
+        if (botUsername) { ctx.bot = { username: botUsername }; ctx.context = botContext; }
         iframe.contentWindow.postMessage({ vx: 1, type: 'vx-miniapp-context', context: ctx }, '*');
       } catch (e) {}
     }
@@ -506,15 +511,23 @@
         submitting = true;
         status.hidden = false;
         status.textContent = 'در حال ارسال به ربات…';
-        postJson('/api/card/miniapp', { roomId: roomId, msgId: msgId, app: app, data: data })
-          .then(function (res) {
-            status.textContent = 'نتیجه برای ربات ارسال شد.';
-            if (res && res.card) applyCardUpdate(msgId, roomId, res.card);
-            toastMsg('نتیجه برای ربات ارسال شد');
-            try {
-              iframe.contentWindow.postMessage({ vx: 1, type: 'vx-miniapp-submitted' }, '*');
-            } catch (e) {}
-          })
+        var req;
+        if (botUsername) {
+          req = postJson('/api/bots/' + encodeURIComponent(botUsername) + '/miniapp-result', { app: app, roomId: roomId, data: data, context: botContext })
+            .then(function (res) { return { res: res, bot: true }; });
+        } else {
+          req = postJson('/api/card/miniapp', { roomId: roomId, msgId: msgId, app: app, data: data })
+            .then(function (res) { return { res: res, bot: false }; });
+        }
+        req.then(function (out) {
+          var res = out && out.res;
+          status.textContent = 'نتیجه برای ربات ارسال شد.';
+          if (!out.bot && res && res.card) applyCardUpdate(msgId, roomId, res.card);
+          toastMsg('نتیجه برای ربات ارسال شد');
+          try {
+            iframe.contentWindow.postMessage({ vx: 1, type: 'vx-miniapp-submitted' }, '*');
+          } catch (e) {}
+        })
           .catch(function (err) {
             status.textContent = (err && err.message) || 'ارسال ناموفق بود';
             toastMsg((err && err.message) || 'ارسال ناموفق بود');
@@ -625,9 +638,33 @@
     cBio.type = 'text';
     cBio.maxLength = 200;
     cBio.placeholder = 'ربات نظرسنجی و کارت‌های تیمی';
+    var cShort = el('input', 'vx-bot-in');
+    cShort.type = 'text';
+    cShort.maxLength = 120;
+    cShort.placeholder = 'توضیح کوتاه (زیر نام ربات)';
+    var cDesc = el('textarea', 'vx-bot-ta');
+    cDesc.maxLength = 512;
+    cDesc.rows = 3;
+    cDesc.placeholder = 'توضیحات کامل ربات در صفحهٔ پروفایل';
+    var cGroupPrivacy = document.createElement('input');
+    cGroupPrivacy.type = 'checkbox';
+    cGroupPrivacy.checked = true;
+    var cAllowGroups = document.createElement('input');
+    cAllowGroups.type = 'checkbox';
+    cAllowGroups.checked = true;
+    function checkField(labelText, input) {
+      var lab = el('label', 'vx-bot-check');
+      lab.appendChild(input);
+      lab.appendChild(document.createTextNode(labelText));
+      return lab;
+    }
     createBox.appendChild(field('نام کاربری ربات', cUser, 'مثال: team_helper'));
     createBox.appendChild(field('نام نمایشی', cName));
     createBox.appendChild(field('بیو (اختیاری)', cBio));
+    createBox.appendChild(field('توضیح کوتاه (اختیاری)', cShort));
+    createBox.appendChild(field('توضیحات (اختیاری)', cDesc));
+    createBox.appendChild(checkField('حریم خصوصی گروه (فقط دستورها، منشن و پاسخ)', cGroupPrivacy));
+    createBox.appendChild(checkField('اجازهٔ افزودن به گروه‌ها و کانال‌ها', cAllowGroups));
     var createBtn = el('button', 'vx-bot-btn primary', 'ساخت ربات و دریافت کلید');
     createBtn.type = 'button';
     createBox.appendChild(createBtn);
@@ -663,11 +700,18 @@
       createBtn.dataset.busy = '1';
       createBtn.disabled = true;
       setPageMsg(pageMsg, 'در حال ساخت ربات…');
-      sendJson('POST', '/api/bots', { username: username, displayName: displayName, bio: bio })
+      sendJson('POST', '/api/bots', {
+        username: username, displayName: displayName, bio: bio,
+        shortDescription: String(cShort.value || '').trim(),
+        description: String(cDesc.value || '').trim(),
+        groupPrivacy: cGroupPrivacy.checked,
+        allowGroups: cAllowGroups.checked
+      })
         .then(function (d) {
           createBtn.dataset.busy = '';
           createBtn.disabled = false;
-          cUser.value = ''; cName.value = ''; cBio.value = '';
+          cUser.value = ''; cName.value = ''; cBio.value = ''; cShort.value = ''; cDesc.value = '';
+          cGroupPrivacy.checked = true; cAllowGroups.checked = true;
           setPageMsg(pageMsg, 'ربات @' + username + ' ساخته شد. کلید API را ذخیره کن.', 'ok');
           showKeyModal(d.apiKey || '', d.warning);
           load();
@@ -763,6 +807,85 @@
     editor.appendChild(field('نام نمایشی', fName));
     editor.appendChild(field('بیو', fBio));
 
+    /* Stage 19 (Phase 2): public profile, group permissions, menu button, avatar. */
+    var fShort = el('input', 'vx-bot-in');
+    fShort.type = 'text';
+    fShort.maxLength = 120;
+    fShort.placeholder = 'توضیح کوتاه (زیر نام ربات)';
+    fShort.value = prof.shortDescription || '';
+    var fDesc = el('textarea', 'vx-bot-ta');
+    fDesc.maxLength = 512;
+    fDesc.rows = 3;
+    fDesc.placeholder = 'توضیحات کامل ربات در صفحهٔ پروفایل';
+    fDesc.value = prof.description || '';
+    editor.appendChild(field('توضیح کوتاه', fShort));
+    editor.appendChild(field('توضیحات', fDesc));
+
+    var fGroupPrivacy = document.createElement('input');
+    fGroupPrivacy.type = 'checkbox';
+    fGroupPrivacy.checked = prof.groupPrivacy !== false;
+    var fAllowGroups = document.createElement('input');
+    fAllowGroups.type = 'checkbox';
+    fAllowGroups.checked = prof.allowGroups !== false;
+    editor.appendChild(checkField('حریم خصوصی گروه (فقط دستورها، منشن و پاسخ)', fGroupPrivacy));
+    editor.appendChild(checkField('اجازهٔ افزودن به گروه‌ها و کانال‌ها', fAllowGroups));
+
+    var mb = prof.menuButton && typeof prof.menuButton === 'object' ? prof.menuButton : {};
+    var fMenuType = document.createElement('select');
+    fMenuType.className = 'vx-bot-in';
+    [['default', 'پیش‌فرض (دکمهٔ منو)'], ['commands', 'فهرست دستورها'], ['web_app', 'مینی‌اپ']].forEach(function (opt) {
+      var o = document.createElement('option');
+      o.value = opt[0];
+      o.textContent = opt[1];
+      fMenuType.appendChild(o);
+    });
+    fMenuType.value = (mb.type === 'commands' || mb.type === 'web_app') ? mb.type : 'default';
+    var fMenuText = el('input', 'vx-bot-in');
+    fMenuText.type = 'text';
+    fMenuText.maxLength = 64;
+    fMenuText.placeholder = 'برچسب دکمهٔ منو';
+    fMenuText.value = mb.text || '';
+    var fMenuApp = document.createElement('select');
+    fMenuApp.className = 'vx-bot-in';
+    (Object.keys(MINI_APPS)).forEach(function (appId) {
+      var o = document.createElement('option');
+      o.value = appId;
+      o.textContent = MINI_APPS[appId].title + ' (' + appId + ')';
+      fMenuApp.appendChild(o);
+    });
+    fMenuApp.value = (mb.web_app && mb.web_app.app && MINI_APPS[mb.web_app.app]) ? mb.web_app.app : 'poll';
+    var fMenuTextField = field('برچسب دکمهٔ منو', fMenuText);
+    var fMenuAppField = field('مینی‌اپ دکمهٔ منو', fMenuApp);
+    function syncMenuFields() {
+      var t = String(fMenuType.value || 'default');
+      fMenuTextField.hidden = t === 'default';
+      fMenuAppField.hidden = t !== 'web_app';
+    }
+    fMenuType.addEventListener('change', syncMenuFields);
+    editor.appendChild(field('دکمهٔ منو', fMenuType));
+    editor.appendChild(fMenuTextField);
+    editor.appendChild(fMenuAppField);
+    syncMenuFields();
+
+    editor.appendChild(el('div', 'vx-bot-field', 'عکس ربات'));
+    var fAvatarFile = document.createElement('input');
+    fAvatarFile.type = 'file';
+    fAvatarFile.accept = 'image/png,image/jpeg,image/webp';
+    fAvatarFile.className = 'vx-bot-in vx-bot-file';
+    editor.appendChild(field('فایل عکس جدید (jpg/png/webp)', fAvatarFile));
+    var avUploadBtn = el('button', 'vx-bot-btn', 'بارگذاری عکس ربات');
+    avUploadBtn.type = 'button';
+    editor.appendChild(avUploadBtn);
+    var avClearBtn = el('button', 'vx-bot-btn danger', 'حذف عکس ربات');
+    avClearBtn.type = 'button';
+    editor.appendChild(avClearBtn);
+    var fAvUrl = el('input', 'vx-bot-in');
+    fAvUrl.type = 'url';
+    fAvUrl.dir = 'ltr';
+    fAvUrl.maxLength = 2048;
+    fAvUrl.placeholder = 'https://example.com/bot.png';
+    editor.appendChild(field('یا آدرس عکس ربات (اختیاری — در ذخیره اعمال می‌شود)', fAvUrl));
+
     var cmdWrap = el('div');
     cmdWrap.appendChild(el('div', 'vx-bot-field', 'دستورها (حداکثر ۲۰ مورد)'));
     var cmdList = el('div', 'vx-bot-keys');
@@ -813,6 +936,45 @@
     });
     editBtn.setAttribute('aria-expanded', 'false');
 
+    function uploadBotAvatar(file) {
+      if (!file) { setPageMsg(msg, 'اول یک فایل عکس انتخاب کن', 'err'); return; }
+      var fd = new FormData();
+      fd.append('file', file);
+      setPageMsg(msg, 'در حال بارگذاری عکس ربات…');
+      fetch('/api/bots/' + encodeURIComponent(username) + '/avatar', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token() },
+        body: fd
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error((d && d.error) || 'بارگذاری عکس ناموفق بود');
+          return d;
+        });
+      }).then(function () {
+        setPageMsg(msg, 'عکس ربات به‌روزرسانی شد.', 'ok');
+        reload();
+      }).catch(function (err) {
+        setPageMsg(msg, (err && err.message) || 'بارگذاری عکس ناموفق بود', 'err');
+      });
+    }
+    avUploadBtn.addEventListener('click', function () {
+      uploadBotAvatar(fAvatarFile.files && fAvatarFile.files[0]);
+    });
+    avClearBtn.addEventListener('click', function () {
+      if (avClearBtn.dataset.busy === '1') return;
+      avClearBtn.dataset.busy = '1'; avClearBtn.disabled = true;
+      sendJson('PATCH', '/api/bots/' + encodeURIComponent(username), { avatarUrl: null })
+        .then(function () {
+          avClearBtn.dataset.busy = ''; avClearBtn.disabled = false;
+          setPageMsg(msg, 'عکس ربات حذف شد.', 'ok');
+          reload();
+        })
+        .catch(function (err) {
+          avClearBtn.dataset.busy = ''; avClearBtn.disabled = false;
+          setPageMsg(msg, (err && err.message) || 'حذف عکس ناموفق بود', 'err');
+        });
+    });
+
     rotateBtn.addEventListener('click', function () {
       if (rotateBtn.dataset.busy === '1') return;
       if (!window.confirm('کلید قبلی @' + username + ' باطل می‌شود و کلید تازه فقط یک‌بار نمایش داده می‌شود. ادامه؟')) return;
@@ -862,12 +1024,24 @@
       }
       saveBtn.dataset.busy = '1'; saveBtn.disabled = true;
       setPageMsg(msg, 'در حال ذخیره…');
-      sendJson('PATCH', '/api/bots/' + encodeURIComponent(username), {
+      var menuType = String(fMenuType.value || 'default');
+      var menuButton = { type: menuType };
+      if (menuType !== 'default') menuButton.text = String(fMenuText.value || '').trim();
+      if (menuType === 'web_app') menuButton.web_app = { app: String(fMenuApp.value || 'poll') };
+      var patchBody = {
         displayName: String(fName.value || '').trim(),
         bio: String(fBio.value || '').trim(),
+        shortDescription: String(fShort.value || '').trim(),
+        description: String(fDesc.value || '').trim(),
+        groupPrivacy: fGroupPrivacy.checked,
+        allowGroups: fAllowGroups.checked,
+        menuButton: menuButton,
         commands: commands,
         webhookUrl: hookVal || null
-      }).then(function (d) {
+      };
+      var avVal = String(fAvUrl.value || '').trim();
+      if (avVal) patchBody.avatarUrl = avVal;
+      sendJson('PATCH', '/api/bots/' + encodeURIComponent(username), patchBody).then(function (d) {
         saveBtn.dataset.busy = ''; saveBtn.disabled = false;
         setPageMsg(msg, 'تغییرات ذخیره شد.', 'ok');
         if (d && d.bot) {
@@ -1330,6 +1504,7 @@
     renderInlineKeyboard: renderInlineKeyboard,
     applyInlineBotUpdate: applyInlineBotUpdate,
     openExternalLink: openExternalLink,
+    showDialog: showDialog,
     _meta: {
       MINI_APPS: Object.keys(MINI_APPS),
       ALLOWED_MESSAGES: ALLOWED_MESSAGES.slice(),

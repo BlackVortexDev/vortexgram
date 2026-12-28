@@ -282,10 +282,46 @@ function botProfileOf(username, { create = false } = {}) {
   const all = botProfiles();
   let p = all[username];
   if ((!p || typeof p !== 'object' || Array.isArray(p)) && create) {
-    p = { owner: null, commands: [], webhookUrl: null, webhookSecret: null, createdAt: Date.now(), updatedAt: Date.now() };
+    p = { owner: null, commands: [], commandScopes: {}, shortDescription: '', description: '', menuButton: null, groupPrivacy: true, allowGroups: true, webhookUrl: null, webhookSecret: null, createdAt: Date.now(), updatedAt: Date.now() };
     all[username] = p;
   }
   return p && typeof p === 'object' && !Array.isArray(p) ? p : null;
+}
+/* Per-user relationship with a bot: stopped/started + last /start payload. */
+function botUserStates() {
+  if (!db.botUserState || typeof db.botUserState !== 'object' || Array.isArray(db.botUserState)) db.botUserState = {};
+  return db.botUserState;
+}
+function botUserStateOf(botUsername, username, { create = false } = {}) {
+  if (!botUsername || !username) return null;
+  const all = botUserStates();
+  if (!all[botUsername] || typeof all[botUsername] !== 'object' || Array.isArray(all[botUsername])) {
+    if (!create) return null;
+    all[botUsername] = {};
+  }
+  let st = all[botUsername][username];
+  if ((!st || typeof st !== 'object' || Array.isArray(st)) && create) {
+    st = { stopped: false, startedAt: null, lastStartParam: null };
+    all[botUsername][username] = st;
+  }
+  return st && typeof st === 'object' && !Array.isArray(st) ? st : null;
+}
+function publicBotUserState(botUsername, username) {
+  const st = botUserStateOf(botUsername, username);
+  return { stopped: !!(st && st.stopped), started: !!(st && st.startedAt), startedAt: (st && st.startedAt) || null, lastStartParam: (st && st.lastStartParam) || null };
+}
+function markBotStarted(botUsername, username, param) {
+  const st = botUserStateOf(botUsername, username, { create: true });
+  st.stopped = false;
+  st.startedAt = Date.now();
+  if (param !== undefined && param !== null) st.lastStartParam = String(param).slice(0, 64) || null;
+  return st;
+}
+function markBotStopped(botUsername, username) {
+  const st = botUserStateOf(botUsername, username, { create: true });
+  st.stopped = true;
+  st.stoppedAt = Date.now();
+  return st;
 }
 function isBotManager(botUsername, user) {
   if (!user) return false;
@@ -321,16 +357,151 @@ function enqueueBotUpdate(botUsername, update) {
   deliverBotWebhook(botUsername, rec);
   return rec;
 }
+/* Deliver a human message to creator bots in the room (Stage 18 phase 2).
+   - DM: every message while started; a stopped bot only receives /start.
+   - Group: bots receive messages per their group privacy mode (default on:
+     only commands, @mentions and replies to the bot's own messages). */
+function botMessageUpdateFor(roomId, msg) {
+  const g = roomId.startsWith('group:') ? findGroup(roomId.slice(6)) : null;
+  const upd = {
+    type: 'message', roomId,
+    chat: g ? { id: roomId, type: (g.type || 'group') === 'channel' ? 'channel' : 'supergroup', title: g.name || '' } : { id: roomId, type: 'private' },
+    messageId: msg.id, from: msg.from, fromName: msg.fromName,
+    kind: msg.kind, text: msg.kind === 'text' ? String(msg.content || '') : String(msg.content || ''),
+    content: msg.content, time: msg.time,
+  };
+  if (msg.replyTo && msg.replyTo.id) upd.replyTo = msg.replyTo;
+  if (msg.contact) upd.contact = msg.contact;
+  if (msg.geo) upd.location = msg.geo;
+  if (msg.poll) upd.poll = { question: msg.poll.question, options: (msg.poll.options || []).slice(), quiz: !!msg.poll.quiz };
+  if (msg.duration) upd.duration = msg.duration;
+  if (msg.name) upd.fileName = msg.name;
+  if (msg.url) upd.url = msg.url;
+  return upd;
+}
+function deliverUserMessageToBots(roomId, user, msg) {
+  if (!roomId || !user || !msg) return;
+  const dbUsers = db.users.filter((u) => u.isBot && !u.banned);
+  if (!dbUsers.length) return;
+  if (roomId.startsWith('dm:')) {
+    const parts = roomId.slice(3).split('|');
+    const other = parts.find((p) => p !== user.username);
+    const bot = dbUsers.find((u) => u.username === other);
+    if (!bot) return;
+    const text = msg.kind === 'text' ? String(msg.content || '').trim() : '';
+    const startMatch = /^\/start(?:@([a-zA-Z0-9_]+))?(?:\s+([\s\S]{0,64}))?$/i.exec(text);
+    const st = botUserStateOf(bot.username, user.username);
+    if (startMatch) {
+      if (startMatch[1] && startMatch[1].toLowerCase() !== bot.username) return;
+      const param = String(startMatch[2] || '').trim().slice(0, 64) || null;
+      markBotStarted(bot.username, user.username, param);
+    } else if (st && st.stopped) {
+      return;
+    }
+    const upd = botMessageUpdateFor(roomId, msg);
+    if (startMatch) {
+      upd.start_param = startMatch[2] ? String(startMatch[2]).trim().slice(0, 64) : null;
+      upd.command = 'start';
+    }
+    enqueueBotUpdate(bot.username, upd);
+    return;
+  }
+  if (roomId.startsWith('group:')) {
+    const g = findGroup(roomId.slice(6));
+    if (!g) return;
+    const memberNames = new Set([g.owner].concat((g.members || []).map((m) => (typeof m === 'string' ? m : m && m.username))).filter(Boolean));
+    for (const bot of dbUsers) {
+      if (bot.username === user.username) continue;
+      if (!memberNames.has(bot.username)) continue;
+      const prof = botProfileOf(bot.username) || {};
+      const privacy = prof.groupPrivacy !== false;
+      let addressed = !privacy;
+      let targetForOther = false;
+      if (!addressed) {
+        // Reply to one of this bot's messages always reaches it (ForceReply / threads).
+        if (msg.replyTo && msg.replyTo.id) {
+          const target = (db.messages[roomId] || []).find((m) => m && m.id === msg.replyTo.id);
+          if (target && target.from === bot.username) addressed = true;
+        }
+        const txt = msg.kind === 'text' ? String(msg.content || '') : '';
+        if (!addressed && txt) {
+          const cmdm = /^\/([a-zA-Z0-9_]{1,32})(?:@([a-zA-Z0-9_]{3,20}))?(?:\s|$)/.exec(txt);
+          if (cmdm) {
+            const target = cmdm[2] ? cmdm[2].toLowerCase() : null;
+            if (target && target !== bot.username) targetForOther = true;
+            else addressed = true;
+          }
+          if (!addressed && !targetForOther) {
+            const re = new RegExp('(^|[^a-zA-Z0-9_])@' + bot.username.replace(/[^a-z0-9_]/gi, '') + '($|[^a-zA-Z0-9_])', 'i');
+            if (re.test(txt)) addressed = true;
+          }
+        }
+      }
+      if (!addressed || targetForOther) continue;
+      enqueueBotUpdate(bot.username, botMessageUpdateFor(roomId, msg));
+    }
+  }
+}
+function normalizeCommandsList(list) {
+  return Array.isArray(list)
+    ? list.slice(0, bots.LIMITS.commandsMax).map((c) => ({ name: c && c.name || c && c.command || '', description: (c && c.description) || '' })).filter((c) => c.name)
+    : [];
+}
+function resolveBotCommands(botUsername, roomId) {
+  const p = botProfileOf(botUsername);
+  if (!p) return [];
+  const scopes = p.commandScopes && typeof p.commandScopes === 'object' && !Array.isArray(p.commandScopes) ? p.commandScopes : {};
+  const keys = [];
+  if (typeof roomId === 'string' && roomId) keys.push('chat:' + roomId);
+  if (typeof roomId === 'string' && roomId.startsWith('dm:')) keys.push('all_private_chats');
+  if (typeof roomId === 'string' && roomId.startsWith('group:')) keys.push('all_group_chats');
+  keys.push('default');
+  for (const key of keys) {
+    if (Array.isArray(scopes[key])) return normalizeCommandsList(scopes[key]);
+  }
+  return normalizeCommandsList(p.commands);
+}
 function publicBotProfile(username) {
   const p = botProfileOf(username) || {};
+  const commandScopes = (p.commandScopes && typeof p.commandScopes === 'object' && !Array.isArray(p.commandScopes)) ? p.commandScopes : {};
+  const scopes = {};
+  for (const [k, v] of Object.entries(commandScopes).slice(0, 20)) scopes[String(k).slice(0, 80)] = normalizeCommandsList(v);
+  const mb = p.menuButton && typeof p.menuButton === 'object' && !Array.isArray(p.menuButton) ? p.menuButton : null;
   return {
     owner: p.owner || null,
-    commands: Array.isArray(p.commands) ? p.commands.map((c) => ({ name: c.name || c.command || '', description: c.description || '' })) : [],
+    shortDescription: p.shortDescription || '',
+    description: p.description || '',
+    commands: normalizeCommandsList(p.commands),
+    commandScopes: scopes,
+    menuButton: mb ? { ...mb } : null,
+    groupPrivacy: p.groupPrivacy !== false,
+    allowGroups: p.allowGroups !== false,
     webhookUrl: p.webhookUrl || null,
     webhookConfigured: !!p.webhookUrl,
     webhookSecretSet: !!p.webhookSecret,
     createdAt: p.createdAt || null,
     updatedAt: p.updatedAt || null,
+  };
+}
+/* Public directory view: no webhook URL/secret or owner-private fields. */
+function publicBotDirectory(username) {
+  const u = db.users.find((x) => x.username === username && x.isBot);
+  if (!u) return null;
+  const p = publicBotProfile(username);
+  return {
+    username: u.username,
+    displayName: u.displayName,
+    bio: u.bio || '',
+    avatar: u.avatar || null,
+    isBot: true,
+    owner: p.owner,
+    shortDescription: p.shortDescription,
+    description: p.description,
+    commands: p.commands,
+    menuButton: p.menuButton,
+    groupPrivacy: p.groupPrivacy,
+    allowGroups: p.allowGroups,
+    deepLink: '/b/' + encodeURIComponent(u.username),
   };
 }
 function publicOwnedBot(u) {
@@ -1546,6 +1717,22 @@ app.get('/user/:username', (req, res) => {
   const u = String(req.params.username || '');
   if (!/^[A-Za-z0-9_]{1,64}$/.test(u)) return res.redirect(302, '/app');
   res.redirect(302, '/app?profile=' + encodeURIComponent(u));
+});
+// لینک عمیق ربات: /b/<username>?start=<param> — همان SPA با <base href="/">
+// تا دارایی‌های نسبی index.html از ریشه بارگذاری شوند و مسیر برای تشخیص
+// ربات در app.js باقی بماند.
+app.get('/b/:username', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const u = String(req.params.username || '').toLowerCase();
+  if (!/^[a-z0-9_]{3,20}$/.test(u)) return res.redirect(302, '/app');
+  let html = '';
+  try { html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8'); } catch (e) {}
+  if (!html) return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  const base = identityPublicBaseUrl(req);
+  let inject = '\n  <base href="/">\n  <meta name="vx-bot-deeplink" content="' + escapeHtml(u) + '">';
+  if (base) inject += '\n  <meta name="vx-public-base" content="' + escapeHtml(base) + '">';
+  html = html.replace(/<head>/i, '<head>' + inject);
+  res.type('html').send(html);
 });
 // لینک کارت هویت /id/username — صفحهٔ سبک SSR (Liquid Glass) بدون نیاز به ورود.
 // فقط فیلدهای عمومی (نام، عنوان، رنگ تأکیدی، QR، دکمهٔ باز کردن در اپ) رندر می‌شوند.
@@ -3050,6 +3237,29 @@ app.delete('/api/profile/avatar', auth, (req, res) => {
   broadcastProfile(req.user.username);
   res.json({ ok: true, avatar: null, me: publicUser(req.user) });
 });
+// عکس ربات سازنده: فقط مدیر/سازندهٔ همان ربات. آپلود امن مثل عکس پروفایل.
+app.post('/api/bots/:username/avatar', auth, avatarUpload.single('file'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'تصویر مجاز نیست (فقط jpg/png/webp تا ۵MB)' });
+  const uname = String(req.params.username || '').toLowerCase();
+  const bot = db.users.find((u) => u.username === uname && u.isBot);
+  if (!bot) { fs.unlink(req.file.path, () => {}); return res.status(404).json({ error: 'ربات یافت نشد' }); }
+  if (!isBotManager(uname, req.user)) { fs.unlink(req.file.path, () => {}); return res.status(403).json({ error: 'اجازهٔ مدیریت این ربات را نداری' }); }
+  const m = cleanMime(req.file.mimetype);
+  if (!verifyMagicBytes(req.file.path, m)) { fs.unlink(req.file.path, () => {}); return res.status(400).json({ error: 'محتوای عکس با نوع اعلامی مطابقت ندارد' }); }
+  if (!authRateOk('bot-avatar:' + req.user.username, 20, 60 * 1000)) { fs.unlink(req.file.path, () => {}); return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' }); }
+  flagSuspiciousUpload(req.user, req.file.path, req.file.filename, m, 'bot-avatar');
+  const oldAvatar = bot.avatar;
+  const nextAvatar = await durableUpload(req.file.path, req.file.filename, m);
+  bot.avatar = nextAvatar;
+  if (R2_ENABLED) { try { fs.unlink(req.file.path, () => {}); } catch (e) {} }
+  if (oldAvatar && oldAvatar !== nextAvatar && oldAvatar.startsWith('/uploads/')) {
+    try { removeAvatarFile(oldAvatar, bot.username); } catch (e) {}
+  }
+  saveDB();
+  pushUsers();
+  broadcastProfile(bot.username);
+  res.json({ ok: true, avatar: bot.avatar, bot: publicOwnedBot(bot) });
+});
 app.post('/api/profile/background', auth, avatarUpload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'تصویر مجاز نیست (فقط jpg/png/webp تا ۵MB)' });
   const __rfBg = restrictedFlagsFor(req.user.username);
@@ -3817,7 +4027,17 @@ app.get('/api/user/:username', auth, (req, res) => {
   const ctx = req.user.username === target.username ? 'self' : (req.user.isAdmin ? 'adminFull' : 'public');
   const u = projectUserFor(req.user.username, target, { context: ctx, viewerIsAdmin: !!req.user.isAdmin });
   if (!u) return res.status(404).json({ error: 'کاربر یافت نشد' });
-  if (target.isBot) { const prof = botProfileOf(target.username); u.botOwner = (prof && prof.owner) || null; }
+  if (target.isBot) {
+    const prof = botProfileOf(target.username);
+    u.botOwner = (prof && prof.owner) || null;
+    const pub = publicBotProfile(target.username);
+    u.botProfile = {
+      shortDescription: pub.shortDescription, description: pub.description, commands: pub.commands,
+      menuButton: pub.menuButton, groupPrivacy: pub.groupPrivacy, allowGroups: pub.allowGroups,
+    };
+    u.botState = publicBotUserState(target.username, req.user.username);
+    u.deepLink = '/b/' + encodeURIComponent(target.username);
+  }
   res.json({ u });
 });
 
@@ -7533,7 +7753,7 @@ function enrichMsg(m, forWhom) {
   /* Inline keyboard: callback_data never leaves the server. */
   delete out.botMsgId;
   if (m.replyMarkup !== undefined) {
-    const pm = bots.publicInlineMarkup(m.replyMarkup);
+    const pm = bots.publicReplyMarkup(m.replyMarkup);
     if (pm) out.replyMarkup = pm;
     else delete out.replyMarkup;
   }
@@ -7565,7 +7785,7 @@ function enrichMsgBatch(messages, forWhom) {
     if (out.kind === 'card' && out.card) out.card = publicCardView(m.card, forWhom, m.id);
     delete out.botMsgId;
     if (m.replyMarkup !== undefined) {
-      const pm = bots.publicInlineMarkup(m.replyMarkup);
+      const pm = bots.publicReplyMarkup(m.replyMarkup);
       if (pm) out.replyMarkup = pm;
       else delete out.replyMarkup;
     }
@@ -8100,11 +8320,19 @@ app.post('/api/groups/:id/members', auth, (req, res) => {
   const target = db.users.find((u) => u.username === uname);
   if (!target) return res.status(404).json({ error: 'چنین کاربری ثبت‌نشده' });
   /* حریم خصوصی: «چه کسانی می‌توانند من را به گروه اضافه کنند» سمت سرور اعمال می‌شود */
-  if (!canSee(req.user.username, target, 'addToGroups')) return res.status(403).json({ error: 'حریم خصوصی این کاربر اجازهٔ افزودن به گروه/کانال را نمی‌دهد' });
+  if (target.isBot) {
+    const bp = botProfileOf(uname);
+    if (bp && bp.allowGroups === false) return res.status(403).json({ error: 'افزودن این ربات به گروه‌ها و کانال‌ها غیرفعال است' });
+  } else if (!canSee(req.user.username, target, 'addToGroups')) return res.status(403).json({ error: 'حریم خصوصی این کاربر اجازهٔ افزودن به گروه/کانال را نمی‌دهد' });
   if (memberOf(g, uname)) return res.status(409).json({ error: 'از قبل عضو است' });
   g.members.push({ username: uname, role: 'member' });
   saveDB();
   notifyUser(uname, { type: 'added-to', groupId: g.id, name: g.name, type2: g.type });
+  if (target.isBot) {
+    try {
+      enqueueBotUpdate(uname, { type: 'my_chat_member', roomId: 'group:' + g.id, chatId: 'group:' + g.id, status: 'member', from: req.user.username, time: Date.now() });
+    } catch (e) {}
+  }
   broadcastGroups();
   docSyncGroupDocs(g);
   res.json({ ok: true });
@@ -9049,6 +9277,15 @@ registerBotInlineRoutes(app, {
   enqueueBotUpdate,
   botIdempotency,
   historyLimit: HISTORY_LIMIT,
+  botProfileOf,
+  publicBotProfile,
+  publicBotDirectory,
+  botUserStateOf,
+  publicBotUserState,
+  markBotStarted,
+  markBotStopped,
+  resolveBotCommands,
+  normalizeCommandsList,
 });
 
 // ---------- وضعیت چت‌ها: بایگانی / سنجاق ----------
@@ -9657,6 +9894,7 @@ wss.on('connection', (ws, req) => {
       broadcast({ type: 'message', message: msg });
       if (threadRootId) broadcast(threadSummaryFor(roomId, threadRootId));
       if (clientId) { rememberClientId(username + ':' + clientId, msg.id); wsSend(ws, { type: 'message-ack', clientId, id: msg.id }); }
+      try { deliverUserMessageToBots(roomId, user, msg); } catch (e) { log.warn('bot-delivery', String((e && e.message) || e).slice(0, 160)); }
       if (kind === 'text') maybeReminder(roomId, user, content);
       const aiText = kind === 'text' ? content : kind === 'doc' ? `[سند: ${doc.title}]` : kind === 'sticker' ? `[استیکر فرستاد: ${content}]` : kind === 'poll' ? `[نظرسنجی: ${poll.question}]` : kind === 'checklist' ? `[چک‌لیست: ${checklist.title}]` : '[فایل فرستاد]';
       maybeAiReply(roomId, user, aiText);

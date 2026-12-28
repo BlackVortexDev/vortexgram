@@ -45,7 +45,7 @@
 <link rel="stylesheet" href="tg/polish.css?v=5" />
 <link rel="stylesheet" href="tg/liquid-glass.css?v=1" />
 <link rel="stylesheet" href="tg/docs.css?v=6" />
-<link rel="stylesheet" href="tg/bot-cards.css?v=3" />
+<link rel="stylesheet" href="tg/bot-cards.css?v=6" />
 <link rel="stylesheet" href="tg/upscale.css?v=1" />
 <link rel="stylesheet" href="tg/feed.css?v=1" />
 <link rel="stylesheet" href="tg/call-media.css?v=1" />
@@ -54,7 +54,7 @@
 <link rel="stylesheet" href="tg/threads.css?v=2" />
 <link rel="stylesheet" href="tg/spaces.css?v=3" />
 <link rel="stylesheet" href="tg/identity.css?v=2" />
-  <script src="icons.js?v=102"></script>
+  <script src="icons.js?v=104"></script>
   <script src="design.js?v=10"></script>
 </head>
 <body>
@@ -330,6 +330,8 @@
           <div class="composer-field" id="composer-field">
             <textarea id="composer-input" placeholder="پیام بنویس..." rows="1"></textarea>
             <div class="composer-field-tools">
+              <button class="icon-btn hidden" id="composer-bot-menu" type="button" title="منوی ربات" aria-label="منوی ربات"><i data-lucide="robot" class="icon"></i></button>
+              <button class="icon-btn hidden" id="composer-kb-toggle" type="button" title="صفحه‌کلید ربات" aria-label="نمایش یا پنهان کردن صفحه‌کلید ربات" aria-expanded="true"><i data-lucide="keyboard" class="icon"></i></button>
               <button class="icon-btn" id="composer-emoji" title="ایموجی" aria-label="انتخاب ایموجی"><i data-lucide="smile" class="icon"></i></button>
               <button class="icon-btn" id="composer-sticker" title="استیکر" aria-label="ارسال استیکر"><i data-lucide="sticker" class="icon"></i></button>
             </div>
@@ -409,7 +411,7 @@
   <script src="sanitize.js?v=3"></script>
 <script src="vendor/livekit-client.umd.js?v=7"></script>
 <script src="auth-neural.js?v=6"></script>
-<script src="app.js?v=342"></script>
+<script src="app.js?v=344"></script>
 <script src="tg/menu.js?v=8"></script>
 <script src="group-settings.js?v=13"></script>
 <script src="tg/group-info.js?v=55"></script>
@@ -433,8 +435,9 @@
 <script src="components/AvatarUploader.js?v=5"></script>
 <script src="components/BotManager.js?v=3"></script>
 <script src="components/GroupManagementPanel.js?v=10"></script>
-<script src="tg/bot-info.js?v=19"></script>
-<script src="bot-cards.js?v=3"></script>
+<script src="tg/bot-info.js?v=21"></script>
+<script src="bot-cards.js?v=5"></script>
+<script src="tg/bot-reply.js?v=2"></script>
 <script src="qr.js?v=7"></script>
 <script src="tg/folder-flyout.js?v=4"></script>
   <script src="tg/user-info.js?v=83"></script>

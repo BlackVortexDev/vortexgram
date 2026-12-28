@@ -1511,6 +1511,20 @@ function enterApp() {
   if (_joinParam) { try { localStorage.setItem('vx_group_invite', _joinParam); } catch (e) {} }
   const _profParam = (_sp.get('profile') || '').trim();
   if (_profParam && /^[A-Za-z0-9_]{1,64}$/.test(_profParam)) state._deepProfile = _profParam;
+  /* Stage 19: deep link ربات /b/<username>?start=<param> — صفحه پروفایل ربات اول باز می‌شود. */
+  try {
+    const _metaBot = document.querySelector('meta[name="vx-bot-deeplink"]');
+    let _botUser = _metaBot ? String(_metaBot.getAttribute('content') || '').trim().toLowerCase() : '';
+    if (!_botUser) {
+      const _bm = location.pathname.match(/^\/b\/([A-Za-z0-9_]{1,64})\/?$/);
+      if (_bm) _botUser = _bm[1].toLowerCase();
+    }
+    if (_botUser && /^[a-z0-9_]{3,20}$/.test(_botUser)) {
+      const _startRaw = (_sp.get('start') || _sp.get('startapp') || '').trim();
+      const _startParam = /^[A-Za-z0-9_-]{1,64}$/.test(_startRaw) ? _startRaw : '';
+      state._deepBot = { username: _botUser, start: _startParam };
+    }
+  } catch (e) {}
   const _idParam = (_sp.get('identity') || '').trim();
   if (_idParam && /^[A-Za-z0-9_]{1,64}$/.test(_idParam)) state._deepIdentity = _idParam;
   if (deep) state._deepRoom = deep;
@@ -2280,6 +2294,21 @@ function handleWS(d) {
       try { flushOutbox(); } catch (e) {}
       /* چتِ لینک مستقیم فقط وقتی باز می‌شود که WebSocket آماده و احرازهویت شده باشد */
       if (state._deepRoom) { const deep = state._deepRoom; state._deepRoom = null; try { openRoom(deep, { fromHistory: true }); } catch (e) {} }
+      /* لینک عمیق ربات (/b/<username>?start=...): پروفایل ربات را پس از آماده‌شدن باز کن. */
+      if (state._deepBot) {
+        const dbot = state._deepBot; state._deepBot = null;
+        const openBotDeep = () => {
+          if (!window.VXBotInfo || typeof window.VXBotInfo.open !== 'function') return false;
+          try { window.VXBotInfo.open(dbot.username, { start: dbot.start || '' }); } catch (e) {}
+          return true;
+        };
+        if (!openBotDeep()) {
+          let botDeepTries = 0;
+          const botDeepRetry = () => { if (openBotDeep()) return; if (++botDeepTries < 80) setTimeout(botDeepRetry, 100); };
+          if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', botDeepRetry, { once: true });
+          else botDeepRetry();
+        }
+      }
       /* لینک نمایه (/@username یا /user/username): پس از آماده‌شدن اپ پروفایل را باز کن */
       if (state._deepProfile) { const prof = state._deepProfile; state._deepProfile = null; try { openProfile(prof); } catch (e) {} }
       /* لینک کارت هویت (/id/username): کارت را پس از آماده‌شدن اپ باز کن.
@@ -2320,12 +2349,14 @@ function handleWS(d) {
         mergeHistory(state.rooms[hrid], d.messages || []);
         if (hrid !== state.room) { scheduleChatListRefresh(); scheduleRoomsPersist(); break; }
         if (!state.renderedRooms.has(hrid)) { $('messages').innerHTML = ''; state.lastDay = null; renderMessagesBatch((state.rooms[hrid].messages || []).slice(-MSG_RENDER_LIMIT)); renderReplyCounts(hrid); state.renderedRooms.add(hrid); insertUnreadDivider(hrid); }
+        try { if (window.VXBotReply) window.VXBotReply.refresh(hrid, { noFetch: true }); } catch (e) {}
         scheduleRoomsPersist();
         break;
       }
       if (hrid !== state.room) { cachePreview(hrid, d.messages); scheduleChatListRefresh(); break; }
       if (hrid) cachePreview(hrid, d.messages);
       if (!state.renderedRooms.has(hrid)) { $('messages').innerHTML = ''; state.lastDay = null; renderMessagesBatch((d.messages || []).slice(-MSG_RENDER_LIMIT)); renderReplyCounts(hrid); state.renderedRooms.add(hrid); insertUnreadDivider(hrid); }
+      try { if (window.VXBotReply) window.VXBotReply.refresh(hrid, { noFetch: true }); } catch (e) {}
       scheduleRoomsPersist();
       break;
     }
@@ -2387,7 +2418,7 @@ function handleWS(d) {
       if (d.roomId === state.room) updateMessagesEmpty();
       const rr = state.rooms[d.roomId]; if (rr) { rr.messages = rr.messages.filter((m) => m.id !== d.id); rr.last = rr.messages[rr.messages.length - 1] || null; scheduleChatListRefresh(120); scheduleRoomsPersist(); }
       refreshDeletedRefs(d.id);
-      if (d.roomId === state.room) renderReplyCounts(d.roomId);
+      if (d.roomId === state.room) { renderReplyCounts(d.roomId); try { if (window.VXBotReply) window.VXBotReply.refresh(d.roomId, { noFetch: true }); } catch (e) {} }
       try { if (window.VXThreads && window.VXThreads.onMessageDeleted) window.VXThreads.onMessageDeleted(d); } catch (e) {}
       break;
     }
@@ -2556,12 +2587,21 @@ function buildChatListRaw() {
   wrap.innerHTML = '';
   let rooms = allRoomIds().map((rid) => {
     const r = state.rooms[rid] || { messages: [], last: null, unread: 0 }; const last = r.last;
-    let title = rid, sub = '', isGroup = rid.startsWith('group:'), isBot = false, online = false;
+    let title = rid, sub = '', isGroup = rid.startsWith('group:'), isBot = false, online = false, botAvatar = null;
     if (isGroup) { const g = state.groups.find((x) => 'group:' + x.id === rid); title = g ? g.name : rid; sub = (g ? g.members.length : 0) + ' عضو'; }
-    else { const other = rid.slice(3).split('|').find((p) => p !== state.me.username); isBot = other === BOT_USERNAME; const u = state.users.find((x) => x.username === other) || { username: other, displayName: getContacts()[other] || other }; title = isBot ? BOT_NAME : (u.displayName || other); if (state.me.isAdmin) { const fu = state.users.find((x) => x.username === other); online = fu ? !!fu.online && !fu.banned : false; } if (isBot) online = true; }
+    else {
+      const other = rid.slice(3).split('|').find((p) => p !== state.me.username);
+      const cachedBot = (window.VXBotReply && window.VXBotReply.cachedUser) ? window.VXBotReply.cachedUser(other) : null;
+      isBot = other === BOT_USERNAME || !!(cachedBot && cachedBot.isBot);
+      const u = state.users.find((x) => x.username === other) || cachedBot || { username: other, displayName: getContacts()[other] || other };
+      title = (other === BOT_USERNAME) ? BOT_NAME : (u.displayName || other);
+      if (state.me.isAdmin) { const fu = state.users.find((x) => x.username === other); online = fu ? !!fu.online && !fu.banned : false; }
+      if (isBot) { online = true; if (u.avatar) botAvatar = u.avatar; }
+      if (window.VXBotReply && window.VXBotReply.ensureForRoom) { try { window.VXBotReply.ensureForRoom(rid); } catch (e) {} }
+    }
     const flags = chatFlags(rid); const unread = computeUnread(rid, r);
     const lastMsg = last ? (last.from === state.me.username ? 'شما: ' : '') + previewText(last) : 'چت را شروع کنید';
-    return { rid, title, sub, lastMsg, lastTime: last ? last.time : 0, unread, online, pinned: flags.pinned === true, archived: !!flags.archived, muted: !!flags.muted, isBot, isGroup };
+    return { rid, title, sub, lastMsg, lastTime: last ? last.time : 0, unread, online, pinned: flags.pinned === true, archived: !!flags.archived, muted: !!flags.muted, isBot, isGroup, botAvatar };
   });
   const f = state.chatFilter || 'all';
   rooms = rooms.filter((r) => roomMatchesFolder(r.rid, r, f));
@@ -2661,8 +2701,9 @@ function chatItemEl(r) {
     kindIcon = (g && g.type === 'channel') ? 'megaphone' : 'users';
   } else if (r.isBot) {
     kindIcon = 'bot';
+    if (r.botAvatar) avSrc = r.botAvatar;
   }
-  const av = avatarEl(avSrc ? { avatar: avSrc, displayName: r.title } : (r.isBot ? { displayName: BOT_NAME } : { displayName: r.title }), 'md');
+  const av = avatarEl(avSrc ? { avatar: avSrc, displayName: r.title } : { displayName: r.title }, 'md');
 
   const tag = r.isBot ? ' <span class="ci-tag bot">BOT</span>' : '';
   const time = r.lastTime ? fmt(r.lastTime) : '';
@@ -3111,6 +3152,7 @@ function roomDisplayTitle(rid) {
   const other = rid.slice(3).split('|').find((p) => p !== (state.me && state.me.username));
   if (!other) return rid;
   if (other === BOT_USERNAME) return BOT_NAME;
+  if (window.VXBotReply && window.VXBotReply.cachedUser) { const bu = window.VXBotReply.cachedUser(other); if (bu && bu.displayName) return bu.displayName; }
   const u = (state.users || []).find((x) => x.username === other);
   if (u && u.displayName) return u.displayName;
   const c = getContacts();
@@ -3126,7 +3168,7 @@ function roomMatchesFolder(rid, r, fid) {
   let other = null, isBot = false;
   if (!isGroup) {
     other = rid.slice(3).split('|').find((p) => p !== (state.me && state.me.username));
-    isBot = other === BOT_USERNAME;
+    isBot = other === BOT_USERNAME || !!(window.VXBotReply && window.VXBotReply.isBotName && window.VXBotReply.isBotName(other));
   }
   if (fid === 'private') return !isGroup && !isBot;
   if (fid === 'groups') return isGroup && groupTypeOf(rid) !== 'channel';
@@ -3428,6 +3470,7 @@ function openRoom(rid, opts) {
   insertUnreadDivider(rid);
   renderPinBar();
   updateChannelBar();
+  try { if (window.VXBotReply) window.VXBotReply.refresh(rid); } catch (e) {}
   try { if (window.VXSmart && window.VXSmart.onRoomActivity) window.VXSmart.onRoomActivity(rid); } catch (e) {}
 }
 /* ---------- Per-chat auto-translate (2.2) ---------- */
@@ -3532,8 +3575,8 @@ function openAutoTranslatePicker(rid) {
     sheet: true,
   });
 }
-function roomTitle(rid) { if (rid.startsWith('group:')) { const g = state.groups.find((x) => 'group:' + x.id === rid); return g ? g.name : rid; } const other = rid.slice(3).split('|').find((p) => p !== state.me.username); if (other === BOT_USERNAME) return BOT_NAME; const u = state.users.find((x) => x.username === other); return u ? (u.displayName || other) : (getContacts()[other] || other); }
-function roomOnline(rid) { if (rid.startsWith('group:')) { const g = state.groups.find((x) => 'group:' + x.id === rid); return g ? g.members.length + ((g.type || 'group') === 'channel' ? ' مشترک' : ' عضو') : ''; } const other = rid.slice(3).split('|').find((p) => p !== state.me.username); if (other === BOT_USERNAME) return 'آنلاین'; const u = state.users.find((x) => x.username === other); if (state.me.isAdmin) return u ? (u.online && !u.banned ? 'آنلاین' : 'آفلاین') : ''; return ''; }
+function roomTitle(rid) { if (rid.startsWith('group:')) { const g = state.groups.find((x) => 'group:' + x.id === rid); return g ? g.name : rid; } const other = rid.slice(3).split('|').find((p) => p !== state.me.username); if (other === BOT_USERNAME) return BOT_NAME; if (window.VXBotReply && window.VXBotReply.cachedUser) { const bu = window.VXBotReply.cachedUser(other); if (bu && bu.displayName) return bu.displayName; } const u = state.users.find((x) => x.username === other); return u ? (u.displayName || other) : (getContacts()[other] || other); }
+function roomOnline(rid) { if (rid.startsWith('group:')) { const g = state.groups.find((x) => 'group:' + x.id === rid); return g ? g.members.length + ((g.type || 'group') === 'channel' ? ' مشترک' : ' عضو') : ''; } const other = rid.slice(3).split('|').find((p) => p !== state.me.username); if (other === BOT_USERNAME) return 'آنلاین'; if (window.VXBotReply && window.VXBotReply.cachedUser) { const bu = window.VXBotReply.cachedUser(other); if (bu && bu.isBot) return 'ربات'; } const u = state.users.find((x) => x.username === other); if (state.me.isAdmin) return u ? (u.online && !u.banned ? 'آنلاین' : 'آفلاین') : ''; return ''; }
 /* ---------- UID طرف مقابل ----------
    ربات UID رزروشده دارد و هرگز fetch نمی‌شود.
    لیست کاربران فقط برای ادمین پر می‌شود، پس برای بقیهٔ کاربران UID را
@@ -3598,9 +3641,21 @@ function renderRoomHeader() {
   }
   let avSrc = null;
   if (state.room && state.room.startsWith('group:')) { const g = state.groups.find((x) => 'group:' + x.id === state.room); if (g && g.avatar) avSrc = g.avatar; }
+  else if (state.room && state.room.startsWith('dm:') && window.VXBotReply && window.VXBotReply.cachedUser) {
+    const o = state.room.slice(3).split('|').find((p) => p !== state.me.username);
+    const bu = o ? window.VXBotReply.cachedUser(o) : null;
+    if (bu && bu.isBot && bu.avatar) avSrc = bu.avatar;
+  }
   const av = avatarEl(avSrc ? { avatar: avSrc, displayName: roomTitle(state.room) } : { displayName: roomTitle(state.room) }, 'sm');
   av.id = 'conv-av'; const old = $('conv-av'); if (old) old.replaceWith(av);
-  $('conv-name').onclick = $('conv-av').onclick = () => { if (!state.room) return; openRoomInfo(state.room); };
+  $('conv-name').onclick = $('conv-av').onclick = () => {
+    if (!state.room) return;
+    if (state.room.startsWith('dm:') && window.VXBotInfo && window.VXBotReply) {
+      const o = state.room.slice(3).split('|').find((p) => p !== state.me.username);
+      if (o && window.VXBotReply.isBotName && window.VXBotReply.isBotName(o)) { window.VXBotInfo.open(o); return; }
+    }
+    openRoomInfo(state.room);
+  };
   $('conv-name').style.cursor = 'pointer';
   try { syncGlassUnread(totalUnread()); } catch (e) {}
   /* دکمه تماس فقط در چت‌های دو نفره (DM) */
@@ -3791,7 +3846,7 @@ function onNewMessage(m) {
     }
   }
   r.messages.push(m); if (r.messages.length > HISTORY_CAP) r.messages = r.messages.slice(-HISTORY_CAP); r.last = m; r.lastSync = Date.now();
-  if (rid.startsWith('dm:') && m.from !== state.me.username && !getContacts()[m.from] && m.from !== BOT_USERNAME) { const c = getContacts(); const u = state.users.find((x) => x.username === m.from); c[m.from] = u ? (u.displayName || m.from) : m.from; saveContacts(c); }
+  if (rid.startsWith('dm:') && m.from !== state.me.username && !getContacts()[m.from] && m.from !== BOT_USERNAME && !m.fromBot) { const c = getContacts(); const u = state.users.find((x) => x.username === m.from); c[m.from] = u ? (u.displayName || m.from) : m.from; saveContacts(c); }
   if (rid === state.room) { addMessage(m); if (m.from === state.me.username || isNearBottom()) scrollBottom(); markRead(rid); renderReplyCounts(state.room);
     /* per-chat auto-translate (2.2): explicit opt-in per chat, never silent */
     const trLang = autoTrGet(rid);
@@ -3806,7 +3861,10 @@ function onNewMessage(m) {
   }
   else { dispatchChatNotification(m); }
   scheduleChatListRefresh(rid === state.room ? 120 : 250);
-  if (rid === state.room) { try { if (window.VXSmart && window.VXSmart.onRoomActivity) window.VXSmart.onRoomActivity(rid); } catch (e) {} }
+  if (rid === state.room) {
+    try { if (window.VXBotReply) window.VXBotReply.refresh(rid); } catch (e) {}
+    try { if (window.VXSmart && window.VXSmart.onRoomActivity) window.VXSmart.onRoomActivity(rid); } catch (e) {}
+  }
 }
 function pushNotification(m) {
   // Unified dispatch path (Phase 1-c). Kept for compatibility.
@@ -5720,12 +5778,12 @@ function showUndoToast(lastSent) {
 }
 let _lastSendKey = '';
 let _lastSendTime2 = 0;
-async function doSend(m) {
+async function doSend(m, opts) {
   if (!m.clientId) m.clientId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   // Duplicate/throttle guards apply to plain text only. Media/album/file sends are
   // distinct even with empty captions and when fired back-to-back (separate sends).
   const isText = (!m.kind || m.kind === 'text');
-  if (isText) {
+  if (isText && !(opts && opts.skipThrottle)) {
     const now = Date.now();
     if ((now - _lastSendTime2) < 800) return;
     _lastSendTime2 = now;
@@ -5738,6 +5796,7 @@ async function doSend(m) {
   if (!state.ws || state.ws.readyState !== 1) {
     enqueueOutbox(payload);
     toast('آفلاین — پیام در صف ارسال قرار گرفت');
+    try { if (window.VXBotReply) window.VXBotReply.onUserMessageSent(state.room); } catch (e) {}
     return;
   }
   try { 
@@ -5747,6 +5806,7 @@ async function doSend(m) {
     enqueueOutbox(payload); 
     toast('اتصال قطع شد — پیام در صف ماند'); 
   }
+  try { if (window.VXBotReply) window.VXBotReply.onUserMessageSent(state.room); } catch (e) {}
 }
 /* فاز ۵C — تغییرشکل ارسال↔میکروفون: دکمهٔ گرد بر اساس وجود متن حالت عوض می‌کند. */
 function syncComposerState() {
@@ -6143,6 +6203,39 @@ async function handleMentionAutocomplete() {
   const pos = inp.selectionStart;
   // find last @ before cursor
   const before = text.slice(0, pos);
+  /* Stage 19 (Phase 2): «/» command popup from the bots' command lists. */
+  const slashM = before.match(/(?:^|\n)\/([A-Za-z0-9_]*)$/);
+  if (slashM) {
+    let bots = [];
+    try { bots = (window.VXBotReply && window.VXBotReply.commandsFor) ? (window.VXBotReply.commandsFor(state.room) || []) : []; } catch (e) { bots = []; }
+    const isGroup = !!(state.room && state.room.startsWith('group:'));
+    const q = (slashM[1] || '').toLowerCase();
+    const entries = [];
+    bots.forEach((b) => {
+      const cmds = Array.isArray(b.commands) ? b.commands : [];
+      const bUser = String((b && b.username) || '');
+      cmds.forEach((c) => {
+        const name = String((c && c.name) || '').toLowerCase().replace(/^\//, '');
+        if (!name) return;
+        const desc = String((c && c.description) || '');
+        if (q && name.indexOf(q) !== 0 && desc.toLowerCase().indexOf(q) === -1) return;
+        entries.push({ username: bUser, name, desc });
+      });
+    });
+    if (!entries.length) { hideMentionPop(); return; }
+    mentionState.active = true;
+    mentionState.mode = 'command';
+    mentionState.query = q;
+    mentionState.startPos = pos - (slashM[1] || '').length - 1;
+    mentionState.selectedIdx = -1;
+    renderCommandPop(entries, isGroup);
+    const coordsC = getCursorCoordinates(inp, mentionState.startPos);
+    pop.style.left = coordsC.left + 'px';
+    pop.style.top = coordsC.top + 'px';
+    pop.classList.remove('hidden');
+    return;
+  }
+  mentionState.mode = 'mention';
   const atIdx = before.lastIndexOf('@');
   if (atIdx === -1 || atIdx < before.lastIndexOf('\n')) { hideMentionPop(); return; }
   const afterAt = before.slice(atIdx + 1);
@@ -6186,6 +6279,7 @@ function renderMentionPop(users) {
 }
 function hideMentionPop() {
   mentionState.active = false;
+  mentionState.mode = 'mention';
   mentionState.query = '';
   mentionState.startPos = 0;
   mentionState.selectedIdx = -1;
@@ -6199,6 +6293,36 @@ function insertMention(username) {
   inp.value = before + '@' + username + ' ' + after;
   inp.focus();
   inp.setSelectionRange(before.length + username.length + 2, before.length + username.length + 2);
+  hideMentionPop();
+  inp.dispatchEvent(new Event('input'));
+}
+/* Stage 19: command palette rows reuse the mention popover DOM. */
+function renderCommandPop(entries, isGroup) {
+  const pop = $('mention-pop');
+  pop.innerHTML = entries.slice(0, 12).map((e, i) => {
+    const ins = '/' + e.name + (isGroup && e.username ? '@' + e.username : '');
+    return `<div class="mention-item vx-cmd-item" role="button" data-idx="${i}" data-cmd="${esc(e.name)}" data-ins="${esc(ins)}" data-bot="${esc(e.username)}">
+      <div class="mention-av vx-cmd-av" aria-hidden="true">/</div>
+      <div class="mention-name" dir="ltr">/${esc(e.name)}</div>
+      <div class="mention-sub">${esc(e.desc || (isGroup && e.username ? '@' + e.username : ''))}</div>
+    </div>`;
+  }).join('');
+  pop.querySelectorAll('.mention-item').forEach((el) => {
+    el.onclick = () => insertCommand(el.dataset.ins);
+    el.onmouseenter = () => { pop.querySelectorAll('.mention-item').forEach((x) => x.classList.remove('sel')); el.classList.add('sel'); mentionState.selectedIdx = parseInt(el.dataset.idx, 10); };
+  });
+}
+function insertCommand(ins) {
+  const inp = $('composer-input');
+  if (!inp) return;
+  const text = inp.value;
+  const before = text.slice(0, mentionState.startPos);
+  const after = text.slice(inp.selectionStart);
+  const inserted = String(ins || '') + ' ';
+  inp.value = before + inserted + after;
+  const caret = (before + inserted).length;
+  inp.focus();
+  inp.setSelectionRange(caret, caret);
   hideMentionPop();
   inp.dispatchEvent(new Event('input'));
 }
@@ -6227,7 +6351,15 @@ document.addEventListener('keydown', (e) => {
   if (!items.length) return;
   if (e.key === 'ArrowDown') { e.preventDefault(); mentionState.selectedIdx = Math.min(mentionState.selectedIdx + 1, items.length - 1); updateMentionSelection(items); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); mentionState.selectedIdx = Math.max(mentionState.selectedIdx - 1, 0); updateMentionSelection(items); }
-  else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); if (mentionState.selectedIdx >= 0) insertMention(items[mentionState.selectedIdx].dataset.user); }
+  else if (e.key === 'Enter' || e.key === 'Tab') {
+    /* Enter with no highlighted row keeps its normal "send" behavior, so a
+       fully typed command like /start is not swallowed by the palette. */
+    const idx = mentionState.selectedIdx >= 0 ? mentionState.selectedIdx : (e.key === 'Tab' ? 0 : -1);
+    const selItem = idx >= 0 ? items[idx] : null;
+    if (!selItem) return;
+    e.preventDefault();
+    if (selItem.dataset.ins) insertCommand(selItem.dataset.ins); else insertMention(selItem.dataset.user);
+  }
   else if (e.key === 'Escape') { hideMentionPop(); }
 });
 function updateMentionSelection(items) {
@@ -8827,6 +8959,9 @@ function updateMessage(d) {
     }
     if (typeof d.botEdit.content === 'string') { try { scheduleChatListRefresh(120); } catch (e) {} }
   }
+  if (d.botEdit && d.roomId === state.room) {
+    try { if (window.VXBotReply) window.VXBotReply.refresh(d.roomId, { noFetch: true }); } catch (e) {}
+  }
   luc();
   if (prevFocusEl && document.body.contains(prevFocusEl)) prevFocusEl.focus();
 }
@@ -8843,7 +8978,9 @@ function showTyping(d) {
   if (!sub || d.roomId !== state.room) return;
   clearTimeout(typingClearTimer);
   if (d.on) {
-    sub.textContent = (d.username === BOT_USERNAME) ? 'در حال نوشتن…' : 'کاربر در حال نوشتن…';
+    const isBotSender = !!(d.isBot || d.username === BOT_USERNAME || (window.VXBotReply && window.VXBotReply.isBotName && window.VXBotReply.isBotName(d.username)));
+    const isGroupRoom = !!(state.room && state.room.startsWith('group:'));
+    sub.textContent = isBotSender ? ((isGroupRoom && d.name) ? (d.name + ' در حال نوشتن…') : 'در حال نوشتن…') : 'کاربر در حال نوشتن…';
     typingClearTimer = setTimeout(() => { const s2 = $('conv-sub'); if (s2 && s2.textContent && state.room === d.roomId) s2.textContent = roomOnline(state.room); }, 4000);
   } else {
     sub.textContent = roomOnline(state.room);
@@ -9026,6 +9163,15 @@ function openRoomInfo(rid) {
     vxPush({ vx: 1, nav: state.nav || 'chats', room: state.room || null, view: null, overlay: 1 });
     window.VXGroupSettings.openInfo(rid);
     return;
+  }
+  if (rid.startsWith('dm:') && window.VXBotInfo && window.VXBotReply) {
+    const parts0 = rid.slice(3).split('|');
+    const other0 = parts0.find((p) => p !== (state.me && state.me.username));
+    if (other0 && window.VXBotReply.isBotName && window.VXBotReply.isBotName(other0)) {
+      vxPush({ vx: 1, nav: state.nav || 'chats', room: state.room || null, view: null, overlay: 1 });
+      window.VXBotInfo.open(other0);
+      return;
+    }
   }
   if (rid.startsWith('dm:') && window.VXUserInfo && window.VXUserInfo.open) {
     const parts = rid.slice(3).split('|');
@@ -10721,7 +10867,11 @@ async function startDM() { const who = await uPrompt('نام کاربری مقا
 function openDM(other) {
   if (other === state.me.username) return;
   const rid = 'dm:' + [state.me.username, other].sort().join('|');
-  if (!state.me.isAdmin && !getContacts()[other] && other !== BOT_USERNAME) { const c = getContacts(); c[other] = (state.users.find((u) => u.username === other) || {}).displayName || other; saveContacts(c); }
+  try { if (window.VXBotReply && window.VXBotReply.ensureBotUser) window.VXBotReply.ensureBotUser(other); } catch (e) {}
+  if (!state.me.isAdmin && !getContacts()[other] && other !== BOT_USERNAME && !(window.VXBotReply && window.VXBotReply.isBotName && window.VXBotReply.isBotName(other))) {
+    const c = getContacts(); const cu = state.users.find((u) => u.username === other) || (window.VXBotReply && window.VXBotReply.cachedUser ? window.VXBotReply.cachedUser(other) : null);
+    c[other] = (cu && cu.displayName) || other; saveContacts(c);
+  }
   switchNav('chats'); openRoom(rid);
 }
 /* ── Contacts (Telegram-mobile parity) ───────────────────────────────
@@ -11432,7 +11582,8 @@ function renderProfile(username) {
   if (isMobile()) closeDrawers();
   if (isMobile()) vxPush({ vx: 1, nav: state.nav || 'chats', room: state.room || null, view: 'profile:' + username, overlay: 1 });
   let u = (state.me.username === username) ? state.me : (state.users || []).find((x) => x.username === username);
-  if (!u) { api('/api/user/' + encodeURIComponent(username)).then((r) => r.json()).then((d) => { if (d.u) { state.users = state.users || []; if (!state.users.find((x) => x.username === d.u.username)) state.users.push(d.u); renderProfile(username); } else { setMode('view'); viewHost.innerHTML = '<div class="placeholder">پروفایل یافت نشد.</div>'; } }).catch(() => { setMode('view'); viewHost.innerHTML = '<div class="placeholder">خطا در بارگذاری پروفایل.</div>'; }); return; }
+  if (u && u.isBot && window.VXBotInfo) { try { window.VXBotInfo.open(username); return; } catch (e) {} }
+  if (!u) { api('/api/user/' + encodeURIComponent(username)).then((r) => r.json()).then((d) => { if (d.u) { if (d.u.isBot && window.VXBotInfo) { try { window.VXBotInfo.open(d.u.username); return; } catch (e) {} } state.users = state.users || []; if (!state.users.find((x) => x.username === d.u.username)) state.users.push(d.u); renderProfile(username); } else { setMode('view'); viewHost.innerHTML = '<div class="placeholder">پروفایل یافت نشد.</div>'; } }).catch(() => { setMode('view'); viewHost.innerHTML = '<div class="placeholder">خطا در بارگذاری پروفایل.</div>'; }); return; }
   setMode('view');
   const online = !!u.online;
   const skin = SKINS.find((s) => s.id === (u.activeSkin || 'default'));
