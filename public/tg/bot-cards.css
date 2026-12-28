@@ -937,6 +937,29 @@ html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-5 { background-
 .vx-botp-act:active { transform: scale(.97); }
 .vx-botp-act:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 .vx-botp-card { padding: 12px 14px; }
+/* The generic info-panel theme rules force every .vx-card to padding:0,
+   which pushed the bot section titles flush against (and clipping at) the
+   card edge. Restore inner padding for bot profile cards and keep rows flush. */
+html[data-theme][data-theme] body .tg-panel-new.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card {
+  padding: 12px 14px !important;
+  overflow: visible !important;
+}
+html[data-theme][data-theme] body .tg-panel-new.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card .vx-botp-sec-title {
+  margin: 0 0 6px !important;
+  padding: 0 !important;
+  max-width: 100% !important;
+  overflow: visible !important;
+  white-space: normal !important;
+  text-align: start !important;
+}
+html[data-theme][data-theme] body .tg-panel-new.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card .vx-info-row {
+  padding: 10px 0 !important;
+  min-height: 56px !important;
+  gap: 12px !important;
+}
+html[data-theme][data-theme] body .tg-panel-new.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card .vx-info-row + .vx-info-row::before {
+  inset-inline-start: 0 !important;
+}
 .vx-botp-sec-title {
   margin: 0 0 6px;
   font-size: var(--tg-fs-12);

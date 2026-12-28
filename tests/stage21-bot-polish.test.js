@@ -61,3 +61,37 @@ test('stage21 item1: bot profile avatar paints a coloured initial disc and falls
   }
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(botAv), 'avatar fix uses theme tokens only');
 });
+
+/* --------------------------------------------------------------------- */
+/* Item 2 — bot profile topbar pill icons + section label padding         */
+/* --------------------------------------------------------------------- */
+
+test('stage21 item2: bot profile renders real SVG icons and keeps labels inside card padding', () => {
+  const info = read('public/tg/bot-info.js');
+  const css = read('public/tg/bot-cards.css');
+
+  // The old helper shadowed itself and recursed until stack overflow.
+  assert.ok(!/function applyIcons\s*\(/.test(info), 'bot-info no longer defines recursive applyIcons');
+  assert.ok(!/typeof applyIcons === 'function'/.test(info), 'no self-referential icon check');
+  assert.ok(/function renderIcons\(root\)/.test(info), 'renderIcons helper exists');
+  assert.ok(/window\.lucide\.createIcons\(root\)/.test(info), 'renderIcons calls the lucide shim with the sheet scope');
+  assert.ok(info.includes('renderIcons(sheet);'), 'sheet icons are rendered after build');
+  assert.ok(info.includes('renderIcons(topErr);'), 'error-state topbar icons are rendered');
+  assert.ok(info.includes('renderIcons(m);'), 'admin bot-edit sheet icons are rendered');
+
+  // Topbar pills carry real icon placeholders + aria-labels.
+  const topbar = blockBetween(info, 'function buildTopbar(username, u, isAdmin)', 'window.VXBotInfo');
+  assert.ok(topbar.includes("back.appendChild(icon('chevron-right'));"), 'back pill icon');
+  assert.ok(topbar.includes("edit.appendChild(icon('pencil'));"), 'admin edit pill icon');
+  assert.ok(topbar.includes("more.appendChild(icon('more-horizontal'));"), 'more pill icon');
+  assert.ok(topbar.includes("back.setAttribute('aria-label', 'بازگشت')"), 'back label');
+  assert.ok(topbar.includes("more.setAttribute('aria-label'"), 'more label');
+  assert.ok(topbar.includes('vx-topbar-btn'), 'uses real topbar button class');
+
+  // Section labels get real inner padding and cannot clip at the card edge.
+  const cardBlock = blockBetween(css, '.vx-botp-card { padding: 12px 14px; }', '.vx-botp-desc');
+  assert.ok(cardBlock.includes('.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card'), 'bot-specific card selector beats generic zero-padding');
+  assert.ok(/\.vx-botp-card\s*\{[\s\S]*?padding:\s*12px 14px !important;/.test(cardBlock), 'card padding restored');
+  assert.ok(/\.vx-botp-sec-title\s*\{[\s\S]*?margin:\s*0 0 6px !important;/.test(cardBlock), 'section title margin restored');
+  assert.ok(/\.vx-botp-sec-title\s*\{[\s\S]*?white-space:\s*normal !important;/.test(cardBlock), 'section title can wrap instead of clipping');
+});

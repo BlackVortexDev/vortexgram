@@ -43,14 +43,21 @@
     i.className = 'icon vx-ic';
     return i;
   }
-  function applyIcons(root) {
+  /* Render `<i data-lucide>` placeholders into inline SVGs. The previous
+     helper named itself applyIcons and recursed forever, leaving every
+     topbar pill / CTA / action icon as an empty <i>. Call the global/local
+     lucide shim directly instead. */
+  function renderIcons(root) {
+    if (!root) return;
     try {
-      if (typeof applyIcons === 'function') { applyIcons(root); return; }
+      if (window.lucide && typeof window.lucide.createIcons === 'function') { window.lucide.createIcons(root); return; }
     } catch (e) {}
     try {
       if (typeof window.applyIcons === 'function') { window.applyIcons(root); return; }
     } catch (e2) {}
-    try { if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons(root); } catch (e3) {}
+    try {
+      if (typeof window.VXShared !== 'undefined' && window.VXShared && typeof window.VXShared.reloadIcons === 'function') window.VXShared.reloadIcons(root);
+    } catch (e3) {}
   }
   function safeAvatar(url) {
     var s = String(url || '').trim();
@@ -165,6 +172,7 @@
     card.appendChild(formScroll);
     m.appendChild(card);
     document.body.appendChild(m);
+    renderIcons(m);
     requestAnimationFrame(function () { m.classList.add('is-open'); });
     var returnFocus = document.activeElement;
     function close() {
@@ -327,6 +335,7 @@
         scroll.replaceChildren(el('div', 'vx-botp-loading', (err && err.message) || 'ربات یافت نشد'));
         var topErr = buildTopbar(username, null, false);
         sheet.insertBefore(topErr, scroll);
+        renderIcons(topErr);
       }
       return;
     }
@@ -521,7 +530,7 @@
       sc.appendChild(el('div', 'vx-botp-hint', 'لینک عمیق ربات: ' + deepLinkFor(username)));
 
       sheet.appendChild(sc);
-      applyIcons(sheet);
+      renderIcons(sheet);
       try {
         var focusEl = sheet.querySelector('#vx-botp-cta') || sheet.querySelector('button');
         if (focusEl && !closed) focusEl.focus();
