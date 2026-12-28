@@ -841,6 +841,19 @@ html[data-theme] .composer .composer-field #mention-pop {
 .vx-botp .vx-info-scroll { padding-bottom: 20px; }
 .vx-botp .vx-hero { padding-top: 6px; }
 .vx-botp-ring { background: var(--av-grad-0); }
+/* Bot profile avatar: coloured initial disc, like user/group avatars. Beats
+   the generic hero-avatar theme rules that paint a flat solid circle. */
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core {
+  background-color: transparent !important;
+  background-image: var(--av-grad-0) !important;
+  color: var(--vx-p-ffffff) !important;
+  text-shadow: none !important;
+}
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-1 { background-image: var(--av-grad-1) !important; }
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-2 { background-image: var(--av-grad-2) !important; }
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-3 { background-image: var(--av-grad-3) !important; }
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-4 { background-image: var(--av-grad-4) !important; }
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-5 { background-image: var(--av-grad-5) !important; }
 .vx-botp-short {
   margin: 8px 18px 0;
   font-size: var(--tg-fs-14);

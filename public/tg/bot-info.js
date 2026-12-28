@@ -58,6 +58,15 @@
     if (/^https?:\/\//i.test(s) || /^\/uploads\//i.test(s) || /^\/uploads\\/i.test(s) || /^data:image\//i.test(s)) return s;
     return null;
   }
+  /* Stable per-bot gradient bucket — same hash as avatarEl() in app.js, so a
+     bot without a photo gets a coloured initial disc (never a black/empty
+     circle) in the chat list, chat header and profile sheet. */
+  function avatarGradClass(name) {
+    var s = String(name || '').trim() || '?';
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+    return 'hg-' + (h % 6);
+  }
   function postJson(url, body) {
     return fetch(url, {
       method: 'POST',
@@ -369,16 +378,21 @@
       avBtn.dataset.act = av ? 'avatar' : '';
       avBtn.setAttribute('aria-label', av ? 'نمایش تصویر ربات' : 'تصویر ربات');
       var ring = el('span', 'vx-hero-av-ring vx-botp-ring');
-      var core = el('span', 'vx-hero-av-core');
+      var core = el('span', 'vx-hero-av-core ' + avatarGradClass(display));
+      /* The initial always sits under the photo: a missing or broken image
+         degrades to the coloured letter disc instead of a black/empty ring. */
+      core.textContent = initial;
       if (av) {
         var img = document.createElement('img');
         img.alt = '';
         img.decoding = 'async';
         img.src = av;
-        img.onerror = function () { img.remove(); core.textContent = initial; };
+        img.onerror = function () {
+          img.remove();
+          core.textContent = initial;
+          core.classList.remove('has-photo');
+        };
         core.appendChild(img);
-      } else {
-        core.textContent = initial;
       }
       ring.appendChild(core);
       avBtn.appendChild(ring);
