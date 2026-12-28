@@ -340,15 +340,17 @@ function registerBotCardRoutes(app, deps) {
 
   /* -------------------- card interactions (human user) -------------------- */
 
-  function loadCardForUser(req, res) {
+  function loadCardForUser(req, res, { allowInlineMsg = false } = {}) {
     const body = req.body || {};
     const rid = String(body.roomId || '');
     const mid = String(body.msgId || '');
     if (!rid || !mid) { res.status(400).json({ error: 'roomId و msgId الزامی است' }); return null; }
     if (!canAccess(rid, req.user.username)) { res.status(403).json({ error: 'دسترسی' }); return null; }
     const m = findMsg(rid, mid);
-    if (!m || m.kind !== 'card' || !m.card || typeof m.card !== 'object') {
-      res.status(404).json({ error: 'کارت یافت نشد' });
+    const isCard = m && m.kind === 'card' && m.card && typeof m.card === 'object';
+    const isInline = allowInlineMsg && m && m.replyMarkup && typeof m.replyMarkup === 'object';
+    if (!isCard && !isInline) {
+      res.status(404).json({ error: isInline ? 'پیام یافت نشد' : 'کارت یافت نشد' });
       return null;
     }
     return { rid, m, body };
@@ -429,13 +431,15 @@ function registerBotCardRoutes(app, deps) {
 
   app.post('/api/card/miniapp', auth, (req, res) => {
     if (!authRateOk('card-miniapp:' + req.user.username, 45, 60 * 1000)) return res.status(429).json({ error: 'تلاش زیاد — کمی صبر کن' });
-    const ctx = loadCardForUser(req, res);
+    const ctx = loadCardForUser(req, res, { allowInlineMsg: true });
     if (!ctx) return;
     const { rid, m, body } = ctx;
     const appId = bots.cleanLine(body.app, 24).toLowerCase();
     if (!bots.MINI_APPS.has(appId)) return res.status(400).json({ error: 'مینی‌اپ مجاز نیست' });
-    const buttons = Array.isArray(m.card.buttons) ? m.card.buttons : [];
-    if (!buttons.some((b) => b && b.type === 'webapp' && b.app === appId)) {
+    const buttons = Array.isArray(m.card && m.card.buttons) ? m.card.buttons : [];
+    const inlineRows = Array.isArray(m.replyMarkup && m.replyMarkup.inline_keyboard) ? m.replyMarkup.inline_keyboard : [];
+    const hasInlineApp = inlineRows.some((row) => Array.isArray(row) && row.some((b) => b && b.web_app && b.web_app.app === appId));
+    if (!buttons.some((b) => b && b.type === 'webapp' && b.app === appId) && !hasInlineApp) {
       return res.status(403).json({ error: 'این مینی‌اپ روی این کارت فعال نیست' });
     }
     const s = bots.sanitizeWebappData(body.data);
@@ -446,7 +450,7 @@ function registerBotCardRoutes(app, deps) {
     db.miniAppResults[m.id] = db.miniAppResults[m.id] || {};
     db.miniAppResults[m.id][req.user.username] = { app: appId, data: s.data, at: now };
     saveDB();
-    broadcastCard(rid, m);
+    if (m.kind === 'card' && m.card) broadcastCard(rid, m);
     enqueueBotUpdate(m.from, {
       type: 'miniapp_result', from: req.user.username, roomId: rid, msgId: m.id,
       app: appId, data: s.data, time: now,
@@ -454,7 +458,7 @@ function registerBotCardRoutes(app, deps) {
     res.json({
       ok: true,
       result: { app: appId, data: s.data, at: now },
-      card: publicCardView(m.card, req.user.username, m.id),
+      ...(m.kind === 'card' && m.card ? { card: publicCardView(m.card, req.user.username, m.id) } : {}),
     });
   });
 }

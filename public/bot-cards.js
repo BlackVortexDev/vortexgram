@@ -61,7 +61,7 @@
       body: JSON.stringify(body || {})
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
-        if (!r.ok) throw new Error((d && d.error) || 'درخواست ناموفق بود');
+        if (!r.ok) { var e1 = new Error((d && d.error) || 'درخواست ناموفق بود'); e1.status = r.status; throw e1; }
         return d;
       });
     });
@@ -69,7 +69,7 @@
   function getJson(path) {
     return fetch(path, { headers: { Authorization: 'Bearer ' + token() } }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
-        if (!r.ok) throw new Error((d && d.error) || 'درخواست ناموفق بود');
+        if (!r.ok) { var e2 = new Error((d && d.error) || 'درخواست ناموفق بود'); e2.status = r.status; throw e2; }
         return d;
       });
     });
@@ -81,7 +81,7 @@
       body: JSON.stringify(body || {})
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
-        if (!r.ok) throw new Error((d && d.error) || 'درخواست ناموفق بود');
+        if (!r.ok) { var e3 = new Error((d && d.error) || 'درخواست ناموفق بود'); e3.status = r.status; throw e3; }
         return d;
       });
     });
@@ -886,6 +886,439 @@
     return card;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Inline keyboards, callbacks, link consent, live edits (Stage 18 ph1) */
+  /* ------------------------------------------------------------------ */
+
+  var LINK_CONSENT_KEY = 'vx_link_consent_v1';
+  var CB_TIMEOUT_MS = 20000;
+  var pendingCallbacks = {};
+  var earlyCallbackAnswers = {};
+
+  function prefersReducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
+
+  function kindOfButton(b) {
+    if (b.callback === true) return 'callback';
+    if (typeof b.url === 'string' && b.url) return 'url';
+    if (b.web_app && typeof b.web_app === 'object' && b.web_app.app) return 'web_app';
+    if (b.login_url && typeof b.login_url === 'object' && b.login_url.url) return 'login_url';
+    if (b.copy_text && typeof b.copy_text === 'object' && typeof b.copy_text.text === 'string') return 'copy_text';
+    if (b.switch_inline_query !== undefined) return 'switch_inline_query';
+    if (b.switch_inline_query_current_chat !== undefined) return 'switch_inline_query_current_chat';
+    return '';
+  }
+
+  function iconNameForButton(b, kind) {
+    if (kind === 'url') return 'corner-up-right';
+    if (kind === 'web_app') return 'layout';
+    if (kind === 'login_url') return 'user-check';
+    if (kind === 'copy_text') return 'copy';
+    if (kind === 'switch_inline_query' || kind === 'switch_inline_query_current_chat') return 'search';
+    return '';
+  }
+
+  /* ── Glass dialog (alert / confirm) ── */
+  function showDialog(opts) {
+    opts = opts || {};
+    var prev = document.querySelector('.vx-tg-dialog-backdrop');
+    if (prev) prev.remove();
+    var returnFocus = document.activeElement;
+    var overlay = el('div', 'vx-tg-dialog-backdrop');
+    overlay.setAttribute('role', opts.alert ? 'alertdialog' : 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', opts.title || 'گفت‌وگو');
+    var card = el('div', 'vx-tg-dialog');
+    card.appendChild(el('h3', 'vx-tg-dialog-title', opts.title || ''));
+    (opts.lines || []).forEach(function (line, idx) {
+      card.appendChild(el('p', idx === 0 ? 'vx-tg-dialog-lead' : 'vx-tg-dialog-line', line));
+    });
+    var actions = el('div', 'vx-tg-dialog-actions');
+    var closed = false;
+    function close() {
+      if (closed) return;
+      closed = true;
+      try { overlay.remove(); } catch (e) {}
+      document.removeEventListener('keydown', onKey, true);
+      try { if (returnFocus && document.contains(returnFocus)) returnFocus.focus(); } catch (e) {}
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+      if (e.key === 'Tab') {
+        var f = card.querySelectorAll('button');
+        if (!f.length) return;
+        var first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    }
+    if (opts.cancelLabel !== null) {
+      var cancel = el('button', 'vx-tg-dialog-btn', opts.cancelLabel || 'لغو');
+      cancel.type = 'button';
+      cancel.addEventListener('click', close);
+      actions.appendChild(cancel);
+    }
+    var ok = el('button', 'vx-tg-dialog-btn is-primary', opts.confirmLabel || 'باشه');
+    ok.type = 'button';
+    ok.addEventListener('click', function () {
+      var fn = opts.onConfirm;
+      close();
+      if (typeof fn === 'function') { try { fn(); } catch (e) {} }
+    });
+    actions.appendChild(ok);
+    card.appendChild(actions);
+    overlay.appendChild(card);
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(overlay);
+    try {
+      var focusTarget = opts.alert || opts.cancelLabel === null ? ok : (actions.querySelector('button') || ok);
+      focusTarget.focus();
+    } catch (e) {}
+    return { close: close, ok: ok };
+  }
+
+  /* ── External link consent (first time per origin, always for login_url) ── */
+  function approvedOrigins() {
+    try {
+      var list = JSON.parse(window.sessionStorage.getItem(LINK_CONSENT_KEY) || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch (e) { return []; }
+  }
+  function rememberOrigin(origin) {
+    try {
+      var list = approvedOrigins();
+      if (list.indexOf(origin) === -1) list.push(origin);
+      if (list.length > 30) list = list.slice(-30);
+      window.sessionStorage.setItem(LINK_CONSENT_KEY, JSON.stringify(list));
+    } catch (e) {}
+  }
+  function openExternalLink(rawUrl, forceConsent) {
+    var url = safeHttpUrl(rawUrl);
+    if (!url) { toastMsg('این لینک معتبر نیست — فقط لینک http یا https مجاز است'); return; }
+    var parsed;
+    try { parsed = new URL(url); } catch (e) { toastMsg('این لینک معتبر نیست'); return; }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') { toastMsg('فقط لینک http یا https مجاز است'); return; }
+    var host = parsed.hostname;
+    function open() {
+      try {
+        var w = window.open(url, '_blank', 'noopener,noreferrer');
+        if (w) { try { w.opener = null; } catch (e) {} }
+      } catch (e) {}
+    }
+    if (!forceConsent && approvedOrigins().indexOf(parsed.origin) !== -1) { open(); return; }
+    showDialog({
+      title: 'باز کردن این لینک؟',
+      lines: ['دامنه: ' + host, url],
+      confirmLabel: 'باز کردن',
+      cancelLabel: 'لغو',
+      onConfirm: function () {
+        if (!forceConsent) rememberOrigin(parsed.origin);
+        open();
+      }
+    });
+  }
+
+  /* ── Callback queries (spinner + answer polling + WS push) ── */
+  function setBtnBusy(btn, on) {
+    if (!btn) return;
+    if (on) {
+      btn.dataset.busy = '1';
+      btn.classList.add('is-busy');
+      btn.setAttribute('aria-busy', 'true');
+      var sp = btn.querySelector('.vx-ikb-spin');
+      if (sp) sp.hidden = false;
+    } else {
+      btn.dataset.busy = '';
+      btn.classList.remove('is-busy');
+      btn.removeAttribute('aria-busy');
+      var sp2 = btn.querySelector('.vx-ikb-spin');
+      if (sp2) sp2.hidden = true;
+    }
+  }
+  function cleanupCallback(qid) {
+    var p = pendingCallbacks[qid];
+    if (!p) return null;
+    if (p.timer) clearTimeout(p.timer);
+    delete pendingCallbacks[qid];
+    return p;
+  }
+  function failCallback(qid, btn, message) {
+    var p = cleanupCallback(qid);
+    setBtnBusy(btn || (p && p.btn), false);
+    if (message) toastMsg(message);
+  }
+  function finishCallbackAnswer(qid, btn, d) {
+    var p = cleanupCallback(qid);
+    setBtnBusy(btn || (p && p.btn), false);
+    if (!d) return;
+    var text = String(d.text || '');
+    var url = d.url ? safeHttpUrl(d.url) : '';
+    if (d.show_alert) {
+      showDialog({
+        alert: true,
+        title: 'پیام ربات',
+        lines: [text || 'ربات هشدار داد'],
+        confirmLabel: 'باشه',
+        cancelLabel: null,
+        onConfirm: function () { if (url) openExternalLink(url, false); }
+      });
+    } else if (text) {
+      toastMsg(text);
+      if (url) openExternalLink(url, false);
+    } else if (url) {
+      openExternalLink(url, false);
+    }
+  }
+  function pollCallbackAnswer(qid, btn, startedAt) {
+    if (!pendingCallbacks[qid]) return;
+    getJson('/api/bot-callback/answer/' + encodeURIComponent(qid))
+      .then(function (d) {
+        if (!pendingCallbacks[qid]) return;
+        var status = d && d.status;
+        if (status === 'answered') { finishCallbackAnswer(qid, btn, d); return; }
+        if (status === 'expired') { failCallback(qid, btn, 'مهلت پاسخ ربات به پایان رسید'); return; }
+        if (Date.now() - startedAt >= CB_TIMEOUT_MS) { failCallback(qid, btn, 'ربات به این دکمه پاسخ نداد'); return; }
+        pendingCallbacks[qid].timer = setTimeout(function () { pollCallbackAnswer(qid, btn, startedAt); }, 800);
+      })
+      .catch(function (err) {
+        if (!pendingCallbacks[qid]) return;
+        var st = err && err.status;
+        if (st === 400 || st === 403 || st === 404 || st === 429) {
+          failCallback(qid, btn, (err && err.message) || 'خطا در دریافت پاسخ ربات');
+          return;
+        }
+        if (Date.now() - startedAt >= CB_TIMEOUT_MS) {
+          failCallback(qid, btn, 'ارتباط با سرور قطع شد — پاسخ ربات دریافت نشد');
+          return;
+        }
+        pendingCallbacks[qid].timer = setTimeout(function () { pollCallbackAnswer(qid, btn, startedAt); }, 1500);
+      });
+  }
+  function onCallbackAnswerEvent(d) {
+    if (!d || !d.queryId) return;
+    var qid = String(d.queryId);
+    if (pendingCallbacks[qid]) {
+      finishCallbackAnswer(qid, null, d);
+      return;
+    }
+    earlyCallbackAnswers[qid] = d;
+    var keys = Object.keys(earlyCallbackAnswers);
+    if (keys.length > 50) delete earlyCallbackAnswers[keys[0]];
+    setTimeout(function () { delete earlyCallbackAnswers[qid]; }, 30000);
+  }
+  try {
+    window.addEventListener('vx-callback-answer', function (ev) { onCallbackAnswerEvent(ev && ev.detail); });
+  } catch (e) {}
+
+  function startCallbackQuery(btn, roomId, msgId, row, col) {
+    if (!btn || btn.dataset.busy === '1') return;
+    if (!roomId || !msgId) { toastMsg('این دکمه دیگر فعال نیست'); return; }
+    setBtnBusy(btn, true);
+    postJson('/api/bot-callback/tap', { roomId: roomId, msgId: msgId, row: row, col: col })
+      .then(function (d) {
+        var qid = d && d.queryId ? String(d.queryId) : '';
+        if (!qid) throw new Error('پاسخ نامعتبر از سرور');
+        if (earlyCallbackAnswers[qid]) {
+          var early = earlyCallbackAnswers[qid];
+          delete earlyCallbackAnswers[qid];
+          finishCallbackAnswer(qid, btn, early);
+          return;
+        }
+        pendingCallbacks[qid] = { btn: btn, timer: null, startedAt: Date.now() };
+        pollCallbackAnswer(qid, btn, Date.now());
+      })
+      .catch(function (err) {
+        setBtnBusy(btn, false);
+        toastMsg((err && err.message) || 'ارسال کال‌بک ناموفق بود');
+      });
+  }
+
+  /* ── copy_text ── */
+  function legacyCopyText(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+  function copyTextForButton(text, btn) {
+    function done() {
+      toastMsg('متن کپی شد');
+      if (!btn) return;
+      btn.classList.add('is-copied');
+      var okMark = btn.querySelector('.vx-ikb-ok');
+      if (okMark) okMark.hidden = false;
+      setTimeout(function () {
+        btn.classList.remove('is-copied');
+        if (okMark) okMark.hidden = true;
+      }, 1500);
+    }
+    function fail() { toastMsg('کپی ناموفق بود — مرورگر اجازهٔ دسترسی به کلیپ‌بورد نداد'); }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () { if (legacyCopyText(text)) done(); else fail(); });
+      } else if (legacyCopyText(text)) done(); else fail();
+    } catch (e) { if (legacyCopyText(text)) done(); else fail(); }
+  }
+
+  /* ── switch_inline_query*: prefill the composer (full inline mode = phase 3) ── */
+  function prefillInlineQuery(botUsername, query) {
+    var input = document.getElementById('composer-input');
+    if (!input) { toastMsg('کادر پیام در دسترس نیست'); return; }
+    var q = query === undefined || query === null ? '' : String(query);
+    var text = '@' + String(botUsername || '').replace(/^@/, '') + (q ? ' ' + q : ' ');
+    input.value = text;
+    try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+    try { input.focus(); input.setSelectionRange(text.length, text.length); } catch (e) {}
+    toastMsg('در حالت اینلاین، نام ربات و عبارت را بفرست');
+  }
+
+  /* ── Inline keyboard renderer ── */
+  function renderInlineKeyboard(m) {
+    if (!m || !m.replyMarkup || typeof m.replyMarkup !== 'object') return null;
+    var rows = Array.isArray(m.replyMarkup.inline_keyboard) ? m.replyMarkup.inline_keyboard : [];
+    if (!rows.length) return null;
+    var roomId = m.roomId || (st() && st().room) || '';
+    var msgId = m.id || '';
+    var fromBot = m.from || '';
+    var kb = el('div', 'vx-ikb');
+    kb.setAttribute('role', 'group');
+    kb.setAttribute('aria-label', 'دکمه‌های شیشه‌ای پیام');
+    kb.dataset.msgId = msgId;
+    var total = 0;
+    rows.forEach(function (row, r) {
+      if (!Array.isArray(row) || !row.length) return;
+      var rowEl = el('div', 'vx-ikb-row');
+      var rowCount = 0;
+      row.forEach(function (b, c) {
+        if (!b || typeof b !== 'object') return;
+        var kind = kindOfButton(b);
+        if (!kind) return;
+        var label = String(b.text === undefined || b.text === null ? '' : b.text);
+        var btn = el('button', 'vx-ikb-btn');
+        btn.type = 'button';
+        btn.dataset.kind = kind;
+        btn.dataset.row = String(r);
+        btn.dataset.col = String(c);
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+        btn.appendChild(el('span', 'vx-ikb-txt', label));
+
+        var icon = iconNameForButton(b, kind);
+        if (icon) {
+          var ico = el('span', 'vx-ikb-ico');
+          ico.setAttribute('aria-hidden', 'true');
+          var iEl = document.createElement('i');
+          iEl.className = 'icon';
+          iEl.setAttribute('data-lucide', icon);
+          ico.appendChild(iEl);
+          btn.appendChild(ico);
+        }
+        if (kind === 'copy_text') {
+          var okMark = el('span', 'vx-ikb-ok', '✓');
+          okMark.hidden = true;
+          okMark.setAttribute('aria-hidden', 'true');
+          btn.appendChild(okMark);
+        }
+
+        if (kind === 'callback') {
+          var spin = el('span', 'vx-ikb-spin');
+          spin.hidden = true;
+          spin.setAttribute('aria-hidden', 'true');
+          btn.appendChild(spin);
+          btn.addEventListener('click', function () { startCallbackQuery(btn, roomId, msgId, r, c); });
+        } else if (kind === 'url') {
+          btn.addEventListener('click', function () { openExternalLink(b.url, false); });
+        } else if (kind === 'login_url') {
+          btn.addEventListener('click', function () { openExternalLink(b.login_url && b.login_url.url, true); });
+        } else if (kind === 'web_app') {
+          var app = String(b.web_app && b.web_app.app || '').toLowerCase();
+          btn.addEventListener('click', function () {
+            if (!MINI_APPS[app]) { toastMsg('این مینی‌اپ در دسترس نیست'); return; }
+            openMiniApp(app, { msgId: msgId, roomId: roomId, from: fromBot, card: {} });
+          });
+        } else if (kind === 'copy_text') {
+          btn.addEventListener('click', function () { copyTextForButton(String(b.copy_text && b.copy_text.text || ''), btn); });
+        } else if (kind === 'switch_inline_query') {
+          btn.addEventListener('click', function () { prefillInlineQuery(fromBot, b.switch_inline_query); });
+        } else if (kind === 'switch_inline_query_current_chat') {
+          btn.addEventListener('click', function () { prefillInlineQuery(fromBot, b.switch_inline_query_current_chat); });
+        }
+        rowEl.appendChild(btn);
+        rowCount++;
+        total++;
+      });
+      if (rowCount) kb.appendChild(rowEl);
+    });
+    if (!total) return null;
+    if (typeof applyIcons === 'function') { try { applyIcons(kb); } catch (e) {} }
+    return kb;
+  }
+
+  /* ── Live edit / markup update from server (message-updated botEdit) ── */
+  function applyInlineBotUpdate(msgId, roomId, patch) {
+    if (!msgId || !patch || typeof patch !== 'object') return false;
+    var s = st();
+    var msg = null;
+    try {
+      var room = s && s.rooms && s.rooms[roomId];
+      if (room && Array.isArray(room.messages)) {
+        msg = room.messages.find(function (x) { return x && x.id === msgId; }) || null;
+      }
+    } catch (e) {}
+    var wraps = document.querySelectorAll('#messages .msg');
+    var wrap = null;
+    for (var i = 0; i < wraps.length; i++) {
+      if (wraps[i].dataset && wraps[i].dataset.id === msgId) { wrap = wraps[i]; break; }
+    }
+    if (!wrap) return false;
+    var bubble = wrap.querySelector(':scope > .bubble');
+    if (!bubble) return false;
+    var changed = false;
+
+    /* Text content is rendered by app.js updateMessage (formatText), never
+       here: bot-cards.js must not use innerHTML. We only flag the change. */
+    if (typeof patch.content === 'string') {
+      bubble.classList.remove('vx-msg-updated');
+      if (!prefersReducedMotion()) {
+        try { void bubble.offsetWidth; } catch (e) {}
+        bubble.classList.add('vx-msg-updated');
+        setTimeout(function () { bubble.classList.remove('vx-msg-updated'); }, 380);
+      }
+      changed = true;
+    }
+
+    if (patch.replyMarkup !== undefined) {
+      if (msg) {
+        if (patch.replyMarkup) msg.replyMarkup = patch.replyMarkup;
+        else delete msg.replyMarkup;
+      }
+      var oldKb = wrap.querySelector(':scope > .vx-ikb');
+      if (oldKb) oldKb.remove();
+      if (patch.replyMarkup) {
+        var fresh = renderInlineKeyboard({ id: msgId, roomId: roomId, from: msg ? msg.from : '', replyMarkup: patch.replyMarkup });
+        if (fresh) {
+          if (!prefersReducedMotion()) fresh.classList.add('vx-ikb-enter');
+          bubble.after(fresh);
+          if (!prefersReducedMotion()) setTimeout(function () { fresh.classList.remove('vx-ikb-enter'); }, 320);
+        }
+      }
+      changed = true;
+    }
+    return changed;
+  }
+
   window.VXBotCards = {
     render: render,
     applyCardUpdate: applyCardUpdate,
@@ -894,6 +1327,9 @@
     closeMiniApp: closeMiniApp,
     sanitizeClientData: sanitizeClientData,
     showKeyModal: showKeyModal,
+    renderInlineKeyboard: renderInlineKeyboard,
+    applyInlineBotUpdate: applyInlineBotUpdate,
+    openExternalLink: openExternalLink,
     _meta: {
       MINI_APPS: Object.keys(MINI_APPS),
       ALLOWED_MESSAGES: ALLOWED_MESSAGES.slice(),

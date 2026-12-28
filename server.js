@@ -22,6 +22,7 @@ const prompts = require('./ai/prompts');
 const bots = require('./server/bots');
 const botWebhook = require('./server/bot-webhook');
 const { registerBotCardRoutes } = require('./server/bot-card-routes');
+const { registerBotInlineRoutes } = require('./server/bot-inline-routes');
 const botChannels = require('./server/bot-channels');
 const entitlements = require('./server/entitlements');
 /* سقف‌های عددی از لایهٔ واحد entitlements خوانده می‌شوند؛ عدد پیش‌فرض فقط
@@ -7529,6 +7530,13 @@ function enrichMsg(m, forWhom) {
   }
   if (out.kind === 'contact' && out.contact) out.contact = projectContactFor(forWhom, out.contact);
   if (out.kind === 'card' && out.card) out.card = publicCardView(m.card, forWhom, m.id);
+  /* Inline keyboard: callback_data never leaves the server. */
+  delete out.botMsgId;
+  if (m.replyMarkup !== undefined) {
+    const pm = bots.publicInlineMarkup(m.replyMarkup);
+    if (pm) out.replyMarkup = pm;
+    else delete out.replyMarkup;
+  }
   return out;
 }
 // بهینه: map کاربران برای enrichMsg سریع
@@ -7555,6 +7563,12 @@ function enrichMsgBatch(messages, forWhom) {
     }
     if (out.kind === 'contact' && out.contact) out.contact = projectContactFor(forWhom, out.contact);
     if (out.kind === 'card' && out.card) out.card = publicCardView(m.card, forWhom, m.id);
+    delete out.botMsgId;
+    if (m.replyMarkup !== undefined) {
+      const pm = bots.publicInlineMarkup(m.replyMarkup);
+      if (pm) out.replyMarkup = pm;
+      else delete out.replyMarkup;
+    }
     return out;
   });
 }
@@ -9014,6 +9028,26 @@ registerBotCardRoutes(app, {
   }),
   nextUid,
   reservedUsernames: RESERVED_USERNAMES,
+  historyLimit: HISTORY_LIMIT,
+});
+
+// ---------- inline keyboards + bot callbacks + live editing (Stage 18 phase 1) ----------
+registerBotInlineRoutes(app, {
+  bots,
+  getDb: () => db,
+  saveDB,
+  broadcast,
+  notifyUser,
+  auth,
+  botAuth,
+  authRateOk,
+  canAccess,
+  findMsg,
+  findGroup,
+  memberOf,
+  isGroupAdmin,
+  enqueueBotUpdate,
+  botIdempotency,
   historyLimit: HISTORY_LIMIT,
 });
 

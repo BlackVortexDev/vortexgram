@@ -672,5 +672,5 @@ test('stage17 item7 static: mini-apps are framed same-origin only, sandboxed wit
   assert.ok(app.includes("'my-bots'") && app.includes('renderCreatorPage'), 'settings exposes ربات‌های من');
   assert.ok(app.includes("m.kind === 'card'") && app.includes('VXBotCards'), 'message rendering hooks bot cards');
   const sw = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8');
-  assert.ok(sw.includes('/bot-cards.js?v=2') && sw.includes('/tg/bot-cards.css?v=2'), 'SW shell includes new card assets');
+  assert.ok(/\/bot-cards\.js\?v=\d+/.test(sw) && /\/tg\/bot-cards\.css\?v=\d+/.test(sw), 'SW shell includes new card assets');
 });

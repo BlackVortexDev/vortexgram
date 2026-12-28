@@ -419,3 +419,267 @@ html[data-theme] .vx-bots-page .vx-fi-wrap:has(> [dir="ltr"]) .vx-fta {
   .vx-bot-btn { transition: none; }
   .vx-bot-btn:active { transform: none; }
 }
+
+/* ══ Stage 18 phase 1: inline keyboards outside the bubble ══ */
+.msg:has(> .vx-ikb) {
+  width: 100%;
+  max-width: min(86%, 520px);
+}
+.msg:has(> .vx-ikb) > .bubble {
+  width: 100%;
+}
+.vx-ikb {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 4px;
+  direction: rtl;
+  box-sizing: border-box;
+}
+.vx-ikb-row {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.vx-ikb-btn {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px 26px 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: var(--tg-r-14, 14px);
+  border: 1px solid var(--tg-lg-edge);
+  background: var(--tg-lg-control);
+  color: var(--tg-lg-text);
+  box-shadow: 0 1px 0 var(--tg-lg-edge), inset 0 1px 0 var(--tg-lg-edge);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  font-family: Vazirmatn, Tahoma, system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  cursor: pointer;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform .12s var(--ease, ease), background-color .15s var(--ease, ease);
+}
+.vx-ikb-btn:hover {
+  background: var(--tg-lg-press);
+}
+.vx-ikb-btn:active {
+  transform: scale(.97);
+  background: var(--tg-lg-press);
+}
+.vx-ikb-btn:focus-visible {
+  outline: 2px solid var(--tg-lg-check);
+  outline-offset: 2px;
+}
+.vx-ikb-btn.is-busy {
+  cursor: progress;
+}
+.vx-ikb-btn.is-busy .vx-ikb-txt {
+  opacity: .4;
+}
+.vx-ikb-btn.is-copied {
+  background: var(--tg-lg-press);
+}
+.vx-ikb-btn.is-copied .vx-ikb-ico {
+  display: none;
+}
+.vx-ikb-txt {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.vx-ikb-ico {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--tg-lg-text2);
+  opacity: .9;
+  pointer-events: none;
+}
+.vx-ikb-ico .icon,
+.vx-ikb-ico svg {
+  width: 12px;
+  height: 12px;
+}
+.vx-ikb-ok {
+  position: absolute;
+  top: 2px;
+  right: 6px;
+  color: var(--tg-lg-check);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  pointer-events: none;
+}
+.vx-ikb-ok[hidden] {
+  display: none;
+}
+.vx-ikb-spin {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--tg-r-pill, 999px);
+  border: 2px solid var(--tg-lg-text2);
+  border-top-color: var(--tg-lg-text);
+  animation: vx-ikb-spin .7s linear infinite;
+  pointer-events: none;
+}
+.vx-ikb-spin[hidden] {
+  display: none;
+}
+@keyframes vx-ikb-spin {
+  to { transform: rotate(360deg); }
+}
+.vx-ikb-enter {
+  animation: vx-ikb-enter .22s ease-out;
+}
+@keyframes vx-ikb-enter {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+.bubble.vx-msg-updated {
+  animation: vx-msg-updated .36s ease;
+}
+@keyframes vx-msg-updated {
+  0% { opacity: .55; }
+  100% { opacity: 1; }
+}
+.msg.vx-msg-leaving {
+  animation: vx-msg-leaving .16s ease forwards;
+  pointer-events: none;
+}
+@keyframes vx-msg-leaving {
+  to { opacity: 0; transform: scale(.97); }
+}
+
+/* ── Glass consent / alert dialog ── */
+.vx-tg-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1950;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--tg-scrim, var(--tg-lg-press));
+  direction: rtl;
+}
+.vx-tg-dialog {
+  width: min(100%, 380px);
+  max-height: 88dvh;
+  overflow: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: var(--tg-r-22, 22px);
+  border: 1px solid var(--tg-lg-sheet-edge);
+  background: var(--tg-lg-sheet-bg);
+  box-shadow: var(--tg-glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  color: var(--tg-lg-text);
+  font-family: Vazirmatn, Tahoma, system-ui, sans-serif;
+}
+.vx-tg-dialog-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.6;
+}
+.vx-tg-dialog-lead {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.vx-tg-dialog-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--tg-lg-text2);
+  direction: ltr;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.vx-tg-dialog-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+.vx-tg-dialog-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: var(--tg-r-14, 14px);
+  border: 1px solid var(--tg-lg-edge);
+  background: var(--tg-lg-control);
+  color: var(--tg-lg-text);
+  font-family: Vazirmatn, Tahoma, system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform .12s var(--ease, ease), background-color .15s var(--ease, ease);
+}
+.vx-tg-dialog-btn:hover {
+  background: var(--tg-lg-press);
+}
+.vx-tg-dialog-btn:active {
+  transform: scale(.97);
+}
+.vx-tg-dialog-btn:focus-visible {
+  outline: 2px solid var(--tg-lg-check);
+  outline-offset: 2px;
+}
+.vx-tg-dialog-btn.is-primary {
+  background: var(--tg-lg-badge-bg);
+  color: var(--tg-lg-badge-fg);
+}
+.vx-tg-dialog-btn.is-primary:hover,
+.vx-tg-dialog-btn.is-primary:active {
+  background: var(--tg-lg-badge-bg);
+  opacity: .88;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vx-ikb-btn,
+  .vx-tg-dialog-btn {
+    transition: none;
+  }
+  .vx-ikb-btn:active,
+  .vx-tg-dialog-btn:active {
+    transform: none;
+  }
+  .vx-ikb-spin {
+    animation: none;
+  }
+  .vx-ikb-enter,
+  .bubble.vx-msg-updated,
+  .msg.vx-msg-leaving {
+    animation: none;
+  }
+}

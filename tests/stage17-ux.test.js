@@ -132,8 +132,8 @@ test('stage17 item 3: reply quote summarises 2 lines or a media label, jumping h
   assert.ok(css.includes('@keyframes replyJumpGlow') && css.includes('75% { box-shadow:'), 'highlight holds for most of the duration');
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=341') && html.includes('style.css?v=236'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=341') && sw.includes('/style.css?v=236') && sw.includes('vortex-v512'), 'SW shell matches');
+  assert.ok(html.includes('app.js?v=342') && html.includes('style.css?v=236'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=342') && sw.includes('/style.css?v=236') && sw.includes('vortex-v513'), 'SW shell matches');
 });
 
 test('stage17 item 4: long-press lifts the message, dims/blurs the background, reaction bar above and action menu below with edge detection', () => {
@@ -175,8 +175,8 @@ test('stage17 item 4: long-press lifts the message, dims/blurs the background, r
 
   const html = read('public/index.html');
   const sw = read('public/sw.js');
-  assert.ok(html.includes('app.js?v=341') && html.includes('style.css?v=236'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=341') && sw.includes('/style.css?v=236') && sw.includes('vortex-v512'), 'SW bumped');
+  assert.ok(html.includes('app.js?v=342') && html.includes('style.css?v=236'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=342') && sw.includes('/style.css?v=236') && sw.includes('vortex-v513'), 'SW bumped');
 });
 
 test('stage17 item 5: mobile search hides keyboard hints, opens preview via long-press or «پیش‌نمایش», and gives results full height', () => {
@@ -211,8 +211,8 @@ test('stage17 item 5: mobile search hides keyboard hints, opens preview via long
   assert.ok(/\.vx-palette\.vx-pv-open \.vx-palette-preview\s*\{[\s\S]*display:\s*flex;[\s\S]*position:\s*absolute;[\s\S]*bottom:\s*0/.test(css), 'preview opens as bottom overlay sheet on mobile');
   assert.ok(/\.vx-palette-pvbtn\s*\{\s*display:\s*inline-flex;\s*\}/.test(css), 'preview button shown on mobile');
 
-  assert.ok(html.includes('app.js?v=341') && html.includes('shell.css?v=36'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=341') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v512'), 'SW bumped');
+  assert.ok(html.includes('app.js?v=342') && html.includes('shell.css?v=36'), 'assets bumped');
+  assert.ok(sw.includes('/app.js?v=342') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v513'), 'SW bumped');
 });
 
 test('stage17 item 6: reaction chips wrap inside the message without overlapping the next bubble; group avatars fit their gutter and stay inside the viewport', () => {
@@ -248,7 +248,7 @@ test('stage17 item 6: reaction chips wrap inside the message without overlapping
   assert.ok(app.includes("wrap.appendChild(reactionsEl(m));") && app.includes("if (hasReactions) wrap.appendChild(reactionsEl(m));"), 'reaction row lives in normal flow after the bubble, before the next message');
 
   assert.ok(html.includes('style.css?v=236') && html.includes('tg/telegram-parity.css?v=35'), 'assets bumped');
-  assert.ok(sw.includes('/style.css?v=236') && sw.includes('/tg/telegram-parity.css?v=35') && sw.includes('vortex-v512'), 'SW bumped');
+  assert.ok(sw.includes('/style.css?v=236') && sw.includes('/tg/telegram-parity.css?v=35') && sw.includes('vortex-v513'), 'SW bumped');
 });
 
 test('stage17 item 7: bot card renderer, mini-apps and creator page are wired in the shell with bumped cache versions', () => {
@@ -256,11 +256,11 @@ test('stage17 item 7: bot card renderer, mini-apps and creator page are wired in
   const sw = read('public/sw.js');
   const app = read('public/app.js');
 
-  assert.ok(html.includes('tg/bot-cards.css?v=2'), 'bot card stylesheet included');
-  assert.ok(html.includes('bot-cards.js?v=2'), 'bot card renderer included');
-  assert.ok(html.includes('app.js?v=341'), 'app.js version bumped');
-  assert.ok(sw.includes('/tg/bot-cards.css?v=2') && sw.includes('/bot-cards.js?v=2'), 'SW shell includes card assets');
-  assert.ok(sw.includes('/app.js?v=341') && sw.includes('vortex-v512'), 'SW cache bumped');
+  assert.ok(html.includes('tg/bot-cards.css?v=3'), 'bot card stylesheet included');
+  assert.ok(html.includes('bot-cards.js?v=3'), 'bot card renderer included');
+  assert.ok(html.includes('app.js?v=342'), 'app.js version bumped');
+  assert.ok(sw.includes('/tg/bot-cards.css?v=3') && sw.includes('/bot-cards.js?v=3'), 'SW shell includes card assets');
+  assert.ok(sw.includes('/app.js?v=342') && sw.includes('vortex-v513'), 'SW cache bumped');
   for (const f of ['mini-app.css', 'mini-app.js', 'poll.html', 'poll.js', 'expense.html', 'expense.js', 'calendar.html', 'calendar.js']) {
     assert.ok(fs.existsSync(path.join(ROOT, 'public', 'mini-apps', f)), 'mini-app asset exists: ' + f);
     if (f.endsWith('.css') || f.endsWith('.js')) assert.ok(sw.includes('/mini-apps/' + f), 'SW shell includes /mini-apps/' + f);

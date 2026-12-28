@@ -2356,6 +2356,7 @@ function handleWS(d) {
       break;
     }
     case 'message-updated': updateMessage(d); try { if (window.VXThreads && window.VXThreads.onMessageUpdated) window.VXThreads.onMessageUpdated(d); } catch (e) {} scheduleRoomsPersist(); break;
+    case 'callback-answer': try { window.dispatchEvent(new CustomEvent('vx-callback-answer', { detail: d })); } catch (e) {} break;
     case 'message-edited': {
       const rr = state.rooms[d.roomId]; if (rr) { const mm = rr.messages.find((x) => x.id === d.id); if (mm) { mm.content = d.content; mm.edited = true; if (Array.isArray(d.edits)) mm.edits = d.edits; } scheduleChatListRefresh(120); }
       const el = document.querySelector('[data-id="' + d.id + '"] .msg-body');
@@ -2375,7 +2376,14 @@ function handleWS(d) {
         if (_selectedMsgs.size === 0) exitSelectMode();
         else renderSelectBar();
       }
-      const el = document.querySelector('[data-id="' + d.id + '"]'); if (el) el.remove(); renderPinBar();
+      const el = document.querySelector('[data-id="' + d.id + '"]');
+      if (el) {
+        let _reduce = false;
+        try { _reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
+        if (_reduce) el.remove();
+        else { el.classList.add('vx-msg-leaving'); setTimeout(() => { try { el.remove(); } catch (e) {} if (d.roomId === state.room) updateMessagesEmpty(); }, 170); }
+      }
+      renderPinBar();
       if (d.roomId === state.room) updateMessagesEmpty();
       const rr = state.rooms[d.roomId]; if (rr) { rr.messages = rr.messages.filter((m) => m.id !== d.id); rr.last = rr.messages[rr.messages.length - 1] || null; scheduleChatListRefresh(120); scheduleRoomsPersist(); }
       refreshDeletedRefs(d.id);
@@ -4273,6 +4281,13 @@ function renderMessagesBatch(messages) {
     bubble.appendChild(meta);
     applyReplyBadge(wrap, m, rmap);
     wrap.appendChild(bubble);
+    /* Stage 18 phase 1: inline keyboard sits outside the bubble, directly below it. */
+    try {
+      if (window.VXBotCards && typeof window.VXBotCards.renderInlineKeyboard === 'function') {
+        const kbNode = window.VXBotCards.renderInlineKeyboard(m);
+        if (kbNode) wrap.appendChild(kbNode);
+      }
+    } catch (e) {}
     const hasReactions = (m.reactions && typeof m.reactions === 'object' && !Array.isArray(m.reactions) && Object.keys(m.reactions).some((k) => (Array.isArray(m.reactions[k]) ? m.reactions[k].length > 0 : !!m.reactions[k])));
     if (hasReactions) wrap.appendChild(reactionsEl(m));
     const actions = document.createElement('div'); actions.className = 'msg-actions';
@@ -8769,6 +8784,48 @@ function updateMessage(d) {
     const m2 = arr && arr.messages.find((x) => x.id === d.id);
     if (m2) { m2.card = d.card; if (!m2.roomId) m2.roomId = d.roomId; }
     if (window.VXBotCards && window.VXBotCards.applyCardUpdate) window.VXBotCards.applyCardUpdate(d.id, d.roomId, d.card);
+  }
+  /* Stage 18 phase 1: live bot edits (editMessageText / editMessageReplyMarkup). */
+  if (d.botEdit && typeof d.botEdit === 'object') {
+    const arr = d.roomId && state.rooms[d.roomId];
+    const m2 = arr && arr.messages && arr.messages.find((x) => x.id === d.id);
+    if (m2) {
+      if (typeof d.botEdit.content === 'string') m2.content = d.botEdit.content;
+      if (d.botEdit.edited !== undefined) m2.edited = !!d.botEdit.edited;
+      if (d.botEdit.editedAt !== undefined) m2.editedAt = d.botEdit.editedAt;
+      if (d.botEdit.replyMarkup !== undefined) {
+        if (d.botEdit.replyMarkup) m2.replyMarkup = d.botEdit.replyMarkup;
+        else delete m2.replyMarkup;
+      }
+    }
+    if (typeof d.botEdit.content === 'string') {
+      const wrapEl = document.querySelector('[data-id="' + d.id + '"]');
+      const bubbleEl = wrapEl && wrapEl.querySelector(':scope > .bubble');
+      const bodyEl = bubbleEl && bubbleEl.querySelector('.msg-body');
+      if (bodyEl) {
+        try { bodyEl.innerHTML = formatText(d.botEdit.content); } catch (e) { bodyEl.textContent = d.botEdit.content; }
+        applyIcons(bodyEl);
+        if (d.botEdit.edited) {
+          const t = document.createElement('span');
+          t.className = 'msg-edited';
+          t.textContent = ' (ویرایش شد)';
+          bodyEl.appendChild(t);
+        }
+      }
+      if (d.botEdit.edited && bubbleEl) {
+        const meta = bubbleEl.querySelector('.msg-meta');
+        if (meta && !meta.querySelector('.msg-ed')) {
+          const ed = document.createElement('span');
+          ed.className = 'msg-ed';
+          ed.textContent = 'ویرایش‌شده';
+          meta.insertBefore(ed, meta.firstChild);
+        }
+      }
+    }
+    if (window.VXBotCards && typeof window.VXBotCards.applyInlineBotUpdate === 'function') {
+      window.VXBotCards.applyInlineBotUpdate(d.id, d.roomId, d.botEdit);
+    }
+    if (typeof d.botEdit.content === 'string') { try { scheduleChatListRefresh(120); } catch (e) {} }
   }
   luc();
   if (prevFocusEl && document.body.contains(prevFocusEl)) prevFocusEl.focus();

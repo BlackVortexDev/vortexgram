@@ -76,6 +76,17 @@ const LIMITS = {
   commandNameMax: 32,
   commandDescMax: 80,
   updateQueueMax: 100,
+  // inline keyboards + bot messages (Stage 18 phase 1)
+  botMessageTextMax: 4096,
+  inlineMarkupBytesMax: 32 * 1024,
+  inlineRowsMax: 100,
+  inlineButtonsMax: 100,
+  inlineButtonsPerRowMax: 8,
+  inlineButtonTextMax: 64,
+  inlineCallbackDataBytesMax: 64,
+  inlineUrlMax: 1024,
+  inlineCopyTextBytesMax: 256,
+  inlineInlineQueryMax: 64,
 };
 
 // Mini-apps bundled with the client. Webapp buttons may only reference these;
@@ -538,6 +549,151 @@ function validateCard(input) {
   return { ok: true, card };
 }
 
+// ---------------------------------------------------------------------------
+// Inline keyboard markup (Stage 18 phase 1)
+// ---------------------------------------------------------------------------
+const INLINE_ACTION_KEYS = [
+  'callback_data', 'url', 'web_app', 'switch_inline_query',
+  'switch_inline_query_current_chat', 'copy_text', 'login_url',
+];
+
+/**
+ * Validate + normalize a Telegram-style InlineKeyboardMarkup.
+ * Returns { ok:true, markup } or { ok:false, status, error }.
+ *
+ * Hard limits: 8 buttons per row, 100 buttons per message, 64-byte
+ * callback_data, http(s)-only URLs, bundled mini-apps only, 32 KiB markup cap.
+ * Output contains allow-listed fields only; callback_data stays server-side and
+ * is stripped by publicInlineMarkup() before any message is sent to clients.
+ */
+function validateReplyMarkup(input, { allowEmpty = false } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, status: 400, error: 'reply_markup نامعتبر است (باید شامل inline_keyboard باشد)' };
+  }
+  const rawRows = input.inline_keyboard;
+  if (!Array.isArray(rawRows)) {
+    return { ok: false, status: 400, error: 'فقط inline_keyboard پشتیبانی می‌شود' };
+  }
+  if (allowEmpty && rawRows.length === 0) return { ok: true, markup: { inline_keyboard: [] } };
+  if (rawRows.length > LIMITS.inlineRowsMax) {
+    return { ok: false, status: 400, error: 'تعداد ردیف‌های صفحه‌کلید بیش از حد مجاز است' };
+  }
+  const rows = [];
+  let total = 0;
+  for (const rawRow of rawRows) {
+    if (!Array.isArray(rawRow)) return { ok: false, status: 400, error: 'هر ردیف صفحه‌کلید باید آرایه باشد' };
+    if (!rawRow.length) continue;
+    if (rawRow.length > LIMITS.inlineButtonsPerRowMax) {
+      return { ok: false, status: 400, error: 'حداکثر ' + LIMITS.inlineButtonsPerRowMax + ' دکمه در هر ردیف مجاز است' };
+    }
+    const row = [];
+    for (const rb of rawRow) {
+      if (!rb || typeof rb !== 'object' || Array.isArray(rb)) {
+        return { ok: false, status: 400, error: 'دکمهٔ صفحه‌کلید نامعتبر است' };
+      }
+      const text = cleanLine(stripMarkup(rb.text), 0);
+      if (!text) return { ok: false, status: 400, error: 'متن دکمه الزامی است' };
+      if (text.length > LIMITS.inlineButtonTextMax) {
+        return { ok: false, status: 400, error: 'متن دکمه حداکثر ' + LIMITS.inlineButtonTextMax + ' کاراکتر است' };
+      }
+      const present = INLINE_ACTION_KEYS.filter((k) => rb[k] !== undefined && rb[k] !== null);
+      if (present.length !== 1) {
+        return { ok: false, status: 400, error: 'هر دکمه باید دقیقاً یک نوع عمل داشته باشد' };
+      }
+      const kind = present[0];
+      const out = { text };
+      if (kind === 'callback_data') {
+        if (typeof rb.callback_data !== 'string') return { ok: false, status: 400, error: 'callback_data باید رشته باشد' };
+        // Opaque token: strip control/bidi characters, keep payload as-is.
+        const data = String(rb.callback_data).replace(CONTROL_RE, '').replace(BIDI_RE, '');
+        if (!data) return { ok: false, status: 400, error: 'callback_data نمی‌تواند خالی باشد' };
+        if (Buffer.byteLength(data, 'utf8') > LIMITS.inlineCallbackDataBytesMax) {
+          return { ok: false, status: 400, error: 'callback_data حداکثر ' + LIMITS.inlineCallbackDataBytesMax + ' بایت است' };
+        }
+        out.callback_data = data;
+      } else if (kind === 'url' || kind === 'login_url') {
+        const rawUrl = kind === 'url'
+          ? rb.url
+          : (rb.login_url && typeof rb.login_url === 'object' && !Array.isArray(rb.login_url) ? rb.login_url.url : null);
+        const u = safePublicUrl(rawUrl, { maxLen: LIMITS.inlineUrlMax });
+        if (!u || u.error) return { ok: false, status: 400, error: 'لینک دکمه نامعتبر است: ' + ((u && u.error) || '') };
+        if (kind === 'url') out.url = u.toString();
+        else out.login_url = { url: u.toString() };
+      } else if (kind === 'web_app') {
+        const w = rb.web_app && typeof rb.web_app === 'object' && !Array.isArray(rb.web_app) ? rb.web_app : {};
+        let app = cleanLine(w.app, 24).toLowerCase();
+        if (!app && typeof w.url === 'string') {
+          const m = /^\/mini-apps\/([a-z0-9_-]+)\.html(?:[?#].*)?$/i.exec(w.url.trim());
+          if (m) app = m[1].toLowerCase();
+        }
+        if (!MINI_APPS.has(app)) {
+          return { ok: false, status: 400, error: 'فقط مینی‌اپ‌های داخلی مجازند (poll، expense، calendar)' };
+        }
+        out.web_app = { app, url: '/mini-apps/' + app + '.html' };
+      } else if (kind === 'copy_text') {
+        const ct = rb.copy_text && typeof rb.copy_text === 'object' && !Array.isArray(rb.copy_text) ? rb.copy_text : {};
+        const raw = ct.text === undefined || ct.text === null ? '' : String(ct.text);
+        const val = cleanText(raw, 0);
+        if (!val) return { ok: false, status: 400, error: 'متن کپی نمی‌تواند خالی باشد' };
+        if (Buffer.byteLength(val, 'utf8') > LIMITS.inlineCopyTextBytesMax) {
+          return { ok: false, status: 400, error: 'متن کپی حداکثر ' + LIMITS.inlineCopyTextBytesMax + ' بایت است' };
+        }
+        out.copy_text = { text: val };
+      } else {
+        if (typeof rb[kind] !== 'string') return { ok: false, status: 400, error: kind + ' باید رشته باشد' };
+        const q = cleanLine(rb[kind], LIMITS.inlineInlineQueryMax * 2);
+        if (q.length > LIMITS.inlineInlineQueryMax) {
+          return { ok: false, status: 400, error: 'متن جست‌وجوی اینلاین حداکثر ' + LIMITS.inlineInlineQueryMax + ' کاراکتر است' };
+        }
+        out[kind] = q;
+      }
+      row.push(out);
+      total++;
+    }
+    rows.push(row);
+  }
+  if (allowEmpty && !rows.length) return { ok: true, markup: { inline_keyboard: [] } };
+  if (!rows.length || !total) return { ok: false, status: 400, error: 'صفحه‌کلید خالی است' };
+  if (total > LIMITS.inlineButtonsMax) {
+    return { ok: false, status: 400, error: 'حداکثر ' + LIMITS.inlineButtonsMax + ' دکمه در هر پیام مجاز است' };
+  }
+  const markup = { inline_keyboard: rows };
+  if (Buffer.byteLength(JSON.stringify(markup), 'utf8') > LIMITS.inlineMarkupBytesMax) {
+    return { ok: false, status: 400, error: 'حجم صفحه‌کلید از حد مجاز بیشتر است' };
+  }
+  return { ok: true, markup };
+}
+
+/**
+ * Per-viewer projection of an inline keyboard: removes raw callback_data (the
+ * client only knows "this is a callback button"; the server binds the payload
+ * to message + bot when tapped) and keeps the other action payloads.
+ */
+function publicInlineMarkup(markup) {
+  if (!markup || typeof markup !== 'object' || !Array.isArray(markup.inline_keyboard)) return null;
+  const rows = [];
+  for (const row of markup.inline_keyboard) {
+    if (!Array.isArray(row)) continue;
+    const outRow = [];
+    for (const b of row) {
+      if (!b || typeof b !== 'object') continue;
+      const o = { text: String(b.text || '') };
+      if (b.callback_data !== undefined) o.callback = true;
+      else if (b.url !== undefined) o.url = b.url;
+      else if (b.web_app && b.web_app.app) o.web_app = { app: b.web_app.app };
+      else if (b.switch_inline_query !== undefined) o.switch_inline_query = b.switch_inline_query;
+      else if (b.switch_inline_query_current_chat !== undefined) o.switch_inline_query_current_chat = b.switch_inline_query_current_chat;
+      else if (b.copy_text && typeof b.copy_text.text === 'string') o.copy_text = { text: b.copy_text.text };
+      else if (b.login_url && b.login_url.url) o.login_url = { url: b.login_url.url };
+      else continue;
+      outRow.push(o);
+    }
+    if (outRow.length) rows.push(outRow);
+  }
+  if (!rows.length) return null;
+  return { inline_keyboard: rows };
+}
+
 /** Validate command settings for the creator page. Returns cleaned list. */
 function validateCommands(list) {
   const out = [];
@@ -701,6 +857,8 @@ module.exports = {
   CARD_BUTTON_TYPES,
   CARD_FORM_TYPES,
   validateCard,
+  validateReplyMarkup,
+  publicInlineMarkup,
   validateCommands,
   validateFormValues,
   sanitizeWebappData,
