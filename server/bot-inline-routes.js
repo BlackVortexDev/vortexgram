@@ -19,6 +19,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const botFormat = require('./bot-format');
 
 const CALLBACK_TTL_MS = 60 * 1000;
 const CALLBACK_KEEP_MS = 4 * CALLBACK_TTL_MS;
@@ -119,6 +120,27 @@ function registerBotInlineRoutes(app, deps) {
     return { text };
   }
 
+  /* Telegram-style formatting: plain text keeps the legacy sanitizer; HTML /
+     MarkdownV2 / Markdown are parsed into plain text + safe entities (never
+     arbitrary markup) with strict validation and reserved-character errors. */
+  function parseBotTextField(raw, max, label, rawMode) {
+    if (typeof raw !== 'string') return { error: label + ' باید رشته باشد' };
+    const mode = botFormat.normalizeParseMode(rawMode);
+    if (mode === null) return { error: 'parse_mode باید HTML، MarkdownV2 یا Markdown باشد' };
+    if (!mode) {
+      const tv = readText(raw, max, label);
+      if (tv.error) return tv;
+      return { text: tv.text, entities: [] };
+    }
+    const parsed = botFormat.parseFormatting(raw, mode, max);
+    if (!parsed.ok) return { error: parsed.error };
+    if (!parsed.text.trim()) return { error: label + ' نمی‌تواند خالی باشد' };
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(parsed.text)) {
+      return { error: label + ' شامل نویسه‌های کنترلی غیرمجاز است' };
+    }
+    return { text: parsed.text, entities: parsed.entities };
+  }
+
   function nextBotMsgId() {
     const db = getDb();
     db.botMsgSeq = (Number(db.botMsgSeq) || 0) + 1;
@@ -158,7 +180,8 @@ function registerBotInlineRoutes(app, deps) {
     }
     const body = req.body || {};
     const rawText = body.text !== undefined ? body.text : body.message;
-    const tv = readText(rawText, L.botMessageTextMax, 'متن پیام');
+    const rawMode = body.parse_mode !== undefined ? body.parse_mode : body.parseMode;
+    const tv = parseBotTextField(rawText, L.botMessageTextMax, 'متن پیام', rawMode);
     if (tv.error) return res.status(400).json({ error: tv.error });
 
     let replyMarkup = null;
@@ -196,6 +219,7 @@ function registerBotInlineRoutes(app, deps) {
       botMsgId: nextBotMsgId(),
     };
     if (replyMarkup) msg.replyMarkup = replyMarkup;
+    if (tv.entities.length) msg.entities = tv.entities;
     if (!db.messages[roomId]) db.messages[roomId] = [];
     db.messages[roomId].push(msg);
     const cap = historyLimit || 500;
@@ -203,7 +227,7 @@ function registerBotInlineRoutes(app, deps) {
     saveDB();
     broadcast({ type: 'message', message: msg });
 
-    const result = { messageId: msg.id, botMessageId: msg.botMsgId, roomId, time: now };
+    const result = { messageId: msg.id, botMessageId: msg.botMsgId, roomId, time: now, text: tv.text, entities: tv.entities };
     if (idempotencyKey && botIdempotency) botIdempotency.set(bot.username, idempotencyKey, result);
     res.status(201).json({ ok: true, ...result });
   });
@@ -222,7 +246,8 @@ function registerBotInlineRoutes(app, deps) {
     const m = found.msg;
     if (m.kind !== 'text') return res.status(400).json({ error: 'فقط پیام‌های متنی ربات قابل ویرایش هستند' });
 
-    const tv = readText(body.text, L.botMessageTextMax, 'متن پیام');
+    const rawMode = body.parse_mode !== undefined ? body.parse_mode : body.parseMode;
+    const tv = parseBotTextField(body.text, L.botMessageTextMax, 'متن پیام', rawMode);
     if (tv.error) return res.status(400).json({ error: tv.error });
 
     const hasMarkupKey = body.reply_markup !== undefined || body.replyMarkup !== undefined;
@@ -233,13 +258,15 @@ function registerBotInlineRoutes(app, deps) {
       if (!mv.ok) return res.status(mv.status || 400).json({ error: mv.error });
       nextMarkup = mv.markup;
     }
-    const contentChanged = tv.text !== m.content;
+    const contentChanged = tv.text !== m.content || JSON.stringify(tv.entities || []) !== JSON.stringify(m.entities || []);
     const markupChanged = JSON.stringify(nextMarkup || null) !== JSON.stringify(m.replyMarkup || null);
     if (!contentChanged && !markupChanged) return res.status(400).json({ error: 'پیام تغییری نکرده است' });
 
     const now = Date.now();
     if (contentChanged) {
       m.content = tv.text;
+      if (tv.entities.length) m.entities = tv.entities;
+      else delete m.entities;
       m.edited = true;
       m.editedAt = now;
     }
@@ -250,12 +277,13 @@ function registerBotInlineRoutes(app, deps) {
     saveDB();
     const botEdit = {
       content: m.content,
+      entities: m.entities || null,
       edited: !!m.edited,
       editedAt: m.editedAt || null,
       replyMarkup: m.replyMarkup ? bots.publicReplyMarkup(m.replyMarkup) : null,
     };
     broadcast({ type: 'message-updated', roomId, id: m.id, botEdit });
-    res.json({ ok: true, messageId: m.id, botMessageId: m.botMsgId || null });
+    res.json({ ok: true, messageId: m.id, botMessageId: m.botMsgId || null, text: m.content, entities: m.entities || [] });
   });
 
   app.post('/api/bot/editMessageReplyMarkup', botAuth, (req, res) => {
@@ -451,7 +479,7 @@ function registerBotInlineRoutes(app, deps) {
       username: bot.username,
       can_join_groups: prof.allowGroups !== false,
       can_read_all_group_messages: prof.groupPrivacy === false,
-      supports_inline_queries: false,
+      supports_inline_queries: true,
     });
   });
 

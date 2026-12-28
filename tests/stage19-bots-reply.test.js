@@ -711,10 +711,10 @@ test('stage19 ph2 static: client files are DOM-built, assets bumped, CSS token-o
   // index.html + sw.js asset versions and hooks
   assert.ok(html.includes('id="composer-bot-menu"') && html.includes('id="composer-kb-toggle"'), 'composer buttons present');
   assert.ok(html.includes('tg/bot-reply.js?v=2'), 'bot-reply script included');
-  assert.ok(html.includes('tg/bot-cards.css?v=6') && html.includes('bot-cards.js?v=5'), 'bot assets bumped');
-  assert.ok(html.includes('app.js?v=344') && html.includes('tg/bot-info.js?v=21') && html.includes('icons.js?v=104'), 'client assets bumped');
-  assert.ok(sw.includes("vortex-v516"), 'SW cache bumped');
-  for (const asset of ['/tg/bot-reply.js?v=2', '/tg/bot-cards.css?v=6', '/bot-cards.js?v=5', '/tg/bot-info.js?v=21', '/app.js?v=344', '/icons.js?v=104']) {
+  assert.ok(html.includes('tg/bot-cards.css?v=7') && html.includes('bot-cards.js?v=5'), 'bot assets bumped');
+  assert.ok(html.includes('app.js?v=345') && html.includes('tg/bot-info.js?v=21') && html.includes('icons.js?v=104'), 'client assets bumped');
+  assert.ok(sw.includes("vortex-v517"), 'SW cache bumped');
+  for (const asset of ['/tg/bot-reply.js?v=2', '/tg/bot-cards.css?v=7', '/bot-cards.js?v=5', '/tg/bot-info.js?v=21', '/app.js?v=345', '/icons.js?v=104']) {
     assert.ok(sw.includes(asset), 'SW shell includes ' + asset);
   }
   assert.ok(app.includes('vx-bot-deeplink') && app.includes('_deepBot') && app.includes('VXBotInfo.open'), 'deep link handling in app.js');
@@ -726,7 +726,9 @@ test('stage19 ph2 static: client files are DOM-built, assets bumped, CSS token-o
   // Phase 2 CSS block: token-only colours, touch targets, focus, reduced motion
   const marker = css.indexOf('Stage 19 (Phase 2)');
   assert.ok(marker > 0, 'Stage 19 CSS block present');
-  const block = css.slice(marker);
+  // Scope to the Phase 2 block only: later stages append their own CSS.
+  const nextStage = css.indexOf('Stage 20 phase 3', marker);
+  const block = css.slice(marker, nextStage > 0 ? nextStage : undefined);
   for (const sel of ['#reply-kb.vx-rkb', '.vx-rkb-row', '.vx-rkb-btn', '.vx-botp-cta', '.vx-botp-act', '.vx-botp-cmd', '#mention-pop .vx-cmd-item', '.vx-cmd-av']) {
     assert.ok(block.includes(sel), 'CSS has ' + sel);
   }

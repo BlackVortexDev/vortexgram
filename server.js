@@ -23,6 +23,7 @@ const bots = require('./server/bots');
 const botWebhook = require('./server/bot-webhook');
 const { registerBotCardRoutes } = require('./server/bot-card-routes');
 const { registerBotInlineRoutes } = require('./server/bot-inline-routes');
+const { registerBotPhase3Routes } = require('./server/bot-phase3-routes');
 const botChannels = require('./server/bot-channels');
 const entitlements = require('./server/entitlements');
 /* سقف‌های عددی از لایهٔ واحد entitlements خوانده می‌شوند؛ عدد پیش‌فرض فقط
@@ -282,7 +283,7 @@ function botProfileOf(username, { create = false } = {}) {
   const all = botProfiles();
   let p = all[username];
   if ((!p || typeof p !== 'object' || Array.isArray(p)) && create) {
-    p = { owner: null, commands: [], commandScopes: {}, shortDescription: '', description: '', menuButton: null, groupPrivacy: true, allowGroups: true, webhookUrl: null, webhookSecret: null, createdAt: Date.now(), updatedAt: Date.now() };
+    p = { owner: null, commands: [], commandScopes: {}, shortDescription: '', description: '', menuButton: null, groupPrivacy: true, allowGroups: true, webhookUrl: null, webhookSecret: null, webhookSecretToken: null, createdAt: Date.now(), updatedAt: Date.now() };
     all[username] = p;
   }
   return p && typeof p === 'object' && !Array.isArray(p) ? p : null;
@@ -9286,6 +9287,30 @@ registerBotInlineRoutes(app, {
   markBotStopped,
   resolveBotCommands,
   normalizeCommandsList,
+});
+
+// ---------- Stage 20 phase 3: formatting/media/inline mode/Bot API facade ----------
+registerBotPhase3Routes(app, {
+  bots,
+  getDb: () => db,
+  saveDB,
+  broadcast,
+  notifyUser,
+  auth,
+  botAuth,
+  authRateOk,
+  canAccess,
+  findMsg,
+  findGroup,
+  memberOf,
+  isGroupAdmin,
+  enqueueBotUpdate,
+  botUpdateQueue,
+  historyLimit: HISTORY_LIMIT,
+  botProfileOf,
+  botApiKeys,
+  uploadDir: UPLOAD_DIR,
+  durableUpload,
 });
 
 // ---------- وضعیت چت‌ها: بایگانی / سنجاق ----------

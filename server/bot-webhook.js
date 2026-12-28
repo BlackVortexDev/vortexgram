@@ -27,6 +27,9 @@ function buildRequest(profile, update) {
     'X-Vortex-Event': String((update && update.type) || 'update').slice(0, 40),
   };
   if (profile && profile.webhookSecret) headers['X-Vortex-Signature'] = signature(profile.webhookSecret, body);
+  /* Telegram-compatible secret token: echoed verbatim so receivers can check
+     it without knowing the HMAC scheme. Never sent on redirects by fetchPublicUrl? */
+  if (profile && profile.webhookSecretToken) headers['X-Telegram-Bot-Api-Secret-Token'] = String(profile.webhookSecretToken);
   return {
     url: String(profile && profile.webhookUrl || ''),
     method: 'POST',

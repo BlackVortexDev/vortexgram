@@ -202,9 +202,11 @@ function registerBotCardRoutes(app, deps) {
       if (raw === null || String(raw).trim() === '') {
         prof.webhookUrl = null;
         prof.webhookSecret = null;
+        prof.webhookSecretToken = null;
       } else {
         const u = bots.safePublicUrl(String(raw), { maxLen: bots.LIMITS.webhookUrlMax });
         if (!u || u.error) return res.status(400).json({ error: 'آدرس وب‌هوک نامعتبر است: ' + ((u && u.error) || '') });
+        if (u.protocol !== 'https:') return res.status(400).json({ error: 'آدرس وب‌هوک باید با https:// شروع شود' });
         prof.webhookUrl = u.toString();
         if (!prof.webhookSecret) prof.webhookSecret = crypto.randomBytes(24).toString('hex');
       }
@@ -366,22 +368,32 @@ function registerBotCardRoutes(app, deps) {
     if (raw === null || raw === undefined || String(raw).trim() === '') {
       prof.webhookUrl = null;
       prof.webhookSecret = null;
+      prof.webhookSecretToken = null;
       prof.updatedAt = Date.now();
       saveDB();
       return res.json({ ok: true, webhookConfigured: false, webhookUrl: null });
     }
     const u = bots.safePublicUrl(String(raw), { maxLen: bots.LIMITS.webhookUrlMax });
     if (!u || u.error) return res.status(400).json({ error: 'آدرس وب‌هوک نامعتبر است: ' + ((u && u.error) || '') });
+    if (u.protocol !== 'https:') return res.status(400).json({ error: 'آدرس وب‌هوک باید با https:// شروع شود' });
     let secret = null;
     if (body.secret !== undefined && body.secret !== null && String(body.secret).trim() !== '') {
       secret = bots.cleanLine(body.secret, 128);
       if (secret.length < 8) return res.status(400).json({ error: 'کلید امضای وب‌هوک حداقل ۸ کاراکتر' });
     }
+    const rawSecretToken = body.secret_token !== undefined ? body.secret_token : body.secretToken;
+    if (rawSecretToken !== undefined && rawSecretToken !== null && String(rawSecretToken) !== '') {
+      const st = String(rawSecretToken);
+      if (!/^[A-Za-z0-9_-]{1,256}$/.test(st)) {
+        return res.status(400).json({ error: 'secret_token فقط شامل A-Z a-z 0-9 _ - و حداکثر ۲۵۶ کاراکتر' });
+      }
+      prof.webhookSecretToken = st;
+    }
     prof.webhookUrl = u.toString();
     prof.webhookSecret = secret || prof.webhookSecret || crypto.randomBytes(24).toString('hex');
     prof.updatedAt = Date.now();
     saveDB();
-    res.json({ ok: true, webhookConfigured: true, webhookUrl: prof.webhookUrl, webhookSecret: prof.webhookSecret });
+    res.json({ ok: true, webhookConfigured: true, webhookUrl: prof.webhookUrl, webhookSecret: prof.webhookSecret, secretTokenSet: !!prof.webhookSecretToken });
   });
 
   app.post('/api/bot/getUpdates', botAuth, (req, res) => {

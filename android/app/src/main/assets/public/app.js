@@ -2388,6 +2388,7 @@ function handleWS(d) {
     }
     case 'message-updated': updateMessage(d); try { if (window.VXThreads && window.VXThreads.onMessageUpdated) window.VXThreads.onMessageUpdated(d); } catch (e) {} scheduleRoomsPersist(); break;
     case 'callback-answer': try { window.dispatchEvent(new CustomEvent('vx-callback-answer', { detail: d })); } catch (e) {} break;
+    case 'inline-query-answer': try { if (window.VXBotInlineMode && window.VXBotInlineMode.onAnswer) window.VXBotInlineMode.onAnswer(d.queryId); } catch (e) {} break;
     case 'message-edited': {
       const rr = state.rooms[d.roomId]; if (rr) { const mm = rr.messages.find((x) => x.id === d.id); if (mm) { mm.content = d.content; mm.edited = true; if (Array.isArray(d.edits)) mm.edits = d.edits; } scheduleChatListRefresh(120); }
       const el = document.querySelector('[data-id="' + d.id + '"] .msg-body');
@@ -3424,6 +3425,7 @@ $('cl-menu').onclick = () => { const open = !$('nav-sidebar').classList.contains
 /* PART 2 — conversation, messages, composer, details */
 function openRoom(rid, opts) {
   try { clearToasts(); } catch (e) {}
+  try { if (window.VXBotInlineMode && window.VXBotInlineMode.close) window.VXBotInlineMode.close(); } catch (e) {}
   closeMsgCtx();
   exitSelectMode();
   closeEmojiPop();
@@ -4952,19 +4954,29 @@ function _wrapSpoiler(m, el) {
   wrap.appendChild(veil);
   return wrap;
 }
+/* Stage 20 phase 3: captions and bot text with server-parsed entities are
+   rendered through VXBotFormat (DOM only); plain captions keep textContent. */
+function _renderCaptionNode(el, m) {
+  if (window.VXBotFormat && window.VXBotFormat.hasEntities(m)) {
+    window.VXBotFormat.render(el, m.content || '', m.entities);
+    return el;
+  }
+  el.textContent = (m && m.content) || '';
+  return el;
+}
 function _captionAbove(b, m, el) {
   if (!m || !m.captionAbove || !m.content) return;
   const cap = el.querySelector && el.querySelector('.media-cap'); if (cap) cap.remove();
-  const c = document.createElement('div'); c.className = 'media-cap above'; c.textContent = m.content;
+  const c = document.createElement('div'); c.className = 'media-cap above'; _renderCaptionNode(c, m);
   b.appendChild(c);
 }
 function bodyEl(m) {
   const b = document.createElement('div'); b.className = 'msg-body';
   if (m.kind === 'image' || m.kind === 'video' || m.kind === 'gif') { const el = mediaEl(m); _captionAbove(b, m, el); b.appendChild(_wrapSpoiler(m, el)); }
   else if (m.kind === 'album') { const el = albumEl(m); _captionAbove(b, m, el); b.appendChild(_wrapSpoiler(m, el)); }
-  else if (m.kind === 'voice') { b.appendChild(voiceEl(m)); }
-  else if (m.kind === 'audio') { b.appendChild(audioEl(m)); }
-  else if (m.kind === 'file') { b.appendChild(fileEl(m)); }
+  else if (m.kind === 'voice') { b.appendChild(voiceEl(m)); if (m.fromBot && m.content) { const c = document.createElement('div'); c.className = 'media-cap'; _renderCaptionNode(c, m); b.appendChild(c); } }
+  else if (m.kind === 'audio') { b.appendChild(audioEl(m)); if (m.fromBot && m.content) { const c = document.createElement('div'); c.className = 'media-cap'; _renderCaptionNode(c, m); b.appendChild(c); } }
+  else if (m.kind === 'file') { b.appendChild(fileEl(m)); if (m.fromBot && m.content) { const c = document.createElement('div'); c.className = 'media-cap'; _renderCaptionNode(c, m); b.appendChild(c); } }
   else if (m.kind === 'sticker') { const s = document.createElement('img'); s.className = 'sticker'; s.src = m.sticker || m.content; b.appendChild(s); }
   else if (m.kind === 'poll') { b.appendChild(pollEl(m)); }
   else if (m.kind === 'checklist') { b.appendChild(checklistEl(m)); }
@@ -4973,7 +4985,13 @@ function bodyEl(m) {
   else if (m.kind === 'system') { b.innerHTML = '<div class="sys-msg">' + ic('pin') + '<span>' + esc(m.content || '') + '</span></div>'; }
   else if (m.kind === 'doc') { b.appendChild(window.VXDocs && window.VXDocs.card ? window.VXDocs.card(m) : document.createTextNode('📄 ' + ((m.doc && m.doc.title) || m.content || 'سند'))); }
   else if (m.kind === 'card') { b.appendChild(window.VXBotCards && window.VXBotCards.render ? window.VXBotCards.render(m) : document.createTextNode('🤖 ' + (m.content || 'کارت'))); }
-  else { b.innerHTML = formatText(m.content || ''); }
+  else {
+    if (window.VXBotFormat && window.VXBotFormat.hasEntities(m)) {
+      window.VXBotFormat.render(b, m.content || '', m.entities);
+    } else {
+      b.innerHTML = formatText(m.content || '');
+    }
+  }
   if (m.edited || m.editedAt) { const t = document.createElement('span'); t.className = 'msg-edited'; t.textContent = ' (ویرایش شد)'; b.appendChild(t); }
   return b;
 }
@@ -5028,7 +5046,7 @@ function mediaEl(m) {
        خالی، پیام قابل فهم نشان داده شود. */
     d.classList.add('media-missing');
     d.textContent = m.name ? 'فایل در دسترس نیست' : 'رسانه در دسترس نیست';
-    if (m.content) { const c = document.createElement('div'); c.className = 'media-cap'; c.textContent = m.content; d.appendChild(c); }
+    if (m.content) { const c = document.createElement('div'); c.className = 'media-cap'; _renderCaptionNode(c, m); d.appendChild(c); }
     return d;
   }
   if (m.kind === 'video') {
@@ -5078,7 +5096,7 @@ function mediaEl(m) {
     warmMedia(u);
     d.appendChild(im);
   }
-  if (m.content) { const c = document.createElement('div'); c.className = 'media-cap'; c.textContent = m.content; d.appendChild(c); }
+  if (m.content) { const c = document.createElement('div'); c.className = 'media-cap'; _renderCaptionNode(c, m); d.appendChild(c); }
   return d;
 }
 /* ---------- پخش GIF: پشت‌سرهم یا فقط یک‌بار ---------- */
@@ -5188,7 +5206,7 @@ function albumEl(m) {
   const urls = m.album || m.urls || (m.src ? [m.src] : m.url ? [m.url] : []);
   d.dataset.n = String(Math.min(10, urls.length));
   /* یک آیتم ⇒ مثل یک رسانهٔ معمولی نمایش داده می‌شود، نه شبکهٔ ۱×۱ */
-  if (urls.length === 1) return mediaEl({ kind: 'image', src: urls[0], content: m.content });
+  if (urls.length === 1) return mediaEl({ kind: 'image', src: urls[0], content: m.content, entities: m.entities });
   urls.forEach((url) => {
     const item = document.createElement('div'); item.className = 'album-item'; item.dataset.size = String((m.sizes && m.sizes[urls.indexOf(url)]) || m.size || 0);
     const isVid = /\.(mp4|webm|ogv|ogg)$/i.test(url);
@@ -5212,7 +5230,7 @@ function albumEl(m) {
     }
     d.appendChild(item);
   });
-  if (m.content) { const c = document.createElement('div'); c.className = 'media-cap'; c.textContent = m.content; d.appendChild(c); }
+  if (m.content) { const c = document.createElement('div'); c.className = 'media-cap'; _renderCaptionNode(c, m); d.appendChild(c); }
   return d;
 }
 function fileEl(m) {
@@ -5472,26 +5490,38 @@ if(!window._npBound){ window._npBound=true;
   });
 }
 function pollEl(m) {
-  const d = document.createElement('div'); d.className = 'poll'; const opts = m.poll.options;
-  const votes = m.poll.votes || {};
+  const d = document.createElement('div'); d.className = 'poll';
+  const poll = (m && m.poll) || {};
+  const opts = Array.isArray(poll.options) ? poll.options : [];
+  const votes = (poll.votes && typeof poll.votes === 'object') ? poll.votes : {};
   const total = Object.keys(votes).length;
-  d.innerHTML = '<div class="poll-q">' + esc(m.poll.question) + '</div>';
+  d.innerHTML = '<div class="poll-q">' + esc(poll.question || '') + '</div>';
   opts.forEach((o, idx) => {
     const myVote = votes[state.me.username];
     const voted = myVote === idx;
     const cnt = Object.values(votes).filter((v) => v === idx).length;
     const pct = total ? Math.round((cnt / total) * 100) : 0;
     const row = document.createElement('div'); row.className = 'poll-opt' + (voted ? ' voted' : '');
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
     row.innerHTML = '<div class="poll-fill" style="width:' + pct + '%"></div><span class="po-text">' + esc(o) + '</span><span class="po-pct">' + pct + '%</span>';
-    row.onclick = () => votePoll(m.id, idx, m.roomId); d.appendChild(row);
+    const pick = (e) => { if (e && e.stopPropagation) e.stopPropagation(); votePoll(m.id, idx, m.roomId || state.room); };
+    row.onclick = pick;
+    row.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); e.stopPropagation(); pick(e); } };
+    d.appendChild(row);
   });
-  d.innerHTML += '<div class="poll-foot">' + total + ' رأی</div>'; return d;
+  const foot = document.createElement('div'); foot.className = 'poll-foot'; foot.textContent = total + ' رأی'; d.appendChild(foot);
+  return d;
 }
 function checklistEl(m) {
-  const d = document.createElement('div'); d.className = 'checklist'; const items = m.checklist.items;
-  d.innerHTML = '<div class="cl-title">' + esc(m.checklist.title || 'چک‌لیست') + '</div>';
-  items.forEach((it, idx) => { const row = document.createElement('div'); row.className = 'cl-item' + (it.done ? ' done' : ''); row.innerHTML = '<span class="cl-box">' + (it.done ? ic('check') : '') + '</span><span>' + esc(it.text) + '</span>'; row.onclick = () => toggleCheck(m.id, idx, !it.done, m.roomId); d.appendChild(row); });
-  const done = items.filter((i) => i.done).length; d.innerHTML += '<div class="cl-foot">' + done + '/' + items.length + '</div>'; return d;
+  const d = document.createElement('div'); d.className = 'checklist';
+  const ck = (m && m.checklist) || {};
+  const items = Array.isArray(ck.items) ? ck.items : [];
+  d.innerHTML = '<div class="cl-title">' + esc(ck.title || 'چک‌لیست') + '</div>';
+  items.forEach((it, idx) => { const row = document.createElement('div'); row.className = 'cl-item' + (it.done ? ' done' : ''); row.innerHTML = '<span class="cl-box">' + (it.done ? ic('check') : '') + '</span><span>' + esc(it.text) + '</span>'; row.onclick = () => toggleCheck(m.id, idx, !it.done, m.roomId || state.room); d.appendChild(row); });
+  const done = items.filter((i) => i.done).length;
+  const foot = document.createElement('div'); foot.className = 'cl-foot'; foot.textContent = done + '/' + items.length; d.appendChild(foot);
+  return d;
 }
 const _burstAt = new Map(); // msgId|emoji -> timestamp (جلوگیری از افکت تکراری)
 function vxReducedMotion() {
@@ -5668,6 +5698,7 @@ function sendMessage(opts) {
   if (now - _globalSendLock < 2000) return;
   _globalSendLock = now;
   const txt = $('composer-input').value.trim(); if (!txt) return;
+  try { if (window.VXBotInlineMode && window.VXBotInlineMode.isOpen && window.VXBotInlineMode.isOpen()) window.VXBotInlineMode.close(); } catch (e) {}
   if (_sending || (now - _lastSendTime) < 1500 || _lastSendContent === txt) return;
   _sending = true;
   _lastSendTime = now;
@@ -5958,6 +5989,7 @@ $('composer-input').addEventListener('input', () => {
   syncComposerState();
   scheduleDraftSave();
   handleMentionAutocomplete();
+  try { if (window.VXBotInlineMode && window.VXBotInlineMode.onInput) window.VXBotInlineMode.onInput(); } catch (e) {}
   // Auto-resize textarea
   const ta = $('composer-input');
   if (ta) {
@@ -8642,7 +8674,7 @@ document.addEventListener('click', (e) => {
 }, true);
 $('messages').addEventListener('click', (e) => {
   if (!isMobile() || _selectMode) return;
-  if (e.target.closest('a, button, input, textarea, select, .reac, .reply-ref, .msg-actions, .emoji-pop, .react-pop, .vx-menu, .vx-menu-scrim, video, audio')) return;
+  if (e.target.closest('a, button, input, textarea, select, details, summary, .vxf-spoiler, .poll-opt, .contact-card, .reac, .reply-ref, .msg-actions, .emoji-pop, .react-pop, .vx-menu, .vx-menu-scrim, video, audio')) return;
   const tg = e.target.closest('img');
   if (tg && !tg.classList.contains('sticker')) return;
   const msgEl = e.target.closest('.msg');
@@ -8923,6 +8955,10 @@ function updateMessage(d) {
     const m2 = arr && arr.messages && arr.messages.find((x) => x.id === d.id);
     if (m2) {
       if (typeof d.botEdit.content === 'string') m2.content = d.botEdit.content;
+      if (d.botEdit.entities !== undefined) {
+        if (Array.isArray(d.botEdit.entities) && d.botEdit.entities.length) m2.entities = d.botEdit.entities;
+        else delete m2.entities;
+      }
       if (d.botEdit.edited !== undefined) m2.edited = !!d.botEdit.edited;
       if (d.botEdit.editedAt !== undefined) m2.editedAt = d.botEdit.editedAt;
       if (d.botEdit.replyMarkup !== undefined) {
@@ -8935,7 +8971,11 @@ function updateMessage(d) {
       const bubbleEl = wrapEl && wrapEl.querySelector(':scope > .bubble');
       const bodyEl = bubbleEl && bubbleEl.querySelector('.msg-body');
       if (bodyEl) {
-        try { bodyEl.innerHTML = formatText(d.botEdit.content); } catch (e) { bodyEl.textContent = d.botEdit.content; }
+        const bodyEnts = Array.isArray(d.botEdit.entities) && d.botEdit.entities.length ? d.botEdit.entities : null;
+        try {
+          if (bodyEnts && window.VXBotFormat) window.VXBotFormat.render(bodyEl, d.botEdit.content, bodyEnts);
+          else bodyEl.innerHTML = formatText(d.botEdit.content);
+        } catch (e) { bodyEl.textContent = d.botEdit.content; }
         applyIcons(bodyEl);
         if (d.botEdit.edited) {
           const t = document.createElement('span');
