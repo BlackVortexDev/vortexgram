@@ -21,6 +21,7 @@ const UPLOAD_DIR = path.join(ROOT, 'public', 'uploads');
 const IMG_SMALL = '/uploads/vx-stage22-small.png';
 const IMG_LARGE = '/uploads/vx-stage22-large.png';
 const IMG_ALBUM = ['/uploads/vx-stage22-a1.png', '/uploads/vx-stage22-a2.png', '/uploads/vx-stage22-a3.png'];
+const IMG_AVATAR = '/uploads/vx-stage22-avatar.png';
 
 // Minimal RGBA PNG writer so evidence does not depend on external fixtures.
 function crc32(buf) {
@@ -66,9 +67,10 @@ function writeEvidenceImages() {
   writePng(path.join(UPLOAD_DIR, 'vx-stage22-a1.png'), 200, 200, (x, y) => [230, 90 + x * 0.5, 80 + y * 0.4, 255]);
   writePng(path.join(UPLOAD_DIR, 'vx-stage22-a2.png'), 200, 200, (x, y) => [60 + y * 0.5, 170, 220 - x * 0.4, 255]);
   writePng(path.join(UPLOAD_DIR, 'vx-stage22-a3.png'), 200, 200, (x, y) => [120 + x * 0.4, 70 + y * 0.5, 200, 255]);
+  writePng(path.join(UPLOAD_DIR, 'vx-stage22-avatar.png'), 64, 64, (x, y) => [230, 100 + (x + y), 90 + x, 255]);
 }
 function cleanupEvidenceImages() {
-  for (const p of [IMG_SMALL, IMG_LARGE, ...IMG_ALBUM]) {
+  for (const p of [IMG_SMALL, IMG_LARGE, ...IMG_ALBUM, IMG_AVATAR]) {
     try { fs.unlinkSync(path.join(ROOT, 'public', p.replace(/^\//, ''))); } catch (e) {}
   }
 }
@@ -76,7 +78,7 @@ function cleanupEvidenceImages() {
 function seedDb(dir) {
   const users = [
     { username: 'alice', uid: 101, displayName: 'Alice', salt: 'aa', passHash: 'x', phone: '09120000001' },
-    { username: 'bob', uid: 102, displayName: 'Bob', salt: 'bb', passHash: 'x', phone: '09120000002' },
+    { username: 'bob', uid: 102, displayName: 'Bob', salt: 'bb', passHash: 'x', phone: '09120000002', avatar: IMG_AVATAR },
   ];
   const msgs = [
     { id: 'wp1', roomId: 'dm:alice|bob', from: 'bob', fromName: 'Bob', kind: 'text', content: 'سلام! پس‌زمینه جدید چت رو دیدی؟', time: NOW - 900000, reactions: {}, silent: false },
@@ -126,8 +128,8 @@ function rec(name, ok, detail) {
   console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail !== undefined ? ' :: ' + JSON.stringify(detail) : ''));
 }
 
-async function newPage(browser, { theme, pref, w, h }) {
-  const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: w < 500, hasTouch: w < 500, locale: 'fa-IR' });
+async function newPage(browser, { theme, pref, w, h }, opts = {}) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: opts.touch || w < 500, hasTouch: opts.touch || w < 500, locale: 'fa-IR' });
   await ctx.addInitScript((o) => {
     localStorage.setItem('ft_token', 'tokenAlice');
     localStorage.setItem('ft_me', JSON.stringify({ username: 'alice', uid: 101, displayName: 'Alice' }));
@@ -369,6 +371,206 @@ async function captureItem3(browser, base) {
   }
 }
 
+async function captureItem4(browser, base) {
+  for (const [theme, pref, w, h] of COMBOS) {
+    const { ctx, page, pageErrors } = await newPage(browser, { theme, pref, w, h }, { touch: true });
+    const cdp = await ctx.newCDPSession(page);
+    const touch = async (type, points) => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: points.map((p, i) => ({ x: Math.round(p.x), y: Math.round(p.y), id: p.id || i + 1, radiusX: 8, radiusY: 8, force: 1 })),
+      });
+    };
+    try {
+      await page.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+      await sleep(1100);
+      await page.evaluate(() => { try { openRoom('dm:alice|bob'); } catch (e) {} });
+      await page.waitForSelector('.msg[data-id="img-alb"]', { timeout: 10000 });
+      await sleep(400);
+      await page.evaluate(() => openViewer('/uploads/vx-stage22-a1.png', 'image', '/uploads/vx-stage22-a1.png'));
+      await page.waitForSelector('.lightbox .lightbox-img', { timeout: 6000 });
+      await page.waitForFunction(() => {
+        const im = document.querySelector('.lightbox-img');
+        const v = document.querySelector('.lightbox');
+        return im && im.complete && im.naturalWidth > 0 && Number(getComputedStyle(im).opacity) > 0.9 && v && v.dataset.preloadedNext === '1' &&
+          document.querySelectorAll('.lightbox-thumb img[src^="blob:"]').length >= 3;
+      }, null, { timeout: 10000 }).catch(() => {});
+      await sleep(300);
+      const info = await page.evaluate(() => {
+        const v = document.querySelector('.lightbox');
+        const img = document.querySelector('.lightbox-img');
+        const stage = document.querySelector('.lightbox-stage');
+        const av = document.querySelector('.lightbox-header .lb-av');
+        const cs = getComputedStyle(img);
+        const ir = img.getBoundingClientRect();
+        const sr = stage.getBoundingClientRect();
+        const avs = av ? getComputedStyle(av) : null;
+        return {
+          exists: !!v,
+          objectFit: cs.objectFit,
+          imgW: Math.round(ir.width), imgH: Math.round(ir.height),
+          stageW: Math.round(sr.width), stageH: Math.round(sr.height),
+          naturalW: img.naturalWidth, naturalH: img.naturalHeight,
+          loaded: img.complete && img.naturalWidth > 0,
+          preloadedNext: v && v.dataset.preloadedNext === '1',
+          counter: (document.querySelector('.lb-counter') || {}).textContent || '',
+          thumbs: document.querySelectorAll('.lightbox-thumb').length,
+          activeThumb: (document.querySelector('.lightbox-thumb.active') || { getAttribute: () => null }).getAttribute('data-idx'),
+          sender: (document.querySelector('.lb-sender') || {}).textContent || '',
+          avHidden: av ? av.hidden : null,
+          avHasImg: av ? av.classList.contains('has-img') : false,
+          avBg: av ? (av.style.backgroundImage || '') : '',
+          avDisplay: avs ? avs.display : '',
+          avW: av ? Math.round(av.getBoundingClientRect().width) : 0,
+          zoom: v ? v.dataset.zoomed || '' : '',
+          scale: v ? v.dataset.scale || '' : '',
+          scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth,
+        };
+      });
+      const startIdx = Number(info.activeThumb);
+      const fitOk = info.exists && info.objectFit === 'contain' && info.loaded &&
+        Math.abs(info.imgW - info.stageW) <= 2 && Math.abs(info.imgH - info.stageH) <= 2 &&
+        info.stageW === w;
+      const avOk = !!info.sender && info.avHasImg && !info.avHidden && /url\(/.test(info.avBg) && info.avDisplay !== 'none' && info.avW >= 30;
+      const albumOk = info.thumbs >= 3 && Number.isFinite(startIdx) && info.counter.length > 0;
+      rec(`item4 viewer contain fit + album preload + sender avatar (${theme} ${w})`,
+        fitOk && avOk && albumOk && info.preloadedNext && info.scrollW <= info.innerW, info);
+      await page.screenshot({ path: path.join(OUT, `item4-viewer-${theme}-${w}.png`), animations: 'disabled' });
+
+      const cx = Math.round(w / 2), cy = Math.round(h / 2);
+      await touch('touchStart', [{ x: cx, y: cy, id: 1 }]);
+      await touch('touchEnd', []);
+      await sleep(80);
+      await touch('touchStart', [{ x: cx, y: cy, id: 1 }]);
+      await touch('touchEnd', []);
+      await sleep(250);
+      const dbl = await page.evaluate(() => {
+        const v = document.querySelector('.lightbox');
+        const img = document.querySelector('.lightbox-img');
+        return { zoomed: v ? v.dataset.zoomed || '' : '', scale: Number((v && v.dataset.scale) || 0), transform: img ? img.style.transform : '' };
+      });
+      rec(`item4 double-tap zoom (${theme} ${w})`, dbl.zoomed === '1' && dbl.scale >= 2.2 && /scale\(2\.5\)/.test(dbl.transform), dbl);
+      if (w === 390) await page.screenshot({ path: path.join(OUT, `item4-viewer-zoomed-${theme}-${w}.png`), animations: 'disabled' });
+
+      await touch('touchStart', [{ x: cx, y: cy, id: 1 }]);
+      await touch('touchEnd', []);
+      await sleep(80);
+      await touch('touchStart', [{ x: cx, y: cy, id: 1 }]);
+      await touch('touchEnd', []);
+      await sleep(220);
+      const reset = await page.evaluate(() => {
+        const v = document.querySelector('.lightbox');
+        return { zoomed: v ? v.dataset.zoomed || '' : '', scale: Number((v && v.dataset.scale) || 0) };
+      });
+      rec(`item4 double-tap resets zoom (${theme} ${w})`, reset.zoomed === '0' && Math.abs(reset.scale - 1) < 0.05, reset);
+
+      const py = Math.round(h * 0.55);
+      await touch('touchStart', [{ x: cx - 36, y: py, id: 1 }, { x: cx + 36, y: py, id: 2 }]);
+      await touch('touchMove', [{ x: cx - 100, y: py, id: 1 }, { x: cx + 100, y: py, id: 2 }]);
+      await sleep(120);
+      await touch('touchEnd', []);
+      await sleep(150);
+      const pinch = await page.evaluate(() => {
+        const v = document.querySelector('.lightbox');
+        return { zoomed: v ? v.dataset.zoomed || '' : '', scale: Number((v && v.dataset.scale) || 0) };
+      });
+      rec(`item4 pinch zoom scales image (${theme} ${w})`, pinch.zoomed === '1' && pinch.scale >= 1.6, pinch);
+
+      await touch('touchStart', [{ x: cx - 100, y: py, id: 1 }, { x: cx + 100, y: py, id: 2 }]);
+      await touch('touchMove', [{ x: cx - 20, y: py, id: 1 }, { x: cx + 20, y: py, id: 2 }]);
+      await sleep(80);
+      await touch('touchEnd', []);
+      await sleep(120);
+      const pinchReset = await page.evaluate(() => {
+        const v = document.querySelector('.lightbox');
+        return { scale: Number((v && v.dataset.scale) || 0), zoomed: v ? v.dataset.zoomed || '' : '' };
+      });
+      if (pinchReset.scale > 1.05) {
+        await touch('touchStart', [{ x: cx, y: cy, id: 1 }]); await touch('touchEnd', []); await sleep(60);
+        await touch('touchStart', [{ x: cx, y: cy, id: 1 }]); await touch('touchEnd', []); await sleep(200);
+      }
+      rec(`item4 pinch back resets to 1x (${theme} ${w})`, pinchReset.scale <= 1.25, pinchReset);
+
+      const sy = Math.round(h * 0.55);
+      await touch('touchStart', [{ x: Math.round(w * 0.82), y: sy, id: 1 }]);
+      for (let k = 1; k <= 4; k++) {
+        await touch('touchMove', [{ x: Math.round(w * (0.82 - 0.16 * k)), y: sy, id: 1 }]);
+        await sleep(20);
+      }
+      await touch('touchEnd', []);
+      await page.waitForFunction((want) => {
+        const a = document.querySelector('.lightbox-thumb.active');
+        return a && Number(a.getAttribute('data-idx')) === want;
+      }, startIdx + 1, { timeout: 4000 }).catch(() => {});
+      await page.waitForFunction(() => {
+        const im = document.querySelector('.lightbox-img');
+        const v = document.querySelector('.lightbox');
+        return im && im.complete && im.naturalWidth > 0 && v && v.dataset.preloadedNext === '1';
+      }, null, { timeout: 4000 }).catch(() => {});
+      await sleep(250);
+      const swiped = await page.evaluate(() => {
+        const v = document.querySelector('.lightbox');
+        const im = document.querySelector('.lightbox-img');
+        return {
+          activeIdx: (document.querySelector('.lightbox-thumb.active') || { getAttribute: () => null }).getAttribute('data-idx'),
+          counter: (document.querySelector('.lb-counter') || {}).textContent || '',
+          preloadedNext: v && v.dataset.preloadedNext === '1',
+          loaded: !!(im && im.complete && im.naturalWidth > 0),
+          zoomed: v ? v.dataset.zoomed || '' : '',
+        };
+      });
+      rec(`item4 horizontal swipe advances album photo (${theme} ${w})`,
+        Number(swiped.activeIdx) === startIdx + 1 && swiped.loaded && swiped.zoomed === '0' && swiped.preloadedNext, swiped);
+      if (w === 390) await page.screenshot({ path: path.join(OUT, `item4-viewer-swiped-${theme}-${w}.png`), animations: 'disabled' });
+
+      const noSender = await page.evaluate(async () => {
+        const v = document.querySelector('.lightbox'); if (v && v._vxClose) v._vxClose();
+        openLightbox([{ url: '/uploads/vx-stage22-small.png', src: '/uploads/vx-stage22-small.png' }], 0, {});
+        await new Promise((r) => setTimeout(r, 180));
+        const av = document.querySelector('.lightbox .lb-av');
+        return av ? { hidden: av.hidden, display: getComputedStyle(av).display, text: av.textContent } : null;
+      });
+      rec(`item4 empty avatar circle hidden when no sender (${theme} ${w})`,
+        noSender && noSender.hidden && noSender.display === 'none' && noSender.text === '', noSender);
+
+      await page.evaluate(() => {
+        const v = document.querySelector('.lightbox'); if (v && v._vxClose) v._vxClose();
+        openViewer('/uploads/vx-stage22-a1.png', 'image', '/uploads/vx-stage22-a1.png');
+      });
+      await page.waitForSelector('.lightbox-img', { timeout: 4000 });
+      await page.waitForFunction(() => { const im = document.querySelector('.lightbox-img'); return im && im.complete && im.naturalWidth > 0; }, null, { timeout: 6000 }).catch(() => {});
+      await sleep(250);
+      const startY = Math.round(h * 0.3), endY = Math.round(h * 0.78);
+      await touch('touchStart', [{ x: cx, y: startY, id: 1 }]);
+      for (let k = 1; k <= 5; k++) {
+        await touch('touchMove', [{ x: cx + 4, y: Math.round(startY + (endY - startY) * k / 5), id: 1 }]);
+        await sleep(25);
+      }
+      const during = await page.evaluate(() => {
+        const v = document.querySelector('.lightbox');
+        const img = document.querySelector('.lightbox-img');
+        return { gesture: v ? v.dataset.gesture || '' : '', ty: Number((v && v.dataset.ty) || 0), dragging: !!(v && v.classList.contains('dragging-down')), opacity: img ? getComputedStyle(img).opacity : '' };
+      });
+      await touch('touchEnd', []);
+      await page.waitForFunction(() => !document.querySelector('.lightbox'), null, { timeout: 3000 }).catch(() => {});
+      await sleep(200);
+      const afterDrag = await page.evaluate(() => ({
+        open: !!document.querySelector('.lightbox'),
+        bodyOverflow: document.body.style.overflow,
+        scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth,
+      }));
+      rec(`item4 drag down follows finger then closes (${theme} ${w})`,
+        during.gesture === 'swipe-y' && during.dragging && during.ty > 100 && Number(during.opacity) < 1 &&
+        !afterDrag.open && afterDrag.bodyOverflow !== 'hidden' && afterDrag.scrollW <= afterDrag.innerW,
+        { during, afterDrag });
+      rec(`item4 no page errors (${theme} ${w})`, pageErrors.length === 0, pageErrors);
+    } catch (e) {
+      rec(`item4 capture failed (${theme} ${w})`, false, String(e && e.stack || e));
+    }
+    await ctx.close();
+  }
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-stage22-'));
   writeEvidenceImages();
@@ -381,6 +583,7 @@ async function captureItem3(browser, base) {
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     await captureItem2(browser, base);
     await captureItem3(browser, base);
+    await captureItem4(browser, base);
   } catch (e) {
     console.error('E2E ERROR', e);
     rec('unexpected error', false, String(e && e.stack || e));

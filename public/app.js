@@ -3103,6 +3103,18 @@ function msgSenderName(m) {
   const u = state.users.find((x) => x.username === uid);
   return m.fromName || (u && u.displayName) || uid || '';
 }
+/* Real avatar URL for a message sender (stage 22 item 4: the viewer must show
+   the sender's actual avatar, or a name initial, never an empty circle). */
+function avatarUrlForMessage(m) {
+  try {
+    if (!m) return '';
+    const me = state.me || {};
+    if (m.from && (m.from === me.username || m.from === me.id)) return me.avatar || '';
+    const u = (state.users || []).find((x) => x && (x.username === m.from || x.id === m.from));
+    if (u && u.avatar) return u.avatar;
+    return m.avatar || m.fromAvatar || '';
+  } catch (e) { return ''; }
+}
 /* ── Phase 4 slice B: folders ──
    Six built-in smart folders plus user folders. User folders are stored
    per-account in localStorage for now; slice D moves them to the server so they
@@ -10525,8 +10537,7 @@ function mediaMetaFor(url) {
       if (!m) continue;
       const urls = m.kind === 'album' ? (m.album || m.urls || []) : [m.url || m.src];
       if (urls.some((u) => u && norm(u) === target)) {
-        const su = (state.users || []).find((x) => x && x.username === m.from);
-        return { sender: msgSenderName(m), date: fmtViewerDate(m.time), caption: m.content || '', msgId: m.id, time: m.time || 0, roomId: m.roomId || state.room, avatar: (su && su.avatar) || '' };
+        return { sender: msgSenderName(m), date: fmtViewerDate(m.time), caption: m.content || '', msgId: m.id, time: m.time || 0, roomId: m.roomId || state.room, avatar: avatarUrlForMessage(m) };
       }
     }
   } catch (e) {}
@@ -10543,9 +10554,8 @@ function chatImageItems() {
     for (const m of r.messages) {
       if (!m || m.kind === 'video') continue;
       const urls = m.kind === 'album' ? (m.album || m.urls || []) : ((m.kind === 'image' || m.kind === 'gif') ? [m.url || m.src] : []);
-      const su = (state.users || []).find((x) => x && x.username === m.from);
       const sender = msgSenderName(m);
-      const avatar = (su && su.avatar) || '';
+      const avatar = avatarUrlForMessage(m);
       urls.forEach((u, i) => {
         if (!u) return;
         const key = norm(u);
@@ -17199,10 +17209,13 @@ function openLightbox(items, startIndex, opts) {
   if (_lb) _lb.close();
   let idx = Math.max(0, Math.min(startIndex || 0, items.length - 1));
   const v = document.createElement('div'); v.className = 'lightbox';
+  v.setAttribute('role', 'dialog');
+  v.setAttribute('aria-modal', 'true');
+  v.setAttribute('aria-label', 'نمایش‌گر تصویر');
   v.innerHTML = ''
     + '<div class="lightbox-header">'
     + '  <button class="lb-close" aria-label="بستن">' + ic('x') + '</button>'
-    + '  <div class="lb-who"><span class="lb-av" aria-hidden="true"></span><div class="lb-who-txt"><div class="lb-sender">' + esc(opts.sender || '') + '</div><div class="lb-date">' + esc(opts.date || '') + '</div></div></div>'
+    + '  <div class="lb-who"><span class="lb-av" aria-hidden="true" hidden></span><div class="lb-who-txt"><div class="lb-sender">' + esc(opts.sender || '') + '</div><div class="lb-date">' + esc(opts.date || '') + '</div></div></div>'
     + '  <div class="lb-head-actions">'
     + '    <button data-act="zoomin" aria-label="بزرگ‌نمایی">' + ic('zoom-in') + '</button>'
     + '    <button data-act="rotate" aria-label="چرخش">' + ic('rotate-cw') + '</button>'
@@ -17241,26 +17254,71 @@ function openLightbox(items, startIndex, opts) {
   /* State */
   let scale = 1, tx = 0, ty = 0, rotation = 0;
   let isDragging = false, dragStartX = 0, dragStartY = 0, dragTx = 0, dragTy = 0;
-  let lastTap = 0, lastPinchDist = 0;
-  let inertia = { vx: 0, vy: 0, raf: null };
+  let lastTap = 0, lastTapX = 0, lastTapY = 0;
+  let pinch = null, gesture = null, navigating = false, navTimer = null;
+  let dragDownTimer = null;
+  const srcPromises = new Map();
   const zoomRange = v.querySelector('.lb-zoom-range');
 
+  function clampScale(s) { return Math.max(1, Math.min(4, s)); }
   function applyTransform() {
     img.style.transform = 'translate(' + tx + 'px, ' + ty + 'px) rotate(' + rotation + 'deg) scale(' + scale + ')';
     img.classList.toggle('zoomed', scale > 1.05);
-    if (zoomRange && Math.abs(Number(zoomRange.value) - scale) > 0.04) zoomRange.value = String(Math.max(1, Math.min(4, scale)));
+    v.dataset.zoomed = scale > 1.05 ? '1' : '0';
+    v.dataset.scale = String(Math.round(scale * 100) / 100);
+    v.dataset.tx = String(Math.round(tx));
+    v.dataset.ty = String(Math.round(ty));
+    if (zoomRange && Math.abs(Number(zoomRange.value) - scale) > 0.04) zoomRange.value = String(clampScale(scale));
   }
 
   function resetZoom() {
     scale = 1; tx = 0; ty = 0; applyTransform();
   }
 
+  function clampPan() {
+    if (scale <= 1.05) { tx = 0; ty = 0; return; }
+    const w = stage.clientWidth || window.innerWidth;
+    const h = stage.clientHeight || window.innerHeight;
+    const maxX = (w * (scale - 1)) / 2 + 24;
+    const maxY = (h * (scale - 1)) / 2 + 24;
+    tx = Math.max(-maxX, Math.min(maxX, tx));
+    ty = Math.max(-maxY, Math.min(maxY, ty));
+  }
+
+  /* Zoom keeping the point under the fingers/double-tap fixed (unrotated). */
+  function zoomToPoint(nextScale, clientX, clientY) {
+    const next = clampScale(nextScale);
+    if (rotation % 360 === 0 && clientX != null && clientY != null) {
+      const cx = (stage.clientWidth || window.innerWidth) / 2;
+      const cy = (stage.clientHeight || window.innerHeight) / 2;
+      const px = clientX - cx, py = clientY - cy;
+      const ratio = next / scale;
+      tx = px - ratio * (px - tx);
+      ty = py - ratio * (py - ty);
+    } else if (next <= 1) { tx = 0; ty = 0; }
+    scale = next;
+    if (scale <= 1.001) { scale = 1; tx = 0; ty = 0; }
+    clampPan();
+    applyTransform();
+  }
+
+  function resetDragVisual() {
+    img.classList.remove('dragging');
+    v.classList.remove('dragging-down');
+    v.style.backgroundColor = '';
+    v.style.opacity = '';
+    img.style.opacity = '';
+    delete v.dataset.gesture;
+  }
+
   function mediaSrcFor(u) {
     if (!u) return Promise.resolve('');
     const cached = __memCache.get(u);
     if (cached) return Promise.resolve(cached);
+    if (srcPromises.has(u)) return srcPromises.get(u);
+    let p;
     if (u.indexOf('/uploads/') === 0 || isUploadUrl(u)) {
-      return vxIdbGet(u).then((b) => {
+      p = vxIdbGet(u).then((b) => {
         if (b) {
           try {
             const typed = mediaBlobWithType(b, u);
@@ -17282,8 +17340,18 @@ function openLightbox(items, startIndex, opts) {
           });
         }).catch(() => u);
       }).catch(() => u);
+    } else {
+      p = Promise.resolve(u);
     }
-    return Promise.resolve(u);
+    const tracked = p.then((v2) => {
+      if (srcPromises.get(u) === tracked) srcPromises.delete(u);
+      return v2;
+    }, (err) => {
+      if (srcPromises.get(u) === tracked) srcPromises.delete(u);
+      throw err;
+    });
+    srcPromises.set(u, tracked);
+    return tracked;
   }
 
   let loadSeq = 0;
@@ -17292,10 +17360,17 @@ function openLightbox(items, startIndex, opts) {
     const item = items[idx];
     if (!item) return;
     const seq = ++loadSeq;
+    resetDragVisual();
+    navigating = false;
+    if (navTimer) { clearTimeout(navTimer); navTimer = null; }
+    if (dragDownTimer) { clearTimeout(dragDownTimer); dragDownTimer = null; }
+    const oldBroken = stage.querySelector('.lightbox-broken');
+    if (oldBroken) oldBroken.remove();
     rotation = 0;
     resetZoom();
     img.style.opacity = '0';
     placeholder.style.opacity = '.6';
+    delete v.dataset.preloadedNext;
     const src = item.url || item.src || '';
     /* broken image retry */
     img.onerror = () => {
@@ -17342,10 +17417,14 @@ function openLightbox(items, startIndex, opts) {
         thumbs.dataset.group = groupKey;
         thumbs.innerHTML = group.map((it) => {
           const gi = items.indexOf(it);
-          return '<button class="lightbox-thumb' + (gi === idx ? ' active' : '') + '" data-idx="' + gi + '"><img src="' + esc(it.thumb || it.url || it.src || '') + '" alt="" loading="lazy"></button>';
+          return '<button class="lightbox-thumb' + (gi === idx ? ' active' : '') + '" data-idx="' + gi + '"><img data-src="' + esc(it.thumb || it.url || it.src || '') + '" alt="" loading="lazy"></button>';
         }).join('');
         thumbs.querySelectorAll('.lightbox-thumb').forEach((t) => {
           t.onclick = (e) => { e.stopPropagation(); loadItem(Number(t.dataset.idx)); };
+        });
+        thumbs.querySelectorAll('img[data-src]').forEach((im) => {
+          const u = im.getAttribute('data-src');
+          mediaSrcFor(u).then((real) => { if (real) im.src = real; }).catch(() => {});
         });
       }
       thumbs.querySelectorAll('.lightbox-thumb').forEach((t, ti) => t.classList.toggle('active', Number(t.dataset.idx) === idx));
@@ -17365,25 +17444,48 @@ function openLightbox(items, startIndex, opts) {
     if (senderEl) senderEl.textContent = senderName;
     const av = v.querySelector('.lb-av');
     if (av) {
-      av.textContent = senderName ? senderName.trim().charAt(0) : '';
-      if (item.avatar) {
-        av.style.backgroundImage = 'url("' + String(item.avatar).replace(/"/g, '%22') + '")';
-        av.classList.add('has-img');
-      } else {
-        av.style.backgroundImage = '';
-        av.classList.remove('has-img');
+      const initialChar = senderName ? senderName.trim().charAt(0) : '';
+      const avatarUrl = item.avatar || '';
+      av.style.backgroundImage = '';
+      av.classList.remove('has-img');
+      av.textContent = '';
+      av.hidden = true;
+      if (avatarUrl) {
+        av.hidden = false;
+        av.textContent = initialChar;
+        mediaSrcFor(avatarUrl).then((real) => {
+          if (seq !== loadSeq || !real) return;
+          av.style.backgroundImage = 'url("' + String(real).replace(/"/g, '%22') + '")';
+          av.classList.add('has-img');
+          av.hidden = false;
+        }).catch(() => {
+          if (seq === loadSeq && initialChar) { av.textContent = initialChar; av.hidden = false; }
+        });
+      } else if (initialChar) {
+        av.textContent = initialChar;
+        av.hidden = false;
       }
     }
   }
 
+  /* Preload the next photo first (and the previous one) through the same
+     authenticated cache path so the neighbour opens instantly. */
   function preloadNeighbors(i) {
-    for (const di of [-1, 1]) {
+    delete v.dataset.preloadedNext;
+    for (const di of [1, -1]) {
       const ni = i + di;
       if (ni < 0 || ni >= items.length) continue;
       const it = items[ni];
       if (!it) continue;
-      const img = new Image();
-      img.src = it.url || it.src || '';
+      const u = it.url || it.src || '';
+      if (!u) continue;
+      mediaSrcFor(u).then((real) => {
+        if (!real) return;
+        const pre = new Image();
+        pre.decoding = 'async';
+        pre.src = real;
+        if (di === 1 && v.isConnected) v.dataset.preloadedNext = '1';
+      }).catch(() => {});
     }
   }
 
@@ -17401,7 +17503,9 @@ function openLightbox(items, startIndex, opts) {
   document.body.style.overflow = 'hidden';
   const close = () => {
     if (closed) return; closed = true;
-    if (inertia.raf) cancelAnimationFrame(inertia.raf);
+    if (navTimer) { clearTimeout(navTimer); navTimer = null; }
+    if (dragDownTimer) { clearTimeout(dragDownTimer); dragDownTimer = null; }
+    resetDragVisual();
     document.body.style.overflow = prevOverflow;
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('mousemove', onWinMove);
@@ -17416,8 +17520,8 @@ function openLightbox(items, startIndex, opts) {
     if (closed) return;
     if (e.key === 'Escape') { close(); }
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { go(e.key === 'ArrowRight' ? 1 : -1); }
-    else if (e.key === '+' || e.key === '=') { scale = Math.min(4, scale * 1.25); applyTransform(); }
-    else if (e.key === '-') { scale = Math.max(1, scale / 1.25); if (scale <= 1) resetZoom(); applyTransform(); }
+    else if (e.key === '+' || e.key === '=') { zoomToPoint(scale * 1.25, window.innerWidth / 2, window.innerHeight / 2); }
+    else if (e.key === '-') { zoomToPoint(scale / 1.25, window.innerWidth / 2, window.innerHeight / 2); if (scale <= 1) resetZoom(); }
     else if (e.key === '0') { resetZoom(); }
     else if (e.key === 'f' || e.key === 'F') { if (v.requestFullscreen) v.requestFullscreen().catch(() => {}); else if (document.exitFullscreen && document.fullscreenElement) document.exitFullscreen(); }
     else if (e.key === ' ') { e.preventDefault(); /* space: reserved for video play/pause */ }
@@ -17435,73 +17539,229 @@ function openLightbox(items, startIndex, opts) {
   stage.addEventListener('wheel', (e) => {
     e.preventDefault();
     const delta = e.deltaY < 0 ? 1.15 : 0.87;
-    scale = Math.max(1, Math.min(4, scale * delta));
-    if (scale <= 1) resetZoom();
-    applyTransform();
+    zoomToPoint(scale * delta, e.clientX, e.clientY);
   }, { passive: false });
 
-  /* Double-tap zoom */
+  /* Double-click (desktop) and double-tap (touch) zoom. */
   img.addEventListener('dblclick', (e) => {
     e.preventDefault();
     if (scale > 1.05) resetZoom();
-    else { scale = 2.5; applyTransform(); }
+    else zoomToPoint(2.5, e.clientX, e.clientY);
   });
 
-  /* Pinch zoom */
+  function beginPinch(t1, t2) {
+    const mx = (t1.clientX + t2.clientX) / 2;
+    const my = (t1.clientY + t2.clientY) / 2;
+    pinch = {
+      dist: Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1,
+      scale, tx, ty, midX: mx, midY: my,
+    };
+    gesture = null;
+    img.classList.add('dragging');
+  }
+
+  function finishPinch() {
+    pinch = null;
+    img.classList.remove('dragging');
+    if (scale <= 1.05) resetZoom(); else { clampPan(); applyTransform(); }
+  }
+
   stage.addEventListener('touchstart', (e) => {
     if (e.touches.length === 2) {
       e.preventDefault();
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      lastPinchDist = Math.hypot(dx, dy);
-    } else if (e.touches.length === 1) {
-      const now = Date.now();
-      if (now - lastTap < 300) {
-        /* double tap */
-        if (scale > 1.05) resetZoom(); else { scale = 2.5; applyTransform(); }
-        lastTap = 0;
-      } else {
-        lastTap = now;
-        isDragging = true;
-        dragStartX = e.touches[0].clientX;
-        dragStartY = e.touches[0].clientY;
-        dragTx = tx; dragTy = ty;
-        img.classList.add('dragging');
-      }
+      beginPinch(e.touches[0], e.touches[1]);
+      return;
     }
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const now = Date.now();
+    const isDouble = (now - lastTap < 320) && Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 32;
+    if (isDouble) {
+      e.preventDefault();
+      lastTap = 0;
+      gesture = { mode: 'double' };
+      if (scale > 1.05) resetZoom(); else zoomToPoint(2.5, t.clientX, t.clientY);
+      return;
+    }
+    lastTap = now; lastTapX = t.clientX; lastTapY = t.clientY;
+    gesture = {
+      mode: 'pending', startX: t.clientX, startY: t.clientY,
+      startTx: tx, startTy: ty, lastDx: 0, lastDy: 0, vx: 0, vy: 0,
+      lastT: 0,
+    };
   }, { passive: false });
 
   stage.addEventListener('touchmove', (e) => {
     if (e.touches.length === 2) {
       e.preventDefault();
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      if (lastPinchDist > 0) {
-        const ratio = dist / lastPinchDist;
-        scale = Math.max(1, Math.min(4, scale * ratio));
-        applyTransform();
+      if (!pinch) beginPinch(e.touches[0], e.touches[1]);
+      if (!pinch) return;
+      const t1 = e.touches[0], t2 = e.touches[1];
+      const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+      const next = clampScale(pinch.scale * (dist / pinch.dist));
+      const mx = (t1.clientX + t2.clientX) / 2;
+      const my = (t1.clientY + t2.clientY) / 2;
+      if (rotation % 360 === 0) {
+        const cx = (stage.clientWidth || window.innerWidth) / 2;
+        const cy = (stage.clientHeight || window.innerHeight) / 2;
+        const px = pinch.midX - cx, py = pinch.midY - cy;
+        const ratio = next / pinch.scale;
+        tx = px - ratio * (px - pinch.tx) + (mx - pinch.midX);
+        ty = py - ratio * (py - pinch.ty) + (my - pinch.midY);
       }
-      lastPinchDist = dist;
-    } else if (e.touches.length === 1 && isDragging) {
+      scale = next;
+      if (scale <= 1.001) { scale = 1; tx = 0; ty = 0; }
+      clampPan();
+      applyTransform();
+      return;
+    }
+    if (e.touches.length !== 1 || !gesture || gesture.mode === 'double') return;
+    const t = e.touches[0];
+    let dx = t.clientX - gesture.startX;
+    let dy = t.clientY - gesture.startY;
+    if (gesture.mode === 'pending') {
+      if (Math.hypot(dx, dy) < 8) return;
       e.preventDefault();
-      const dx = e.touches[0].clientX - dragStartX;
-      const dy = e.touches[0].clientY - dragStartY;
-      tx = dragTx + dx; ty = dragTy + dy;
+      if (scale > 1.05) {
+        gesture.mode = 'pan';
+        img.classList.add('dragging');
+      } else if (Math.abs(dx) > Math.abs(dy)) {
+        gesture.mode = 'swipe-x';
+        img.classList.add('dragging');
+      } else if (dy > 0) {
+        gesture.mode = 'swipe-y';
+        img.classList.add('dragging');
+      } else {
+        gesture.mode = 'pan';
+        img.classList.add('dragging');
+      }
+      gesture.lastT = performance.now();
+    }
+    e.preventDefault();
+    const now = performance.now();
+    const dt = now - (gesture.lastT || now);
+    if (dt > 0) {
+      gesture.vx = (dx - gesture.lastDx) / dt;
+      gesture.vy = (dy - gesture.lastDy) / dt;
+      gesture.lastDx = dx; gesture.lastDy = dy; gesture.lastT = now;
+    }
+    if (gesture.mode === 'pan') {
+      if (scale > 1.05) {
+        tx = gesture.startTx + dx;
+        ty = gesture.startTy + dy;
+        clampPan();
+      }
+      applyTransform();
+    } else if (gesture.mode === 'swipe-x') {
+      const atEnd = (dx < 0 && idx >= items.length - 1) || (dx > 0 && idx <= 0);
+      tx = atEnd ? dx * 0.28 : dx * 0.85;
+      ty = 0;
+      v.dataset.gesture = 'swipe-x';
+      applyTransform();
+    } else if (gesture.mode === 'swipe-y') {
+      const oy = Math.max(0, dy);
+      tx = dx * 0.22;
+      ty = oy;
+      const p = Math.min(1, oy / 360);
+      img.style.opacity = String(1 - p * 0.4);
+      v.style.backgroundColor = 'rgba(0,0,0,' + Math.max(0.2, 1 - p * 0.75) + ')';
+      v.classList.add('dragging-down');
+      v.dataset.gesture = 'swipe-y';
       applyTransform();
     }
   }, { passive: false });
 
-  stage.addEventListener('touchend', (e) => {
-    if (e.touches.length === 0) {
-      isDragging = false;
-      img.classList.remove('dragging');
-      lastPinchDist = 0;
-      if (scale <= 1.05) resetZoom();
+  function finishSingleGesture() {
+    img.classList.remove('dragging');
+    const g = gesture;
+    gesture = null;
+    if (!g || g.mode === 'double' || g.mode === 'pending') { resetDragVisual(); return; }
+    const dx = g.lastDx || 0, dy = g.lastDy || 0;
+    if (g.mode === 'pan') {
+      clampPan();
+      if (scale <= 1.05) resetZoom(); else applyTransform();
+      resetDragVisual();
+      return;
     }
+    if (g.mode === 'swipe-x') {
+      const w = stage.clientWidth || window.innerWidth;
+      const threshold = Math.min(110, Math.max(48, w * 0.16));
+      const dir = (Math.abs(dx) >= threshold || Math.abs(g.vx) > 0.45) ? (dx < 0 ? 1 : -1) : 0;
+      const canGo = dir !== 0 && ((dir === 1 && idx < items.length - 1) || (dir === -1 && idx > 0));
+      if (canGo && !navigating) {
+        navigating = true;
+        const outX = dir === 1 ? -w : w;
+        img.classList.add('dragging');
+        tx = outX; ty = 0;
+        v.dataset.gesture = 'swipe-out';
+        applyTransform();
+        navTimer = setTimeout(() => {
+          navTimer = null;
+          if (closed) return;
+          img.classList.remove('dragging');
+          loadItem(idx + dir);
+        }, 150);
+      } else {
+        tx = 0; ty = 0;
+        applyTransform();
+        resetDragVisual();
+      }
+      return;
+    }
+    if (g.mode === 'swipe-y') {
+      const h = stage.clientHeight || window.innerHeight;
+      const threshold = Math.min(160, Math.max(90, h * 0.14));
+      const shouldClose = dy > threshold || g.vy > 0.55;
+      if (shouldClose) {
+        img.classList.add('dragging');
+        ty = Math.max(dy, threshold) + 90;
+        tx = dx * 0.22;
+        img.style.opacity = '0';
+        v.style.backgroundColor = 'rgba(0,0,0,0)';
+        v.dataset.gesture = 'swipe-close';
+        applyTransform();
+        dragDownTimer = setTimeout(() => {
+          dragDownTimer = null;
+          if (!closed) close();
+        }, 140);
+      } else {
+        tx = 0; ty = 0;
+        img.style.opacity = '';
+        v.style.backgroundColor = '';
+        applyTransform();
+        resetDragVisual();
+      }
+    }
+  }
+
+  stage.addEventListener('touchend', (e) => {
+    if (pinch) {
+      if (e.touches.length === 0) {
+        finishPinch();
+        gesture = null;
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        pinch = null;
+        img.classList.remove('dragging');
+        if (scale <= 1.05) { resetZoom(); gesture = null; }
+        else {
+          gesture = { mode: 'pending', startX: t.clientX, startY: t.clientY, startTx: tx, startTy: ty, lastDx: 0, lastDy: 0, vx: 0, vy: 0, lastT: 0 };
+        }
+      }
+      return;
+    }
+    if (e.touches.length === 0) finishSingleGesture();
   });
 
-  /* Mouse drag */
+  stage.addEventListener('touchcancel', () => {
+    pinch = null;
+    gesture = null;
+    img.classList.remove('dragging');
+    if (scale <= 1.05) resetZoom();
+    resetDragVisual();
+  });
+
+  /* Mouse drag while zoomed */
   img.addEventListener('mousedown', (e) => {
     if (scale <= 1.05) return;
     e.preventDefault();
@@ -17514,36 +17774,14 @@ function openLightbox(items, startIndex, opts) {
     if (!isDragging) return;
     tx = dragTx + (e.clientX - dragStartX);
     ty = dragTy + (e.clientY - dragStartY);
+    clampPan();
     applyTransform();
   }
   function onWinUp() {
-    if (isDragging) { isDragging = false; img.classList.remove('dragging'); }
+    if (isDragging) { isDragging = false; img.classList.remove('dragging'); clampPan(); applyTransform(); }
   }
   window.addEventListener('mousemove', onWinMove);
   window.addEventListener('mouseup', onWinUp);
-
-  /* Swipe for navigation (horizontal) and close (vertical) */
-  let swipeStartX = 0, swipeStartY = 0, swiping = false;
-  stage.addEventListener('touchstart', (e) => {
-    if (e.touches.length !== 1) return;
-    swipeStartX = e.touches[0].clientX;
-    swipeStartY = e.touches[0].clientY;
-    swiping = true;
-  }, { passive: true });
-  stage.addEventListener('touchend', (e) => {
-    if (!swiping) return;
-    swiping = false;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - swipeStartX;
-    const dy = t.clientY - swipeStartY;
-    if (scale <= 1.05) {
-      if (Math.abs(dx) > 60 && Math.abs(dy) < 40) {
-        go(dx < 0 ? 1 : -1);
-      } else if (dy > 100 && Math.abs(dx) < 40) {
-        close();
-      }
-    }
-  });
 
   /* Actions — Telegram media viewer topbar: edit, delete, forward, copy,
      download, rotate, zoom-in, close. */
@@ -17615,24 +17853,27 @@ function openLightbox(items, startIndex, opts) {
   on('rotate', (e) => {
     e.stopPropagation();
     rotation = (rotation + 90) % 360;
+    clampPan();
     applyTransform();
   });
   on('zoomin', (e) => {
     e.stopPropagation();
     if (scale > 3.5) { resetZoom(); return; }
-    scale = Math.min(4, scale * 1.5);
-    applyTransform();
+    zoomToPoint(scale * 1.5, window.innerWidth / 2, window.innerHeight / 2);
   });
   v.querySelectorAll('[data-zoom]').forEach((b) => {
     b.onclick = (e) => {
       e.stopPropagation();
-      if (b.dataset.zoom === 'in') scale = Math.min(4, scale * 1.5);
-      else scale = Math.max(1, scale / 1.5);
-      if (scale <= 1) resetZoom(); else applyTransform();
+      if (b.dataset.zoom === 'in') zoomToPoint(scale * 1.5, window.innerWidth / 2, window.innerHeight / 2);
+      else zoomToPoint(scale / 1.5, window.innerWidth / 2, window.innerHeight / 2);
     };
   });
   if (zoomRange) {
-    zoomRange.addEventListener('input', () => { scale = Number(zoomRange.value) || 1; applyTransform(); });
+    zoomRange.addEventListener('input', () => {
+      scale = clampScale(Number(zoomRange.value) || 1);
+      if (scale <= 1.001) { scale = 1; tx = 0; ty = 0; } else clampPan();
+      applyTransform();
+    });
     zoomRange.addEventListener('click', (e) => e.stopPropagation());
   }
 
@@ -17641,7 +17882,10 @@ function openLightbox(items, startIndex, opts) {
 
   /* Initial load */
   loadItem(idx);
-  _lb = { close, loadItem, items, idx: () => idx };
+  _lb = {
+    close, loadItem, items, idx: () => idx, el: v,
+    state: () => ({ idx, scale, tx, ty, rotation, gesture: gesture && gesture.mode, preloadedNext: v.dataset.preloadedNext === '1' }),
+  };
 
   return v;
 }
