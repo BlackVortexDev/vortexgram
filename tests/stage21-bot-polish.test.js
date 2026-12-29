@@ -324,3 +324,47 @@ test('stage21 item6: inline-mode composer send button is a crisp accent disc wit
   const tail = botCss.slice(botCss.indexOf('Stage 20 phase 3'));
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(tail), 'phase 3+ CSS remains literal-free');
 });
+
+/* --------------------------------------------------------------------- */
+/* Item 7 ? in-app location card without external tiles                   */
+/* --------------------------------------------------------------------- */
+
+test('stage21 item7: location card is a static in-app preview with coordinates and a safe map link', () => {
+  const map = read('public/map-picker.js');
+  const css = read('public/style.css');
+  const server = read('server.js');
+
+  const card = blockBetween(map, 'function buildStaticLocPreview(stage)', 'window.VXMapOpenPicker');
+  assert.ok(card.includes('vxloc-map vxloc-static'), 'card uses static in-app preview class');
+  assert.ok(card.includes('buildStaticLocPreview(stage)'), 'card builds static svg preview');
+  assert.ok(!card.includes('new VXMap('), 'location card never instantiates a tile map');
+  assert.ok(!/tile\.openstreetmap|el\.src\s*=/.test(card), 'location card performs no tile requests');
+  assert.ok(card.includes('<small class="vxloc-coord" dir="ltr">'), 'coordinates shown in LTR isolated small');
+  assert.ok(card.includes('\u0628\u0627\u0632 \u06a9\u0631\u062f\u0646 \u062f\u0631 \u0646\u0642\u0634\u0647'), 'safe open-in-maps link text');
+  assert.ok(card.includes('target="_blank" rel="noopener noreferrer nofollow"'), 'external link opens safely');
+  assert.ok(card.includes('var safeHref = googleViewUrl(lat, lng, label);'), 'link URL built from validated numeric coords');
+  assert.ok(card.includes("stage.setAttribute('role', 'button')") && card.includes("stage.setAttribute('tabindex', '0')"), 'static preview is keyboard accessible');
+  assert.ok(!/data-a="neshan"|data-a="google"/.test(card), 'no direct app deep links from the card buttons');
+
+  // External tile policy: consent + server CSP gate, default off.
+  assert.ok(map.includes("var TILE_CONSENT_KEY = 'vx_map_tiles_consent';"), 'tile consent key');
+  assert.ok(map.includes('tilesAllowed: !!(d && d.tilesAllowed)'), 'config records server tile allowance');
+  const tilesOn = blockBetween(map, 'VXMap.prototype._tilesOn', 'VXMap.prototype._ensureCfg');
+  assert.ok(tilesOn.includes('if (!CFG || !CFG.tilesAllowed) return false;') && tilesOn.includes('return hasTileConsent();'), 'tiles need both server allowance and local consent');
+  const renderIdx = map.indexOf('VXMap.prototype._render = function');
+  const renderStart = map.slice(renderIdx, map.indexOf('var cfg = this.custom || TILE_STYLES', renderIdx));
+  assert.ok(renderStart.includes('if (!this._tilesOn())') && renderStart.includes("this.el.classList.add('vxmap-static')") && renderStart.includes('return;'), 'render short-circuits to static before tile loop');
+  assert.ok(server.includes("tilesAllowed: process.env.VX_MAP_TILES_ALLOWED === '1',"), 'server disables external tiles by default');
+  assert.ok(server.includes('tileConsentRequired: true,'), 'server flags consent requirement');
+  const cspLine = (server.match(/res\.setHeader\('Content-Security-Policy',[^\n]+/) || [''])[0];
+  assert.ok(cspLine.includes("img-src 'self' data: blob: https:"), 'CSP img-src unchanged / single-line');
+  assert.ok(map.includes('window.VXMapHasTileConsent') && map.includes('window.VXMapSetTileConsent'), 'consent helpers exported');
+
+  // Static preview styling uses theme tokens, 40px targets and focus rings.
+  assert.ok(/\.vxloc-bg\{[^}]*width:100%/.test(css), 'static svg fills preview');
+  assert.ok(/\.vxloc-bg-base\{fill:var\(--map-bg\);\}/.test(css), 'static base uses token');
+  assert.ok(/\.vxloc-blk\{fill:var\(--surface-container-high\);\}/.test(css), 'static blocks use token');
+  assert.ok(/\.vxloc-pin\{[^}]*left:50%/.test(css), 'pin centred on preview');
+  assert.ok(/\.vxloc-b\{[^}]*min-height:40px/.test(css), 'link/button targets >= 40px');
+  assert.ok(css.includes('.vxloc-static:focus-visible') && css.includes('.vxloc-b:focus-visible'), 'focus-visible styles');
+});

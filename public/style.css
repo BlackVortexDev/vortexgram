@@ -2282,11 +2282,26 @@ body.vxm-lock{overflow:hidden !important;}
 .vxloc{width:min(300px,72vw);}
 .vxloc-map{position:relative;width:100%;height:170px;border-radius:var(--tg-r-12);overflow:hidden;background:var(--map-bg);cursor:pointer;}
 .vxloc-mini{position:absolute;inset:0;}
+/* Stage 21 item 7: static in-app location preview (no external tile fetch). */
+.vxloc-static{cursor:pointer;outline:none;}
+.vxloc-static:focus-visible{box-shadow:0 0 0 2px var(--primary);}
+.vxloc-bg{position:absolute;inset:0;width:100%;height:100%;display:block;}
+.vxloc-bg-base{fill:var(--map-bg);}
+.vxloc-road{fill:var(--surface-container);}
+.vxloc-blk{fill:var(--surface-container-high);}
+.vxloc-park{fill:var(--primary-container);opacity:.75;}
+.vxloc-water{fill:var(--primary);opacity:.45;}
+.vxloc-pin{position:absolute;left:50%;top:50%;width:28px;height:40px;margin:-40px 0 0 -14px;pointer-events:none;filter:drop-shadow(0 3px 6px rgba(var(--black-rgb),.45));}
+.vxloc-pin .vxmap-pin{display:block;width:28px;height:40px;}
+.vxmap-static .vxmap-plane{background-color:var(--map-plane-dark);}
+.vxmap-static .vxmap-attrib{color:var(--map-attrib);}
 .vxloc-info{padding:7px 2px 4px;}
-.vxloc-info b{display:block;font-size:var(--tg-fs-12);line-height:1.5;color:var(--on-surface);}
+.vxloc-info b{display:block;font-size:var(--tg-fs-12);line-height:1.5;color:var(--on-surface);overflow-wrap:anywhere;}
 .vxloc-info small{display:block;font-size:10.5px;color:var(--on-surface-variant);font-variant-numeric:tabular-nums;}
+.vxloc-coord{direction:ltr;text-align:start;unicode-bidi:isolate;}
 .vxloc-acts{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;}
-.vxloc-b{min-height:40px;height:auto;padding:0 12px;border-radius:9px;border:1px solid var(--border);background:var(--surface-container-high);color:var(--on-surface-variant);font-size:11.5px;font-weight:var(--tg-fw-bold);display:flex;align-items:center;gap:5px;cursor:pointer;}
+.vxloc-b{min-height:40px;height:auto;padding:0 12px;border-radius:9px;border:1px solid var(--border);background:var(--surface-container-high);color:var(--on-surface-variant);font-size:11.5px;font-weight:var(--tg-fw-bold);display:flex;align-items:center;gap:5px;cursor:pointer;text-decoration:none;box-sizing:border-box;}
+.vxloc-b:focus-visible{outline:2px solid var(--primary);outline-offset:2px;}
 .vxloc-b .icon{width:14px;height:14px;}
 .vxloc-b.primary{background:var(--primary);color:var(--on-primary);border-color:transparent;}
 

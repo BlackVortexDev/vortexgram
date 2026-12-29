@@ -6810,6 +6810,10 @@ app.get('/api/map-config', (req, res) => {
     tileAttrib: String(process.env.VX_MAP_ATTRIB || MAP_ATTRIB_DEFAULT).slice(0, 120),
     trafficUrl: safeTemplate(process.env.VX_TRAFFIC_URL),
     maxZoom: 19,
+    /* Stage 21 item 7: external tiles stay off unless the operator opts in
+       (CSP/tile policy) AND the client records explicit user consent. */
+    tilesAllowed: process.env.VX_MAP_TILES_ALLOWED === '1',
+    tileConsentRequired: true,
   });
 });
 /* وضعیت سرویس؛ برای فهمیدن اینکه آیا ذخیره‌سازی رسانه پایدار است یا خیر.

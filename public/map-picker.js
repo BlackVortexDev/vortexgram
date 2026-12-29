@@ -69,11 +69,24 @@ var TILE_FALLBACKS = ['fr', 'de', 'std'];
   function clampLat(lat) { return Math.max(-85.05112878, Math.min(85.05112878, lat)); }
   function fmtLat(lat) { return (Math.abs(lat)).toFixed(5); }
 
-  /* ---------- پیکربندی سرور (کاشی سفارشی/نشان + ترافیک) ---------- */
+  /* ---------- پیکربندی سرور (کاشی سفارشی/نشان + ترافیک) ----------
+     Stage 21 item 7: external map tiles are never fetched by default. A tile
+     layer only loads when the server explicitly allows it (CSP/tile policy)
+     AND the user opted in on this device. Without both, VXMap paints a
+     static in-app background and the location card is fully offline. */
   var CFG = null;
+  var CFG_PROMISE = null;
+  var TILE_CONSENT_KEY = 'vx_map_tiles_consent';
+  function hasTileConsent() {
+    try { return localStorage.getItem(TILE_CONSENT_KEY) === '1'; } catch (e) { return false; }
+  }
+  function setTileConsent(on) {
+    try { localStorage.setItem(TILE_CONSENT_KEY, on ? '1' : '0'); } catch (e) {}
+  }
   function loadCfg() {
     if (CFG) return Promise.resolve(CFG);
-    return fetch('/api/map-config', { credentials: 'same-origin' })
+    if (CFG_PROMISE) return CFG_PROMISE;
+    CFG_PROMISE = fetch('/api/map-config', { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .catch(function () { return null; })
       .then(function (d) {
@@ -82,9 +95,11 @@ var TILE_FALLBACKS = ['fr', 'de', 'std'];
           tileAttrib: (d && d.tileAttrib) || '© OpenStreetMap',
           trafficUrl: (d && d.trafficUrl) || '',
           maxZoom: (d && d.maxZoom) || 19,
+          tilesAllowed: !!(d && d.tilesAllowed),
         };
         return CFG;
       });
+    return CFG_PROMISE;
   }
 
   /* جایگزینی الگوی کاشی؛ {s} را با زیردامنه و بقیه را با اعداد پر می‌کند */
@@ -367,8 +382,40 @@ var TILE_FALLBACKS = ['fr', 'de', 'std'];
     });
   };
 
+  VXMap.prototype._tilesOn = function () {
+    if (!CFG || !CFG.tilesAllowed) return false;
+    return hasTileConsent();
+  };
+  VXMap.prototype._ensureCfg = function () {
+    var self = this;
+    if (CFG || this._cfgPending) return;
+    this._cfgPending = true;
+    loadCfg().then(function () {
+      self._cfgPending = false;
+      self.render(true);
+    });
+  };
   VXMap.prototype._render = function () {
     var self = this;
+    if (!this._tilesOn()) {
+      this.el.classList.add('vxmap-static');
+      if (this._els) {
+        for (var sk in this._els) { try { this._els[sk].remove(); } catch (e) {} }
+      }
+      this._els = {};
+      var ov0 = this.el.querySelector('.vxmap-ov');
+      if (ov0) ov0.remove();
+      this.z = Math.round(this.zoom);
+      this._origin = { cx: 0, cy: 0, vw: 0, vh: 0, scale: this._scale() };
+      this._place(this.marker, this._pin);
+      this._place(this.me, this._meLL);
+      this.cross.hidden = !this.pickMode;
+      var at0 = this.el.querySelector('.vxmap-attrib');
+      if (at0) at0.textContent = 'پیش‌نمایش درون‌برنامه‌ای';
+      this._ensureCfg();
+      return;
+    }
+    this.el.classList.remove('vxmap-static');
     var cfg = this.custom || TILE_STYLES[this.style] || TILE_STYLES.std;
     /* حالت تیره با فیلتر روی همان کاشی‌های OSM ساخته می‌شود (سرویس جدا لازم نیست) */
     var isDark = !this.custom && !!(cfg && cfg.dark);
@@ -727,6 +774,32 @@ var TILE_FALLBACKS = ['fr', 'de', 'std'];
       }
       if (cfg.trafficUrl) map._trafficCfg = { url: cfg.trafficUrl, attrib: 'ترافیک' };
       stage.appendChild(map.el);
+      /* Stage 21 item 7: external tiles need explicit consent; when the
+         server allows them, expose a toggle instead of silently fetching. */
+      if (cfg.tilesAllowed) {
+        var sideTiles = ov.querySelector('.vxmp-side');
+        var tRow = document.createElement('div');
+        tRow.className = 'vxmp-srow';
+        var tBtn = document.createElement('button');
+        tBtn.type = 'button';
+        tBtn.className = 'vxmp-mbtn';
+        tBtn.dataset.a = 'tiles';
+        function syncTilesBtn() {
+          var on = hasTileConsent();
+          tBtn.classList.toggle('active', on);
+          tBtn.textContent = on ? 'نقشهٔ بیرونی: روشن' : 'بارگذاری نقشهٔ بیرونی';
+        }
+        tBtn.onclick = function () {
+          setTileConsent(!hasTileConsent());
+          map._els = {};
+          try { map.plane.innerHTML = ''; } catch (e) {}
+          syncTilesBtn();
+          map.render(true);
+        };
+        syncTilesBtn();
+        tRow.appendChild(tBtn);
+        if (sideTiles) sideTiles.insertBefore(tRow, sideTiles.firstChild);
+      }
 
       var picked = { lat: map.lat, lon: map.lon, label: '' };
       map.pickMode = true;
@@ -999,6 +1072,49 @@ var TILE_FALLBACKS = ['fr', 'de', 'std'];
     if (typeof v === 'string' && v.trim() !== '') { var n = parseFloat(v); return isFinite(n) ? n : NaN; }
     return NaN;
   }
+  /* Stage 21 item 7: fully in-app static location preview. It never asks
+     the network for map tiles; the pin sits at the centre of a token-themed
+     city-block illustration and the only external action is an explicit,
+     validated "باز کردن در نقشه" link with noopener/noreferrer. */
+  function buildStaticLocPreview(stage) {
+    var NS = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'vxloc-bg');
+    svg.setAttribute('viewBox', '0 0 300 170');
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+    svg.setAttribute('aria-hidden', 'true');
+    function shape(tag, cls, attrs) {
+      var el = document.createElementNS(NS, tag);
+      el.setAttribute('class', cls);
+      if (attrs) Object.keys(attrs).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+      svg.appendChild(el);
+      return el;
+    }
+    shape('rect', 'vxloc-bg-base', { x: 0, y: 0, width: 300, height: 170 });
+    /* roads */
+    shape('rect', 'vxloc-road', { x: 74, y: 0, width: 7, height: 170 });
+    shape('rect', 'vxloc-road', { x: 150, y: 0, width: 9, height: 170 });
+    shape('rect', 'vxloc-road', { x: 226, y: 0, width: 6, height: 170 });
+    shape('rect', 'vxloc-road', { x: 0, y: 52, width: 300, height: 7 });
+    shape('rect', 'vxloc-road', { x: 0, y: 108, width: 300, height: 8 });
+    /* city blocks */
+    var blocks = [
+      [10, 8, 52, 34], [88, 10, 52, 32], [168, 9, 48, 33], [240, 12, 48, 30],
+      [12, 68, 50, 30], [92, 68, 46, 30], [170, 68, 44, 30], [242, 66, 44, 32],
+      [10, 126, 52, 32], [88, 126, 52, 32], [168, 126, 48, 30]
+    ];
+    blocks.forEach(function (b) {
+      shape('rect', 'vxloc-blk', { x: b[0], y: b[1], width: b[2], height: b[3], rx: 5 });
+    });
+    /* park + river accents */
+    shape('rect', 'vxloc-park', { x: 240, y: 126, width: 50, height: 36, rx: 8 });
+    shape('path', 'vxloc-water', { d: 'M196 170 C214 146 238 142 262 150 C280 156 291 161 300 163 L300 170 Z' });
+    var pin = document.createElement('span');
+    pin.className = 'vxloc-pin';
+    pin.innerHTML = VX_PIN_SVG;
+    stage.appendChild(svg);
+    stage.appendChild(pin);
+  }
   function locationCard(m) {
     var wrap = document.createElement('div');
     wrap.className = 'vxloc';
@@ -1010,40 +1126,44 @@ var TILE_FALLBACKS = ['fr', 'de', 'std'];
     }
     var label = (m.geo && m.geo.label) || m.content || (fmtLat(lat) + ' , ' + fmtLat(lng));
     var stage = document.createElement('div');
-    stage.className = 'vxloc-map';
+    stage.className = 'vxloc-map vxloc-static';
+    stage.setAttribute('role', 'button');
+    stage.setAttribute('tabindex', '0');
+    stage.setAttribute('aria-label', 'پیش‌نمایش موقعیت ' + label + ' — نمایش گزینه‌های نقشه');
+    buildStaticLocPreview(stage);
     var info = document.createElement('div');
     info.className = 'vxloc-info';
-    info.innerHTML = '<b>' + esc(label) + '</b><small>' + fmtLat(lat) + ' , ' + fmtLat(lng) + '</small>';
+    info.innerHTML = '<b dir="auto">' + esc(label) + '</b><small class="vxloc-coord" dir="ltr">' + fmtLat(lat) + ' , ' + fmtLat(lng) + '</small>';
     var acts = document.createElement('div');
     acts.className = 'vxloc-acts';
+    var safeHref = googleViewUrl(lat, lng, label);
     acts.innerHTML =
-      '<button type="button" class="vxloc-b primary" data-a="neshan">' + ic('map-pin') + ' نشان</button>' +
-      '<button type="button" class="vxloc-b" data-a="google">' + ic('globe') + ' گوگل‌مپ</button>' +
+      '<a class="vxloc-b primary vxloc-open" href="' + esc(safeHref) + '" target="_blank" rel="noopener noreferrer nofollow">' + ic('map-pin') + ' باز کردن در نقشه</a>' +
       '<button type="button" class="vxloc-b" data-a="nav">' + ic('navigation') + ' مسیریابی</button>';
     wrap.appendChild(stage); wrap.appendChild(info); wrap.appendChild(acts);
     applyIcons(wrap);
 
-    /* پیش‌نمایش نقشه: چند کاشی، ساخته‌شده با موتور خودمان */
-    var mini = new VXMap({ lat: lat, lon: lng, zoom: 14, interactive: false, className: 'vxloc-mini' });
-    stage.appendChild(mini.el);
-
-    function apps(mode) { openMapApps(lat, lng, label); }
+    /* Tap/Enter on the static preview opens the app chooser sheet; never tiles. */
     acts.addEventListener('click', function (e) {
       var b = e.target.closest('[data-a]');
       if (!b) return;
       e.stopPropagation();
-      /* دکمه‌های کارت مستقیم اجرا می‌شوند؛ ورقِ انتخاب از tap روی خودِ نقشهٔ کوچک باز می‌شود */
       if (b.dataset.a === 'nav') openDirections(lat, lng, label);
-      else if (b.dataset.a === 'google') openMapsView('google', lat, lng, label);
-      else if (b.dataset.a === 'neshan') openMapsView('neshan', lat, lng, label);
     });
-    stage.addEventListener('click', function (e) { e.stopPropagation(); openMapApps(lat, lng, label); });
+    var openSheet = function () { openMapApps(lat, lng, label); };
+    stage.addEventListener('click', function (e) { e.stopPropagation(); openSheet(); });
+    stage.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openSheet(); }
+    });
     return wrap;
   }
 
   window.VXMapOpenPicker = openLocationPicker;
   window.VXMapOpenApps = openMapApps;
   window.VXMapLocationCard = locationCard;
+  window.VXMapHasTileConsent = hasTileConsent;
+  window.VXMapSetTileConsent = setTileConsent;
+  window.VXMapTilesOn = function () { return !!(CFG && CFG.tilesAllowed && hasTileConsent()); };
   window.VXMapSearchPlace = searchPlace;
   window.VXMapDirections = openDirections;
 })();
