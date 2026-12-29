@@ -518,7 +518,7 @@ test('stage19 ph2 API: reply keyboards, typing, commands/scopes, menu button, pr
     const html = await dl.text();
     assert.ok(html.includes('<base href="/">'), 'base href injected for nested assets');
     assert.ok(html.includes('name="vx-bot-deeplink" content="bot_owner1"'), 'deeplink meta injected');
-    assert.ok(html.includes('tg/bot-reply.js?v=2') && html.includes('id="composer-bot-menu"'), 'phase 2 client assets served');
+    assert.ok(html.includes('tg/bot-reply.js?v=3') && html.includes('id="composer-bot-menu"'), 'phase 2 client assets served');
     const badDl = await fetch(base + '/b/x', { redirect: 'manual' });
     assert.strictEqual(badDl.status, 302);
     assert.ok(String(badDl.headers.get('location') || '').includes('/app'));
@@ -710,11 +710,11 @@ test('stage19 ph2 static: client files are DOM-built, assets bumped, CSS token-o
 
   // index.html + sw.js asset versions and hooks
   assert.ok(html.includes('id="composer-bot-menu"') && html.includes('id="composer-kb-toggle"'), 'composer buttons present');
-  assert.ok(html.includes('tg/bot-reply.js?v=2'), 'bot-reply script included');
-  assert.ok(html.includes('tg/bot-cards.css?v=7') && html.includes('bot-cards.js?v=5'), 'bot assets bumped');
-  assert.ok(html.includes('app.js?v=345') && html.includes('tg/bot-info.js?v=21') && html.includes('icons.js?v=104'), 'client assets bumped');
-  assert.ok(sw.includes("vortex-v517"), 'SW cache bumped');
-  for (const asset of ['/tg/bot-reply.js?v=2', '/tg/bot-cards.css?v=7', '/bot-cards.js?v=5', '/tg/bot-info.js?v=21', '/app.js?v=345', '/icons.js?v=104']) {
+  assert.ok(html.includes('tg/bot-reply.js?v=3'), 'bot-reply script included');
+  assert.ok(html.includes('tg/bot-cards.css?v=8') && html.includes('bot-cards.js?v=6'), 'bot assets bumped');
+  assert.ok(html.includes('app.js?v=346') && html.includes('tg/bot-info.js?v=22') && html.includes('icons.js?v=105'), 'client assets bumped');
+  assert.ok(sw.includes("vortex-v518"), 'SW cache bumped');
+  for (const asset of ['/tg/bot-reply.js?v=3', '/tg/bot-cards.css?v=8', '/bot-cards.js?v=6', '/tg/bot-info.js?v=22', '/app.js?v=346', '/icons.js?v=105']) {
     assert.ok(sw.includes(asset), 'SW shell includes ' + asset);
   }
   assert.ok(app.includes('vx-bot-deeplink') && app.includes('_deepBot') && app.includes('VXBotInfo.open'), 'deep link handling in app.js');

@@ -777,25 +777,27 @@ html[data-theme] .composer .composer-field { position: relative; }
 html[data-theme] .composer .composer-field #mention-pop {
   position: absolute !important;
   top: auto !important;
-  bottom: calc(100% + 10px) !important;
+  bottom: calc(100% + 14px) !important;
   left: auto !important;
   right: auto !important;
   inset-inline-start: 0 !important;
   inset-inline-end: auto !important;
   margin: 0;
-  width: min(340px, 100%);
+  width: min(360px, 100%);
   max-width: 100%;
-  max-height: min(48vh, 320px);
+  max-height: min(48vh, 340px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
   border-radius: 18px;
+  direction: rtl;
   background: var(--tg-lg-bg);
-  color: var(--tg-lg-text);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
+  background: color-mix(in srgb, var(--tg-surface) 95%, transparent);
+  color: var(--tg-text);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  backdrop-filter: blur(30px) saturate(190%);
   border: 1px solid var(--tg-lg-edge);
-  box-shadow: var(--tg-glass-shadow);
+  box-shadow: var(--tg-glass-shadow), 0 18px 44px var(--tg-shadow);
   z-index: 70;
 }
 #mention-pop .vx-cmd-item {
@@ -803,6 +805,12 @@ html[data-theme] .composer .composer-field #mention-pop {
   padding: 8px 10px;
   gap: 10px;
 }
+/* RTL column order: icon on the right, command/name in the middle, description on the left. */
+#mention-pop .mention-item { direction: rtl; flex-wrap: nowrap; }
+#mention-pop .mention-item > .av,
+#mention-pop .mention-item > .mention-av { order: 1; flex: none; }
+#mention-pop .mention-item > .mention-name { order: 2; }
+#mention-pop .mention-item > .mention-sub { order: 3; }
 #mention-pop .vx-cmd-av {
   width: 32px;
   height: 32px;
@@ -841,6 +849,19 @@ html[data-theme] .composer .composer-field #mention-pop {
 .vx-botp .vx-info-scroll { padding-bottom: 20px; }
 .vx-botp .vx-hero { padding-top: 6px; }
 .vx-botp-ring { background: var(--av-grad-0); }
+/* Bot profile avatar: coloured initial disc, like user/group avatars. Beats
+   the generic hero-avatar theme rules that paint a flat solid circle. */
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core {
+  background-color: transparent !important;
+  background-image: var(--av-grad-0) !important;
+  color: var(--vx-p-ffffff) !important;
+  text-shadow: none !important;
+}
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-1 { background-image: var(--av-grad-1) !important; }
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-2 { background-image: var(--av-grad-2) !important; }
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-3 { background-image: var(--av-grad-3) !important; }
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-4 { background-image: var(--av-grad-4) !important; }
+html[data-theme] body .vx-info-panel.vx-botp .vx-hero-av-core.hg-5 { background-image: var(--av-grad-5) !important; }
 .vx-botp-short {
   margin: 8px 18px 0;
   font-size: var(--tg-fs-14);
@@ -924,6 +945,29 @@ html[data-theme] .composer .composer-field #mention-pop {
 .vx-botp-act:active { transform: scale(.97); }
 .vx-botp-act:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 .vx-botp-card { padding: 12px 14px; }
+/* The generic info-panel theme rules force every .vx-card to padding:0,
+   which pushed the bot section titles flush against (and clipping at) the
+   card edge. Restore inner padding for bot profile cards and keep rows flush. */
+html[data-theme][data-theme] body .tg-panel-new.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card {
+  padding: 12px 14px !important;
+  overflow: visible !important;
+}
+html[data-theme][data-theme] body .tg-panel-new.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card .vx-botp-sec-title {
+  margin: 0 0 6px !important;
+  padding: 0 !important;
+  max-width: 100% !important;
+  overflow: visible !important;
+  white-space: normal !important;
+  text-align: start !important;
+}
+html[data-theme][data-theme] body .tg-panel-new.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card .vx-info-row {
+  padding: 10px 0 !important;
+  min-height: 56px !important;
+  gap: 12px !important;
+}
+html[data-theme][data-theme] body .tg-panel-new.vx-info-panel.vx-botp .vx-info-scroll .vx-botp-card .vx-info-row + .vx-info-row::before {
+  inset-inline-start: 0 !important;
+}
 .vx-botp-sec-title {
   margin: 0 0 6px;
   font-size: var(--tg-fs-12);
@@ -1148,7 +1192,7 @@ html[data-theme] .composer .composer-field #inline-pop,
 .inline-pop {
   position: absolute;
   top: auto;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 14px);
   inset-inline-start: 0;
   inset-inline-end: auto;
   margin: 0;
@@ -1159,12 +1203,14 @@ html[data-theme] .composer .composer-field #inline-pop,
   flex-direction: column;
   padding: 6px;
   border-radius: 18px;
+  direction: rtl;
   background: var(--tg-lg-bg);
-  color: var(--tg-lg-text);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
+  background: color-mix(in srgb, var(--tg-surface) 95%, transparent);
+  color: var(--tg-text);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  backdrop-filter: blur(30px) saturate(190%);
   border: 1px solid var(--tg-lg-edge);
-  box-shadow: var(--tg-glass-shadow);
+  box-shadow: var(--tg-glass-shadow), 0 18px 44px var(--tg-shadow);
   z-index: 71;
   overflow: hidden;
 }
@@ -1201,6 +1247,7 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
 }
 .inline-item {
   display: flex;
+  direction: rtl;
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -1220,6 +1267,7 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
 .inline-item.sel { box-shadow: inset 0 0 0 1px var(--tg-accent-soft); }
 .inline-item:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: -2px; }
 .inline-thumb {
+  order: 1;
   width: 36px;
   height: 36px;
   border-radius: 10px;
@@ -1234,7 +1282,7 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
   direction: ltr;
 }
 .inline-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.inline-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.inline-info { order: 2; display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .inline-title {
   font-weight: var(--tg-fw-semibold, 600);
   font-size: var(--tg-fs-13);
@@ -1263,4 +1311,44 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
 }
 @media (prefers-reduced-motion: reduce) {
   .vxf-copy, .vxf-spoiler, .vxf-spoiler-body, .inline-item { transition: none !important; }
+}
+
+
+/* Stage 21 item 4: bidi isolation for LTR tokens inside RTL bubbles/palette. */
+.vxf-bidi, .vx-bidi { unicode-bidi: isolate; }
+.vxf-bidi[dir="ltr"], .vx-bidi[dir="ltr"] { direction: ltr; }
+.vxf-mention, .vx-bidi-mention { color: var(--tg-accent); font-weight: 600; }
+.vxf-cmd, .vx-bidi-cmd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.vxf-link > bdi { unicode-bidi: isolate; }
+#mention-pop .mention-sub bdi, #mention-pop .mention-name bdi { unicode-bidi: isolate; }
+.inline-title bdi, .inline-desc bdi { unicode-bidi: isolate; }
+
+/* Stage 21 item 5: bot popups (palette + inline) own the foreground; toasts
+   queue while a popup is open and can never be displayed simultaneously. */
+#toast { z-index: var(--z-toast); }
+html[data-theme] body.vx-bot-pop-open #toast { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+
+/* Stage 21 item 6: the inline-mode send button stays a crisp accent disc
+   with a high-contrast arrow (never a faded or transparent circle). */
+html[data-theme][data-theme] body #conversation #composer.vx-inline-open .composer-actions,
+html[data-theme][data-theme] body #conversation #composer.has-text .composer-actions {
+  background: var(--tg-accent) !important;
+  border-color: transparent !important;
+}
+html[data-theme][data-theme] body #conversation #composer.vx-inline-open .composer-actions .send-btn,
+html[data-theme][data-theme] body #conversation #composer.has-text .composer-actions .send-btn {
+  background: var(--tg-accent) !important;
+  background-image: none !important;
+  color: var(--tg-accent-text) !important;
+  opacity: 1 !important;
+  transform: none !important;
+  pointer-events: auto !important;
+}
+html[data-theme][data-theme] body #conversation #composer.vx-inline-open .composer-actions .send-btn .icon,
+html[data-theme][data-theme] body #conversation #composer.vx-inline-open .composer-actions .send-btn svg,
+html[data-theme][data-theme] body #conversation #composer.has-text .composer-actions .send-btn .icon,
+html[data-theme][data-theme] body #conversation #composer.has-text .composer-actions .send-btn svg {
+  color: var(--tg-accent-text) !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
 }

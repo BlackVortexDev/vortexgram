@@ -43,20 +43,36 @@
     i.className = 'icon vx-ic';
     return i;
   }
-  function applyIcons(root) {
+  /* Render `<i data-lucide>` placeholders into inline SVGs. The previous
+     helper named itself applyIcons and recursed forever, leaving every
+     topbar pill / CTA / action icon as an empty <i>. Call the global/local
+     lucide shim directly instead. */
+  function renderIcons(root) {
+    if (!root) return;
     try {
-      if (typeof applyIcons === 'function') { applyIcons(root); return; }
+      if (window.lucide && typeof window.lucide.createIcons === 'function') { window.lucide.createIcons(root); return; }
     } catch (e) {}
     try {
       if (typeof window.applyIcons === 'function') { window.applyIcons(root); return; }
     } catch (e2) {}
-    try { if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons(root); } catch (e3) {}
+    try {
+      if (typeof window.VXShared !== 'undefined' && window.VXShared && typeof window.VXShared.reloadIcons === 'function') window.VXShared.reloadIcons(root);
+    } catch (e3) {}
   }
   function safeAvatar(url) {
     var s = String(url || '').trim();
     if (!s) return null;
     if (/^https?:\/\//i.test(s) || /^\/uploads\//i.test(s) || /^\/uploads\\/i.test(s) || /^data:image\//i.test(s)) return s;
     return null;
+  }
+  /* Stable per-bot gradient bucket — same hash as avatarEl() in app.js, so a
+     bot without a photo gets a coloured initial disc (never a black/empty
+     circle) in the chat list, chat header and profile sheet. */
+  function avatarGradClass(name) {
+    var s = String(name || '').trim() || '?';
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+    return 'hg-' + (h % 6);
   }
   function postJson(url, body) {
     return fetch(url, {
@@ -156,6 +172,7 @@
     card.appendChild(formScroll);
     m.appendChild(card);
     document.body.appendChild(m);
+    renderIcons(m);
     requestAnimationFrame(function () { m.classList.add('is-open'); });
     var returnFocus = document.activeElement;
     function close() {
@@ -318,6 +335,7 @@
         scroll.replaceChildren(el('div', 'vx-botp-loading', (err && err.message) || 'ربات یافت نشد'));
         var topErr = buildTopbar(username, null, false);
         sheet.insertBefore(topErr, scroll);
+        renderIcons(topErr);
       }
       return;
     }
@@ -369,16 +387,21 @@
       avBtn.dataset.act = av ? 'avatar' : '';
       avBtn.setAttribute('aria-label', av ? 'نمایش تصویر ربات' : 'تصویر ربات');
       var ring = el('span', 'vx-hero-av-ring vx-botp-ring');
-      var core = el('span', 'vx-hero-av-core');
+      var core = el('span', 'vx-hero-av-core ' + avatarGradClass(display));
+      /* The initial always sits under the photo: a missing or broken image
+         degrades to the coloured letter disc instead of a black/empty ring. */
+      core.textContent = initial;
       if (av) {
         var img = document.createElement('img');
         img.alt = '';
         img.decoding = 'async';
         img.src = av;
-        img.onerror = function () { img.remove(); core.textContent = initial; };
+        img.onerror = function () {
+          img.remove();
+          core.textContent = initial;
+          core.classList.remove('has-photo');
+        };
         core.appendChild(img);
-      } else {
-        core.textContent = initial;
       }
       ring.appendChild(core);
       avBtn.appendChild(ring);
@@ -507,7 +530,7 @@
       sc.appendChild(el('div', 'vx-botp-hint', 'لینک عمیق ربات: ' + deepLinkFor(username)));
 
       sheet.appendChild(sc);
-      applyIcons(sheet);
+      renderIcons(sheet);
       try {
         var focusEl = sheet.querySelector('#vx-botp-cta') || sheet.querySelector('button');
         if (focusEl && !closed) focusEl.focus();

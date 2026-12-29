@@ -424,12 +424,12 @@ test('stage20 ph3 static: DOM-only client assets, versions, SW cache, CSS tokens
 
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8');
-  assert.ok(html.includes('tg/bot-format.js?v=1') && html.includes('tg/bot-inline-mode.js?v=1'), 'phase 3 scripts included');
-  assert.ok(html.indexOf('tg/bot-format.js?v=1') < html.indexOf('app.js?v=345'), 'bot-format loads before app.js');
-  assert.ok(html.indexOf('tg/bot-reply.js?v=2') < html.indexOf('tg/bot-inline-mode.js?v=1'), 'bot-inline-mode loads after bot-reply');
-  assert.ok(html.includes('tg/bot-cards.css?v=7') && html.includes('app.js?v=345'), 'asset versions bumped');
-  assert.ok(sw.includes("var CACHE = 'vortex-v517'"), 'SW cache bumped');
-  for (const asset of ['/tg/bot-format.js?v=1', '/tg/bot-inline-mode.js?v=1', '/tg/bot-cards.css?v=7', '/app.js?v=345']) {
+  assert.ok(html.includes('tg/bot-format.js?v=2') && html.includes('tg/bot-inline-mode.js?v=2'), 'phase 3 scripts included');
+  assert.ok(html.indexOf('tg/bot-format.js?v=2') < html.indexOf('app.js?v=346'), 'bot-format loads before app.js');
+  assert.ok(html.indexOf('tg/bot-reply.js?v=3') < html.indexOf('tg/bot-inline-mode.js?v=2'), 'bot-inline-mode loads after bot-reply');
+  assert.ok(html.includes('tg/bot-cards.css?v=8') && html.includes('app.js?v=346'), 'asset versions bumped');
+  assert.ok(sw.includes("var CACHE = 'vortex-v518'"), 'SW cache bumped');
+  for (const asset of ['/tg/bot-format.js?v=2', '/tg/bot-inline-mode.js?v=2', '/tg/bot-cards.css?v=8', '/app.js?v=346']) {
     assert.ok(sw.includes('"' + asset + '"'), 'SW shell includes ' + asset);
   }
 
