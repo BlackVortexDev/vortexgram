@@ -639,3 +639,53 @@ test('stage21 item8 API: grammY and raw multipart uploads actually send photo/do
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+/* --------------------------------------------------------------------- */
+/* Item 9 ? dedicated inline-keyboard screenshots                         */
+/* --------------------------------------------------------------------- */
+
+test('stage21 item9: inline-keyboard showcase script covers multi-row/icons/loading/edited for day+night x 390+768', () => {
+  const script = read('scripts/capture-stage21-inline-keyboard.js');
+  const cards = read('public/bot-cards.js');
+  const app = read('public/app.js');
+  const css = read('public/tg/bot-cards.css');
+  const icons = read('public/icons.js');
+
+  // The capture script drives a real browser through the full state machine.
+  assert.ok(script.includes("require(path.join(__dirname, '..', 'node_modules', 'playwright'))"), 'uses real Playwright browser');
+  assert.ok(script.includes("const combinations = [['day', 'light', 390, 844], ['night', 'dark', 390, 844], ['day', 'light', 768, 1024], ['night', 'dark', 768, 1024]];"), 'day/night x 390/768 matrix');
+  for (const needle of [
+    'inline_keyboard', "callback_data: 'order:confirm'", "web_app: { app: 'poll' }", "url: 'https://example.com/docs'",
+    'rows: rows.length', "belowBubble: kr.top >= br.bottom - 1", 'urlIcons', 'webAppIcons', 'iconRightAligned',
+    'is-busy[aria-busy="true"] .vx-ikb-spin:not([hidden])', "busyA.anim === 'vx-ikb-spin'",
+    "'/api/bot/editMessageText'", "reply_markup: EDITED_MARKUP", 'ویرایش‌شده', 'editedMark',
+    'item9-inline-keyboard-results.json', "item9-inline-keyboard-'" , "item9-inline-keyboard-edited-'", "item9-inline-keyboard-loading-'",
+    'keyboard stays below bubble and inside viewport with no overflow',
+  ]) assert.ok(script.includes(needle), 'capture script covers: ' + needle);
+
+  // Client/CSS contract the screenshots rely on.
+  assert.ok(cards.includes('function renderInlineKeyboard') && cards.includes('function kindOfButton') && cards.includes('function iconNameForButton'), 'inline keyboard renderer present');
+  assert.ok(cards.includes("if (kind === 'url') return 'corner-up-right';") && cards.includes("if (kind === 'web_app') return 'layout';"), 'link and web_app icons mapped');
+  assert.ok(icons.includes("'corner-up-right':") && icons.includes("'layout':"), 'both icon glyphs exist');
+  assert.ok(cards.includes('setBtnBusy(btn, true)') && cards.includes("btn.setAttribute('aria-busy', 'true')") && cards.includes('.vx-ikb-spin'), 'loading state marks button busy and reveals spinner');
+  assert.ok(cards.includes('function applyInlineBotUpdate') && cards.includes('bubble.after(fresh)'), 'edited keyboard is re-rendered after bot edit');
+  assert.ok(app.includes("ed.textContent = 'ویرایش‌شده'") && app.includes('VXBotCards.applyInlineBotUpdate(d.id, d.roomId, d.botEdit)'), 'edited message applies live bot edit in the chat');
+  assert.ok(/\.msg:has\(> \.vx-ikb\)/.test(css) && /\.vx-ikb-spin\s*\{[^}]*animation:\s*vx-ikb-spin/.test(css) && /\.vx-ikb-btn\.is-busy \.vx-ikb-txt\s*\{[^}]*opacity/.test(css), 'keyboard under bubble + loading CSS');
+
+  // When the showcase has been captured locally, the generated evidence must be complete and green.
+  const out = path.join(ROOT, 'screenshots', 'stage21');
+  const resFile = path.join(out, 'item9-inline-keyboard-results.json');
+  if (fs.existsSync(resFile)) {
+    const res = JSON.parse(fs.readFileSync(resFile, 'utf8'));
+    assert.strictEqual(res.failed, 0, 'showcase has no failed checks');
+    assert.ok(res.passed >= 32 && res.total >= 32, 'showcase covers all 4 combinations x checks');
+    for (const theme of ['day', 'night']) {
+      for (const w of [390, 768]) {
+        for (const kind of ['', '-edited', '-loading']) {
+          const f = path.join(out, 'item9-inline-keyboard' + kind + '-' + theme + '-' + w + '.png');
+          assert.ok(fs.existsSync(f) && fs.statSync(f).size > 3000, 'screenshot exists: ' + path.basename(f));
+        }
+      }
+    }
+  }
+});
