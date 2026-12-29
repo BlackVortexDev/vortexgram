@@ -6,7 +6,7 @@ const http = require('http');
 const express = require('express');
 const multer = require('multer');
 const { WebSocketServer } = require('ws');
-const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const { createMediaStorage } = require('./server/media-storage');
 
 // ---------- .env ----------
 try {
@@ -1352,68 +1352,53 @@ function projectUserFor(viewerName, targetInput, opts) {
   return out;
 }
 
-const R2_ENABLED = !!(process.env.R2_ACCOUNT_ID && process.env.R2_ACCESS_KEY_ID && process.env.R2_SECRET_ACCESS_KEY && process.env.R2_BUCKET);
-let r2 = null;
-if (R2_ENABLED) {
-  r2 = new S3Client({
-    region: 'auto',
-    // R2_ENDPOINT lets local tests point the same client at MinIO/S3-compatible storage.
-    endpoint: (process.env.R2_ENDPOINT || '').trim() || `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-    forcePathStyle: process.env.R2_FORCE_PATH_STYLE === '1' ? true : undefined,
-    credentials: {
-      accessKeyId: process.env.R2_ACCESS_KEY_ID,
-      secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
-    },
-  });
-}
-log.info('storage', 'media store', { mode: R2_ENABLED ? 'cloudflare-r2' : 'local-filesystem' });
+const mediaStorage = createMediaStorage({ uploadDir: UPLOAD_DIR, env: process.env });
+const R2_ENABLED = mediaStorage.mode === 's3';
+const r2 = mediaStorage.s3;
+log.info('storage', 'media store', { mode: R2_ENABLED ? 'cloudflare-r2' : 'local-filesystem', endpoint: R2_ENABLED ? mediaStorage.endpoint : undefined });
 if (!R2_ENABLED && (process.env.RENDER || process.env.NODE_ENV === 'production')) {
   log.warn('storage', 'R2 not configured — media will be lost on redeploy; see .env.example');
 }
-function r2Key(filename) { return 'uploads/' + filename; }
-async function r2Upload(filePath, key, contentType) {
-  if (!r2) return null;
-  const body = fs.createReadStream(filePath);
-  await r2.send(new PutObjectCommand({ Bucket: process.env.R2_BUCKET, Key: key, Body: body, ContentType: contentType }));
-  // Base عمومی شیءها (r2.dev یا دامنه سفارشی)؛ بدون آن URL مستقیم نمی‌سازیم تا
-  // cliente از مسیر /uploads/... (که auth و r2Proxy دارد) استفاده کند.
-  const pubBase = (process.env.R2_PUBLIC_BASE || '').trim().replace(/\/+$/, '');
-  return pubBase ? (pubBase + '/' + key) : null;
-}
-/* آیا ذخیره‌سازیِ رسانه بادوام است یا زودگذر؟
-   مستقیماً از R2 استفاده می‌کنیم: URLِ مستقیمِ R2 ذخیره می‌شود تا حتی
-   وقتی سرور ما در Render خاموش/دوباره‌سازی می‌شود، لینک‌ها کار کنند.
-   در حالتی که R2 تنظیم نشده باشد، به `/uploads/...` (دیسک کانتینر)
-   برمی‌گردیم — مناسب توسعهٔ محلی، ولی روی Render پایدار نیست. */
+function r2Key(filename) { return mediaStorage.keyForFilename(filename); }
+/* Objects are always referenced internally as `/uploads/<filename>`; private media
+   is served through authenticated /uploads or short-lived signed links, never a
+   public bucket URL (PUBLIC_MEDIA_BASE is informational only). */
 async function durableUpload(filePath, filename, contentType) {
-  let finalUrl = '/uploads/' + filename;
-  if (R2_ENABLED) {
-    try {
-      const r2Url = await r2Upload(filePath, r2Key(filename), contentType);
-      if (r2Url) finalUrl = r2Url;
-    } catch (e) {
-      console.error('R2 upload failed, falling back to local:', e && e.message);
-    }
+  const key = r2Key(filename);
+  let res;
+  try {
+    res = await mediaStorage.putFile(filePath, key, contentType);
+  } catch (e) {
+    console.error('media storage upload failed, keeping local file:', e && e.message);
+    res = { driver: 'local', key };
   }
-  return finalUrl;
+  if (res && res.driver === 's3') {
+    try {
+      if (path.resolve(filePath) === path.resolve(mediaStorage.localPath(key))) fs.unlinkSync(filePath);
+    } catch (e) {}
+  }
+  return '/uploads/' + filename;
 }
 async function r2Proxy(key, res, req) {
-  if (!r2) return false;
+  if (!R2_ENABLED) return false;
   try {
     const rangeHeader = (req && req.headers && req.headers.range) || '';
-    const cmdOpts = { Bucket: process.env.R2_BUCKET, Key: key };
-    if (rangeHeader) cmdOpts.Range = rangeHeader;
-    const cmd = new GetObjectCommand(cmdOpts);
-    const data = await r2.send(cmd);
-    res.setHeader('Content-Type', data.ContentType || 'application/octet-stream');
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    const obj = await mediaStorage.getObject(key, rangeHeader || undefined);
+    if (!obj) return false;
+    res.setHeader('Content-Type', obj.contentType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     res.setHeader('Accept-Ranges', 'bytes');
-    if (data.ContentRange) res.setHeader('Content-Range', data.ContentRange);
-    if (data.ContentLength != null) res.setHeader('Content-Length', data.ContentLength);
-    if (rangeHeader && data.ContentRange) res.status(206);
-    data.Body.pipe(res);
+    if (obj.contentRange) res.setHeader('Content-Range', obj.contentRange);
+    if (obj.contentLength != null) res.setHeader('Content-Length', obj.contentLength);
+    if (obj.statusCode === 206) res.status(206);
+    obj.stream.pipe(res);
     return true;
   } catch (e) {
+    if (e && e.code === 'RANGE_NOT_SATISFIABLE') {
+      res.status(416).setHeader('Content-Range', 'bytes */' + e.size);
+      res.end();
+      return true;
+    }
     return false;
   }
 }
@@ -1594,6 +1579,10 @@ if (LIVEKIT_WS_URL) {
       // URL نامعتبر — صرفاً ws: wss: را نگه دار
     }
   }
+  // Direct presigned media uploads target only the configured storage endpoint origin.
+  if (R2_ENABLED && mediaStorage.endpoint) {
+    try { connectSrc += ' ' + new URL(mediaStorage.endpoint).origin; } catch (e) {}
+  }
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'sha256-lcnobenJs5a2OIeMX42KZDSzEFLMj8Tb/BAA+jBv72k=' 'sha256-MjnHriIIh7vDrL3Sm8sEV2NFDv13jAfy+aMRbAev7gY=' 'sha256-Oa838a1i2OI5Yw/fatxKV/cXSV0WVLPN0zVoElvxHnU='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src " + connectSrc + "; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(), payment=()');
   if (IS_PROD || req.secure || req.headers['x-forwarded-proto'] === 'https') {
@@ -1661,11 +1650,12 @@ const uploadsStatic = express.static(UPLOAD_DIR, {
   },
 });
 app.use('/uploads', async (req, res) => {
-  if (!currentUser(req)) return res.status(401).json({ error: 'احراز هویت نامعتبر' });
-  const filename = req.path.slice(1);
-  if (!filename) return res.status(404).json({ error: 'فایل پیدا نشد' });
   const _cu = currentUser(req);
+  if (!_cu) return res.status(401).json({ error: 'احراز هویت نامعتبر' });
+  const filename = req.path.slice(1);
+  if (!filename || !validMediaFilename(filename)) return res.status(404).json({ error: 'فایل پیدا نشد' });
   if (db.uploadFlags && db.uploadFlags[filename] && !(_cu && _cu.isAdmin)) return res.status(403).json({ error: 'این فایل به دلیل گزارش کاربران مسدود شده است' });
+  if (!canAccessMediaFile(filename, _cu.username)) return res.status(403).json({ error: 'دسترسی به این فایل ندارید' });
   const key = r2Key(filename);
   if (R2_ENABLED) {
     const ok = await r2Proxy(key, res, req);
@@ -3192,6 +3182,18 @@ function uploadStillReferenced(filename, exceptUsername) {
   }
   return scan(copy);
 }
+async function removeStoredMedia(filename, opts) {
+  opts = opts || {};
+  const f = path.basename(String(filename || ''));
+  if (!validMediaFilename(f)) return false;
+  try { await mediaStorage.removeObject(r2Key(f)); } catch (e) {}
+  if (!opts.keepRecord && Array.isArray(db.media)) {
+    const before = db.media.length;
+    db.media = db.media.filter((r) => !r || r.filename !== f);
+    if (db.media.length !== before) { try { saveDB(); } catch (e) {} }
+  }
+  return true;
+}
 function removeAvatarFile(url, exceptUsername) {
   if (typeof url !== 'string' || !url.startsWith('/uploads/')) return;
   const filename = path.basename(url);
@@ -3201,7 +3203,7 @@ function removeAvatarFile(url, exceptUsername) {
   if (uploadStillReferenced(filename, exceptUsername)) return;
   const full = path.join(UPLOAD_DIR, filename);
   try { if (fs.existsSync(full)) fs.unlinkSync(full); } catch (e) {}
-  if (R2_ENABLED && r2) { try { r2.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET, Key: r2Key(filename) })).catch(() => {}); } catch (e) {} }
+  try { removeStoredMedia(filename); } catch (e) {}
 }
 app.post('/api/profile/avatar', auth, avatarUpload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'عکس مجاز نیست (فقط jpg/png/webp تا ۵MB)' });
@@ -3220,7 +3222,6 @@ app.post('/api/profile/avatar', auth, avatarUpload.single('file'), async (req, r
     if (!Array.isArray(req.user.avatarGallery)) req.user.avatarGallery = [];
     req.user.avatarGallery = [oldAvatar, ...req.user.avatarGallery.filter(x => x && x !== oldAvatar && x !== nextAvatar)].slice(0, 12);
   }
-  if (R2_ENABLED) { try { fs.unlink(req.file.path, () => {}); } catch (e) {} }
   saveDB();
   if (oldAvatar && oldAvatar !== nextAvatar) removeAvatarFile(oldAvatar, req.user.username);
   pushUsers();
@@ -3252,7 +3253,6 @@ app.post('/api/bots/:username/avatar', auth, avatarUpload.single('file'), async 
   const oldAvatar = bot.avatar;
   const nextAvatar = await durableUpload(req.file.path, req.file.filename, m);
   bot.avatar = nextAvatar;
-  if (R2_ENABLED) { try { fs.unlink(req.file.path, () => {}); } catch (e) {} }
   if (oldAvatar && oldAvatar !== nextAvatar && oldAvatar.startsWith('/uploads/')) {
     try { removeAvatarFile(oldAvatar, bot.username); } catch (e) {}
   }
@@ -3267,11 +3267,11 @@ app.post('/api/profile/background', auth, avatarUpload.single('file'), async (re
   if (__rfBg && __rfBg.restricted && __rfBg.noAvatar !== false) { fs.unlink(req.file.path, () => {}); return res.status(403).json({ error: 'دسترسی شما به عکس پروفایل محدود شده است' }); }
   flagSuspiciousUpload(req.user, req.file.path, req.file.filename, cleanMime(req.file.mimetype), 'profile-background');
   incUploadDaily(req.user.username);
-  if (req.user.profileBg && req.user.profileBg.startsWith('/uploads/')) {
-    fs.unlink(path.join(UPLOAD_DIR, path.basename(req.user.profileBg)), () => {});
-  }
+  const oldBg = req.user.profileBg;
   req.user.profileBg = await durableUpload(req.file.path, req.file.filename, cleanMime(req.file.mimetype));
-  if (R2_ENABLED) { try { fs.unlink(req.file.path, () => {}); } catch (e) {} }
+  if (oldBg && oldBg.startsWith('/uploads/') && oldBg !== req.user.profileBg) {
+    try { await removeStoredMedia(path.basename(oldBg)); } catch (e) {}
+  }
   saveDB(); pushUsers();
   broadcastProfile(req.user.username);
   res.json({ ok: true, profileBg: req.user.profileBg, me: publicUser(req.user) });
@@ -3929,7 +3929,7 @@ app.post('/api/admin/reports/:id/delete-message', auth, (req, res) => {
     db.messages[rid] = db.messages[rid].filter((m) => !(fn && ((m.url && String(m.url).includes(fn)) || (m.src && String(m.src).includes(fn)) || (Array.isArray(m.album) && m.album.some((u) => String(u).includes(fn))))));
     if (db.messages[rid].length !== before) broadcast && broadcast({ type: 'message-deleted', roomId: rid, id: '', all: true });
   }
-  try { if (fn) { const p = require('path').join(UPLOAD_DIR, fn); fs.unlink(p, () => {}); } } catch (e) {}
+  try { if (fn) { const p = require('path').join(UPLOAD_DIR, fn); fs.unlink(p, () => {}); if (validMediaFilename(fn)) removeStoredMedia(fn).catch(() => {}); } } catch (e) {}
   if (fn && db.uploadFlags) delete db.uploadFlags[fn];
   db.reports = (db.reports || []).filter((r) => r.id !== row.id);
   saveDB();
@@ -5480,9 +5480,9 @@ function feedVisibleTo(p, ctx, opts) {
 function feedAllowedImage(raw) {
   const s = String(raw || '').trim();
   if (!s || s.length > 2048) return null;
+  // Private media only: internal /uploads/<filename> references, never a public
+  // bucket/CDN URL (those would bypass signed, membership-checked access).
   if (/^\/uploads\/[A-Za-z0-9._-]+$/.test(s)) return s;
-  const base = String(process.env.R2_PUBLIC_BASE || '').trim().replace(/\/+$/, '');
-  if (base && s.startsWith(base + '/') && !/[\s"'<>]/.test(s)) return s;
   return null;
 }
 function feedCursor(p) { return String(p.createdAt || 0) + '.' + p.id; }
@@ -6819,21 +6819,42 @@ app.get('/api/map-config', (req, res) => {
 /* وضعیت سرویس؛ برای فهمیدن اینکه آیا ذخیره‌سازی رسانه پایدار است یا خیر.
    بدون R2، فایل‌ها روی دیسکایفا → Render هر redeploy پاک می‌شوند. */
 app.get('/api/version', (req, res) => { res.set('Cache-Control','no-store'); res.json({ version: APP_VERSION, commit: APP_BUILD, builtAt: BUILD_AT, swVersion: SW_VERSION }); });
-app.get('/api/health', (req, res) => {
+let _mediaHealthCache = { at: 0, value: null };
+async function verifyMediaStorageCached() {
+  const now = Date.now();
+  if (_mediaHealthCache.value && now - _mediaHealthCache.at < 15000) return _mediaHealthCache.value;
+  let value;
+  try { value = await mediaStorage.verify(); } catch (e) { value = { ok: false, verified: false, mode: mediaStorage.mode, durable: false, error: String((e && e.message) || e).slice(0, 120) }; }
+  _mediaHealthCache = { at: now, value };
+  return value;
+}
+app.get('/api/health', async (req, res) => {
   res.set('Cache-Control', 'no-store');
+  const storageCheck = await verifyMediaStorageCached();
+  const r2Configured = R2_ENABLED;
+  const r2Verified = r2Configured && !!storageCheck.ok;
+  const dbDegraded = IS_PROD && String(process.env.ALLOW_EPHEMERAL || '') === '1' && !String(process.env.DATABASE_URL || '').trim();
+  const missingR2Degraded = IS_PROD && String(process.env.ALLOW_EPHEMERAL || '') === '1' && !r2Configured;
+  const storageDegraded = r2Configured && !r2Verified;
+  const degraded = dbDegraded || missingR2Degraded || storageDegraded;
   res.json({
-    status: DEGRADED ? 'degraded' : 'ok',
-    degraded: DEGRADED,
+    status: degraded ? 'degraded' : 'ok',
+    degraded,
     version: APP_VERSION,
     commit: APP_BUILD,
     build: APP_BUILD,
     builtAt: BUILD_AT,
     swVersion: SW_VERSION,
     mediaStorage: R2_ENABLED ? 'cloudflare-r2' : 'local-filesystem',
-    durableMedia: R2_ENABLED,
+    durableMedia: r2Configured && r2Verified,
+    mediaStorageVerified: !!storageCheck.ok,
+    mediaStorageMode: mediaStorage.mode,
+    mediaStorageError: r2Configured && !storageCheck.ok ? (storageCheck.error || 'unverified') : undefined,
     durableHint: R2_ENABLED ? 'media survives restarts' : 'ephemeral — media is lost on redeploy/restart',
-    r2PublicBase: !!(process.env.R2_PUBLIC_BASE || '').trim(),
+    r2PublicBase: !!mediaStorage.publicMediaBase,
+    privateMedia: true,
   });
+});
 app.get('/api/user/export', auth, (req, res) => {
   const user = db.users.find((u) => u.username === req.user.username);
   if (!user) return res.status(404).json({ error: 'user not found' });
@@ -6859,7 +6880,6 @@ app.get('/api/user/export', auth, (req, res) => {
     birthdays: [],
   };
   res.json(data);
-});
 });
 /* جست‌وجوی نام مکان از داخل سایت.
    چرا پروکسی؟ سیاست CSP برنامه connect-src را روی 'self' بسته است، پس مرورگر
@@ -7864,6 +7884,13 @@ const MAGIC_BYTES = {
   'application/zip': [[0x50, 0x4B, 0x03, 0x04], [0x50, 0x4B, 0x05, 0x06], [0x50, 0x4B, 0x07, 0x08]],
   'text/plain': [],
 };
+function verifyMagicBuffer(buf, mimetype) {
+  const sigs = MAGIC_BYTES[mimetype];
+  if (!sigs) return false;
+  if (sigs.length === 0) return true;
+  if (!buf || !buf.length) return false;
+  return sigs.some((sig) => sig.every((b, i) => b === null || buf[i] === b));
+}
 function verifyMagicBytes(filePath, mimetype) {
   const sigs = MAGIC_BYTES[mimetype];
   if (!sigs) return false;
@@ -7873,7 +7900,7 @@ function verifyMagicBytes(filePath, mimetype) {
     const buf = Buffer.alloc(16);
     fs.readSync(fd, buf, 0, 16, 0);
     fs.closeSync(fd);
-    return sigs.some((sig) => sig.every((b, i) => b === null || buf[i] === b));
+    return verifyMagicBuffer(buf, mimetype);
   } catch { return false; }
 }
 function _printableRatio(buf) {
@@ -7940,6 +7967,454 @@ function flagSuspiciousUpload(user, filePath, filename, mime, roomId) {
     return true;
   } catch (e) { return false; }
 }
+/* ── Stage 22 item 5: private media records, signed access and direct uploads ── */
+const MEDIA_SIGN_SECRET = String(process.env.MEDIA_SIGN_SECRET || process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'));
+function mediaArr() { if (!Array.isArray(db.media)) db.media = []; return db.media; }
+function validMediaFilename(filename) {
+  const f = String(filename || '');
+  return /^[A-Za-z0-9._-]{1,120}$/.test(f) && !f.includes('..');
+}
+function mediaRecordFor(filename) {
+  const f = path.basename(String(filename || ''));
+  return mediaArr().find((r) => r && r.filename === f) || null;
+}
+function registerMediaRecord(info) {
+  info = info || {};
+  const filename = path.basename(String(info.filename || ''));
+  if (!validMediaFilename(filename)) return null;
+  const arr = mediaArr();
+  let rec = arr.find((r) => r && r.filename === filename);
+  if (!rec) { rec = { filename, createdAt: Date.now(), rooms: [] }; arr.push(rec); }
+  if (info.owner) rec.owner = String(info.owner);
+  if (info.mime) rec.mime = String(info.mime);
+  if (info.size != null && Number.isFinite(Number(info.size))) rec.size = Number(info.size);
+  if (info.kind) rec.kind = String(info.kind);
+  if (info.name != null) rec.name = String(info.name).slice(0, 80);
+  if (info.scope) rec.scope = String(info.scope).slice(0, 40);
+  if (info.uploadedBy) rec.uploadedBy = String(info.uploadedBy).slice(0, 20);
+  if (!Array.isArray(rec.rooms)) rec.rooms = [];
+  const rid = typeof info.roomId === 'string' ? info.roomId.trim().slice(0, 160) : '';
+  if (rid && info.owner && canAccess(rid, info.owner) && !rec.rooms.includes(rid)) rec.rooms.push(rid);
+  if (rec.rooms.length) rec.roomId = rec.rooms[rec.rooms.length - 1];
+  try { saveDB(); } catch (e) {}
+  return rec;
+}
+function linkMediaToRoom(filename, roomId, ownerHint) {
+  if (!validMediaFilename(filename) || typeof roomId !== 'string' || !roomId) return;
+  const rec = mediaRecordFor(filename);
+  if (!rec) {
+    registerMediaRecord({ filename, roomId, owner: ownerHint || '' });
+    return;
+  }
+  if (!Array.isArray(rec.rooms)) rec.rooms = [];
+  if (!rec.rooms.includes(roomId)) {
+    rec.rooms.push(roomId);
+    rec.roomId = roomId;
+    try { saveDB(); } catch (e) {}
+  }
+}
+function linkUploadRefToRoom(raw, roomId, ownerHint) {
+  const s = String(raw || '');
+  const m = /\/uploads\/([A-Za-z0-9._-]{1,120})(?:[?#]|$)/.exec(s);
+  if (m) linkMediaToRoom(m[1], roomId, ownerHint);
+}
+function mediaPubliclyReferenced(filename, viewer) {
+  const needle = '/uploads/' + filename;
+  const hit = (v) => typeof v === 'string' && v.includes(needle);
+  for (const u of (db.users || [])) {
+    if (!u) continue;
+    if (hit(u.avatar) || hit(u.profileBg)) return true;
+    if (Array.isArray(u.avatarGallery) && u.avatarGallery.some(hit)) return true;
+  }
+  for (const g of (db.groups || [])) if (g && hit(g.avatar)) return true;
+  for (const p of (db.feedPosts || [])) {
+    if (!p) continue;
+    if (hit(p.image) || hit(p.media) || hit(p.avatar)) return true;
+  }
+  for (const st of (db.stories || [])) {
+    if (!st || !(hit(st.media) || hit(st.thumbnail) || hit(st.thumb))) continue;
+    // Story media keeps its audience rule: owner, public stories, contacts, or
+    // explicitly selected viewers only.
+    const author = st.author || st.username || '';
+    if (author && viewer && author === viewer) return true;
+    if (st.expiresAt && st.expiresAt < Date.now()) continue;
+    if (st.privacy === 'everyone') return true;
+    if (st.privacy === 'selected' && Array.isArray(st.audience) && viewer && st.audience.includes(viewer)) return true;
+    if (viewer && author && sharesAnyChatWith(author, viewer)) return true;
+  }
+  for (const cm of (db.callMedia || [])) {
+    if (!cm) continue;
+    if (cm.file === filename || hit(cm.url) || hit(cm.cover) || hit(cm.poster)) return true;
+  }
+  return false;
+}
+function mediaReferencedRooms(filename) {
+  const needle = '/uploads/' + filename;
+  const rooms = [];
+  for (const [roomId, arr] of Object.entries(db.messages || {})) {
+    if (!Array.isArray(arr)) continue;
+    for (const m of arr) {
+      if (!m) continue;
+      let s = '';
+      try { s = JSON.stringify(m); } catch (e) { continue; }
+      if (s.includes(needle)) { rooms.push(roomId); break; }
+    }
+  }
+  return rooms;
+}
+function sharesAnyChatWith(owner, username) {
+  if (!owner || !username) return false;
+  if (owner === username) return true;
+  try { if (relatesTo(owner, username)) return true; } catch (e) {}
+  for (const g of (db.groups || [])) {
+    if (g && memberOf(g, owner) && memberOf(g, username)) return true;
+  }
+  return false;
+}
+/* Chat-membership authorization for private media. Rules, strictest first:
+   - admins and public profile assets (avatars/backgrounds/feed/stories/call media) are readable;
+   - the uploader always owns their file;
+   - files attached to a chat require membership in at least one referencing room;
+   - unscoped uploads are visible to the owner's chat contacts (never arbitrary strangers);
+   - legacy files with no record/room reference keep authenticated access. */
+function canAccessMediaFile(filename, username) {
+  if (!validMediaFilename(filename) || !username) return false;
+  const me = (db.users || []).find((u) => u && u.username === username);
+  if (me && me.isAdmin) return true;
+  if (mediaPubliclyReferenced(filename, username)) return true;
+  const rec = mediaRecordFor(filename);
+  if (rec && rec.owner === username) return true;
+  const rooms = new Set();
+  if (rec) {
+    for (const r of (rec.rooms || [])) if (r) rooms.add(r);
+    if (rec.roomId) rooms.add(rec.roomId);
+  }
+  // Only scan message history for legacy/unlinked files; linked records already
+  // carry their rooms, so the common path stays O(1).
+  if (!rooms.size) {
+    for (const r of mediaReferencedRooms(filename)) rooms.add(r);
+  }
+  if (rooms.size) {
+    for (const r of rooms) { try { if (canAccess(r, username)) return true; } catch (e) {} }
+    return false;
+  }
+  if (rec) {
+    if (!rec.owner) return true;
+    return sharesAnyChatWith(rec.owner, username);
+  }
+  return true;
+}
+function signLocalMedia(filename, username, exp) {
+  return crypto.createHmac('sha256', MEDIA_SIGN_SECRET)
+    .update('media\n' + filename + '\n' + username + '\n' + String(exp)).digest('base64url');
+}
+function safeEqualStr(a, b) {
+  const ba = Buffer.from(String(a || '')); const bb = Buffer.from(String(b || ''));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+function localSignedMediaUrl(filename, username, ttlSec) {
+  const exp = Math.floor(Date.now() / 1000) + ttlSec;
+  return '/api/media/download/' + encodeURIComponent(filename) +
+    '?u=' + encodeURIComponent(username) + '&exp=' + exp + '&sig=' + encodeURIComponent(signLocalMedia(filename, username, exp));
+}
+function mediaUploadsMap() {
+  if (!db.mediaUploads || typeof db.mediaUploads !== 'object' || Array.isArray(db.mediaUploads)) db.mediaUploads = {};
+  return db.mediaUploads;
+}
+function pendingMediaUpload(owner, mediaId, uploadId) {
+  const map = mediaUploadsMap();
+  for (const rec of Object.values(map)) {
+    if (!rec || rec.owner !== owner) continue;
+    if (mediaId && rec.mediaId === mediaId) return rec;
+    if (uploadId && rec.uploadId === uploadId) return rec;
+  }
+  return null;
+}
+function pruneStaleMediaUploads() {
+  const map = mediaUploadsMap();
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  for (const [id, rec] of Object.entries(map)) {
+    if (!rec || (rec.createdAt || 0) < cutoff) delete map[id];
+  }
+}
+function uploadQuotaPeek(username, bytes) {
+  const now = Date.now();
+  const rec = uploadUsage.get(username);
+  if (!rec || now - rec.winStart > 3600 * 1000) return true;
+  if (rec.count >= 60) return false;
+  if (rec.bytes + bytes > 400 * 1024 * 1024) return false;
+  return true;
+}
+function mediaKindForMime(m) {
+  return m.startsWith('image/') ? (m === 'image/gif' ? 'gif' : 'image') : m.startsWith('video/') ? 'video' : m.startsWith('audio/') ? 'audio' : 'file';
+}
+function mediaRateOk(req, bucket, max, windowMs) {
+  return authRateOk(bucket + ':' + req.user.username, max, windowMs || 60 * 1000);
+}
+function clientMediaResult(rec) {
+  return {
+    ok: true, url: '/uploads/' + rec.filename, mime: rec.mime, kind: rec.kind,
+    name: rec.name || rec.filename, size: rec.size, mediaId: rec.mediaId || null,
+    storage: mediaStorage.mode,
+  };
+}
+
+app.post('/api/media/sign', auth, async (req, res) => {
+  if (!mediaRateOk(req, 'media-sign', 120)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  const raw = String((req.body || {}).url || (req.body || {}).filename || '');
+  const filename = path.basename(raw.replace(/^.*\/uploads\//, ''));
+  if (!validMediaFilename(filename)) return res.status(400).json({ error: 'نام فایل نامعتبر است' });
+  if (db.uploadFlags && db.uploadFlags[filename] && !req.user.isAdmin) return res.status(403).json({ error: 'این فایل مسدود شده است' });
+  if (!canAccessMediaFile(filename, req.user.username)) return res.status(403).json({ error: 'دسترسی به این فایل ندارید' });
+  try {
+    const head = await mediaStorage.head(r2Key(filename));
+    if (!head.exists) return res.status(404).json({ error: 'فایل پیدا نشد' });
+  } catch (e) {}
+  const ttl = mediaStorage.signedUrlTTL;
+  let url = null; let mode = 'local-signed';
+  if (R2_ENABLED) {
+    try {
+      url = await mediaStorage.presignGet(r2Key(filename), ttl);
+      if (url) mode = 's3-presigned';
+    } catch (e) {}
+  }
+  if (!url) url = localSignedMediaUrl(filename, req.user.username, ttl);
+  res.json({ ok: true, url, mode, expiresAt: Date.now() + ttl * 1000, ttl, private: true });
+});
+
+app.get('/api/media/download/:filename', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const filename = String(req.params.filename || '');
+  const u = String(req.query.u || '');
+  const exp = Number(req.query.exp || 0);
+  const sig = String(req.query.sig || '');
+  if (!validMediaFilename(filename) || !u || !Number.isFinite(exp)) return res.status(403).json({ error: 'لینک نامعتبر است' });
+  if (exp * 1000 < Date.now()) return res.status(403).json({ error: 'لینک منقضی شده است' });
+  if (!safeEqualStr(sig, signLocalMedia(filename, u, exp))) return res.status(403).json({ error: 'امضای لینک نامعتبر است' });
+  if (db.uploadFlags && db.uploadFlags[filename]) return res.status(403).json({ error: 'این فایل مسدود شده است' });
+  if (!canAccessMediaFile(filename, u)) return res.status(403).json({ error: 'دسترسی به این فایل ندارید' });
+  try {
+    const obj = await mediaStorage.getObject(r2Key(filename), (req.headers && req.headers.range) || undefined);
+    if (!obj) return res.status(404).json({ error: 'فایل پیدا نشد' });
+    const ext = path.extname(filename).toLowerCase();
+    const dangerous = ['.svg', '.html', '.htm', '.js', '.css', '.xml'];
+    res.setHeader('Content-Type', obj.contentType || MIME_BY_EXT[ext] || 'application/octet-stream');
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (dangerous.includes(ext)) res.setHeader('Content-Disposition', 'attachment; filename="' + filename + '"');
+    if (obj.contentRange) res.setHeader('Content-Range', obj.contentRange);
+    if (obj.contentLength != null) res.setHeader('Content-Length', obj.contentLength);
+    res.status(obj.statusCode || 200);
+    obj.stream.pipe(res);
+  } catch (e) {
+    if (e && e.code === 'RANGE_NOT_SATISFIABLE') {
+      res.setHeader('Content-Range', 'bytes */' + e.size);
+      return res.status(416).end();
+    }
+    res.status(404).json({ error: 'فایل پیدا نشد' });
+  }
+});
+
+app.post('/api/media/upload/init', auth, async (req, res) => {
+  if (!authRateOk('upload-rate:' + req.user.username, 30, 60 * 1000)) return res.status(429).json({ error: 'آپلود زیاد — کمی صبر کن' });
+  const body = req.body || {};
+  const m = cleanMime(body.mime || body.type);
+  if (!EXT_BY_MIME[m]) return res.status(400).json({ error: 'نوع فایل مجاز نیست' });
+  const size = Number(body.size);
+  if (!Number.isFinite(size) || size <= 0 || !Number.isInteger(size)) return res.status(400).json({ error: 'حجم فایل نامعتبر است' });
+  const ent = entitlements.getEntitlements(req.user);
+  const maxMB = ent.uploadMB;
+  if (size > maxMB * 1024 * 1024) return res.status(400).json({ error: `حداکثر ${maxMB} مگابایت` });
+  const rf = restrictedFlagsFor(req.user.username);
+  if (rf && rf.restricted) {
+    if (uploadDailyCount(req.user.username) >= (Number(rf.filesPerDay) || 5)) return res.status(403).json({ error: 'سهمیهٔ ارسال فایل امروز تمام شده است' });
+    const maxFile = Number(rf.maxFileMB) || 100;
+    if (size > maxFile * 1024 * 1024) return res.status(400).json({ error: `فایل بزرگ‌تر از حد مجاز است (${maxFile}MB) — حجم فایل را کم کن` });
+  }
+  if (!uploadQuotaPeek(req.user.username, size)) return res.status(429).json({ error: 'سهمیهٔ آپلود تمام شده — کمی بعد دوباره تلاش کن' });
+  if (typeof body.roomId === 'string' && body.roomId.trim()) {
+    // Membership is validated before signing; request from a room the user cannot access is rejected.
+    if (!canAccess(body.roomId.trim(), req.user.username)) return res.status(403).json({ error: 'دسترسی به این چت نیست' });
+  }
+  const magicRaw = String(body.magic || '');
+  if (!magicRaw || magicRaw.length > 128) return res.status(400).json({ error: 'محتوای فایل با نوع اعلام‌شده مطابقت ندارد' });
+  let magicBuf = null;
+  try { magicBuf = Buffer.from(magicRaw, 'base64'); } catch (e) { magicBuf = null; }
+  if (!verifyMagicBuffer(magicBuf, m)) return res.status(400).json({ error: 'محتوای فایل با نوع اعلام‌شده مطابقت ندارد' });
+  if (!R2_ENABLED) return res.json({ ok: true, mode: 'local', fallback: true, chunkSize: mediaStorage.chunkSize });
+  pruneStaleMediaUploads();
+  const map = mediaUploadsMap();
+  if (Object.values(map).filter((r) => r && r.owner === req.user.username).length >= 20) {
+    return res.status(429).json({ error: 'آپلودهای در انتظار زیاد است — کمی بعد تلاش کن' });
+  }
+  const originalName = String(body.filename || body.name || 'file').replace(/[\r\n"\\]/g, '').slice(0, 80) || 'file';
+  const filename = Date.now() + '-' + crypto.randomBytes(16).toString('hex') + EXT_BY_MIME[m];
+  const key = r2Key(filename);
+  const mediaId = 'mu-' + crypto.randomUUID();
+  const roomId = typeof body.roomId === 'string' ? body.roomId.trim().slice(0, 160) : '';
+  const useMultipart = size > mediaStorage.chunkSize;
+  const rec = {
+    mediaId, owner: req.user.username, filename, key, mime: m, size, name: originalName, roomId,
+    mode: useMultipart ? 'multipart' : 'single', createdAt: Date.now(),
+  };
+  let uploadUrl = null;
+  try {
+    if (useMultipart) {
+      rec.partSize = mediaStorage.chunkSize;
+      rec.totalParts = Math.ceil(size / rec.partSize);
+      rec.uploadId = await mediaStorage.createMultipart(key, m);
+      if (!rec.uploadId) throw new Error('multipart unavailable');
+    } else {
+      uploadUrl = await mediaStorage.presignPut(key, m, mediaStorage.presignTTL);
+      if (!uploadUrl) throw new Error('presign unavailable');
+    }
+  } catch (e) {
+    // Local fallback when S3/R2 is temporarily unavailable.
+    return res.json({ ok: true, mode: 'local', fallback: true, chunkSize: mediaStorage.chunkSize });
+  }
+  map[mediaId] = rec;
+  try { saveDB(); } catch (e) {}
+  const expiresAt = Date.now() + mediaStorage.presignTTL * 1000;
+  if (useMultipart) {
+    return res.json({
+      ok: true, mode: 'multipart', mediaId, key, filename, uploadId: rec.uploadId,
+      partSize: rec.partSize, totalParts: rec.totalParts, headers: { 'Content-Type': m }, expiresAt,
+    });
+  }
+  return res.json({
+    ok: true, mode: 'single', mediaId, key, filename, uploadUrl,
+    method: 'PUT', headers: { 'Content-Type': m }, expiresAt,
+  });
+});
+
+app.get('/api/media/upload/status', auth, async (req, res) => {
+  if (!mediaRateOk(req, 'media-upload-op', 300)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  const rec = pendingMediaUpload(req.user.username, String(req.query.mediaId || ''), String(req.query.uploadId || ''));
+  if (!rec) return res.status(404).json({ error: 'جلسهٔ آپلود پیدا نشد' });
+  let parts = [];
+  if (rec.mode === 'multipart') {
+    try { parts = await mediaStorage.listParts(rec.key, rec.uploadId); } catch (e) { parts = []; }
+    if (!parts.length && rec.parts) {
+      parts = Object.values(rec.parts).map((p) => ({ PartNumber: p.PartNumber, ETag: p.ETag, Size: p.Size || 0 }));
+    }
+  }
+  res.json({
+    ok: true, mediaId: rec.mediaId, key: rec.key, filename: rec.filename, mime: rec.mime, size: rec.size,
+    name: rec.name, mode: rec.mode, uploadId: rec.uploadId || null, partSize: rec.partSize || 0,
+    totalParts: rec.totalParts || 1, parts, expiresAt: rec.createdAt + 24 * 60 * 60 * 1000,
+  });
+});
+
+app.post('/api/media/upload/part', auth, async (req, res) => {
+  if (!mediaRateOk(req, 'media-upload-op', 300)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  const body = req.body || {};
+  const rec = pendingMediaUpload(req.user.username, String(body.mediaId || ''), String(body.uploadId || ''));
+  if (!rec || rec.mode !== 'multipart') return res.status(404).json({ error: 'جلسهٔ آپلود پیدا نشد' });
+  const partNumber = Number(body.partNumber);
+  if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > rec.totalParts) return res.status(400).json({ error: 'شمارهٔ بخش نامعتبر است' });
+  try {
+    const url = await mediaStorage.presignUploadPart(rec.key, rec.uploadId, partNumber, mediaStorage.presignTTL);
+    if (!url) throw new Error('presign unavailable');
+    res.json({ ok: true, partNumber, url, expiresAt: Date.now() + mediaStorage.presignTTL * 1000 });
+  } catch (e) {
+    res.status(503).json({ error: 'ذخیره‌سازی موقتاً در دسترس نیست' });
+  }
+});
+
+app.post('/api/media/upload/complete', auth, async (req, res) => {
+  if (!mediaRateOk(req, 'media-upload-op', 300)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  const body = req.body || {};
+  const mediaId = String(body.mediaId || '');
+  const map = mediaUploadsMap();
+  const rec = mediaId ? map[mediaId] : null;
+  if (!rec || rec.owner !== req.user.username) {
+    // Idempotent replay: the upload may already be completed.
+    const fn = path.basename(String(body.key || ''));
+    const existing = mediaRecordFor(fn);
+    if (existing && existing.owner === req.user.username && existing.uploadedBy === 'direct') {
+      return res.json(clientMediaResult(Object.assign({ mediaId }, existing)));
+    }
+    return res.status(404).json({ error: 'جلسهٔ آپلود پیدا نشد' });
+  }
+  if (body.key && String(body.key) !== rec.key) return res.status(400).json({ error: 'کلید فایل نامعتبر است' });
+  if (body.mime && cleanMime(body.mime) !== rec.mime) return res.status(400).json({ error: 'نوع فایل تغییر کرده است' });
+  if (body.size != null && Number(body.size) !== rec.size) return res.status(400).json({ error: 'حجم فایل تغییر کرده است' });
+  const failCleanup = async (status, msg) => {
+    try { if (rec.mode === 'multipart' && rec.uploadId) await mediaStorage.abortMultipart(rec.key, rec.uploadId); } catch (e) {}
+    try { await mediaStorage.removeObject(rec.key); } catch (e) {}
+    delete map[mediaId];
+    try { saveDB(); } catch (e) {}
+    return res.status(status).json({ error: msg });
+  };
+  if (rec.mode === 'multipart') {
+    const rawParts = Array.isArray(body.parts) ? body.parts : [];
+    if (!rawParts.length) return failCleanup(400, 'بخش‌های آپلود ناقص است');
+    const parts = rawParts.map((p) => ({ PartNumber: Number(p && p.PartNumber), ETag: String((p && p.ETag) || '') }))
+      .filter((p) => Number.isInteger(p.PartNumber) && p.PartNumber >= 1 && p.PartNumber <= rec.totalParts && p.ETag);
+    if (parts.length !== rec.totalParts) return failCleanup(400, 'بخش‌های آپلود ناقص است');
+    try {
+      await mediaStorage.completeMultipart(rec.key, rec.uploadId, parts);
+      rec.uploadId = null;
+    } catch (e) {
+      return failCleanup(400, 'تکمیل آپلود ناموفق بود');
+    }
+  }
+  let h;
+  try { h = await mediaStorage.head(rec.key); } catch (e) { h = null; }
+  if (!h || !h.exists) return failCleanup(400, 'فایل آپلود نشد');
+  if (Number(h.size) !== Number(rec.size)) return failCleanup(400, 'حجم فایل با مقدار اعلام‌شده مطابقت ندارد');
+  const ent = entitlements.getEntitlements(req.user);
+  if (rec.size > ent.uploadMB * 1024 * 1024) return failCleanup(400, `حداکثر ${ent.uploadMB} مگابایت`);
+  let prefix = null;
+  try { prefix = await mediaStorage.getRangeBuffer(rec.key, 0, 15); } catch (e) { prefix = null; }
+  if (!verifyMagicBuffer(prefix, rec.mime)) return failCleanup(400, 'محتوای فایل با نوع اعلام‌شده مطابقت ندارد');
+  if (!uploadQuotaOk(req.user.username, rec.size)) return failCleanup(429, 'سهمیهٔ آپلود تمام شده — کمی بعد دوباره تلاش کن');
+  incUploadDaily(req.user.username);
+  if (rec.mime === 'image/png' || rec.mime === 'image/jpeg' || rec.mime === 'image/gif' || rec.mime === 'image/webp') {
+    const tmpPath = path.join(UPLOAD_DIR, 'vx-flag-' + crypto.randomBytes(6).toString('hex'));
+    try {
+      const obj = await mediaStorage.getObject(rec.key);
+      if (obj && obj.stream) {
+        const chunks = []; let total = 0;
+        for await (const c of obj.stream) { total += c.length; if (total > 16 * 1024 * 1024) break; chunks.push(Buffer.from(c)); }
+        if (total <= 16 * 1024 * 1024) {
+          fs.writeFileSync(tmpPath, Buffer.concat(chunks));
+          flagSuspiciousUpload(req.user, tmpPath, rec.filename, rec.mime, rec.roomId || '');
+        }
+      }
+    } catch (e) {
+    } finally {
+      try { fs.unlinkSync(tmpPath); } catch (e) {}
+    }
+  }
+  registerMediaRecord({
+    filename: rec.filename, owner: req.user.username, mime: rec.mime, size: rec.size,
+    kind: mediaKindForMime(rec.mime), name: rec.name, roomId: rec.roomId, uploadedBy: 'direct',
+  });
+  delete map[mediaId];
+  try { saveDB(); } catch (e) {}
+  res.json({
+    ok: true, url: '/uploads/' + rec.filename, mime: rec.mime, kind: mediaKindForMime(rec.mime),
+    name: rec.name, size: rec.size, mediaId, storage: mediaStorage.mode,
+  });
+});
+
+app.post('/api/media/upload/cancel', auth, async (req, res) => {
+  if (!mediaRateOk(req, 'media-upload-op', 300)) return res.status(429).json({ error: 'درخواست زیاد — کمی صبر کن' });
+  const body = req.body || {};
+  const rec = pendingMediaUpload(req.user.username, String(body.mediaId || ''), String(body.uploadId || ''));
+  if (!rec) return res.status(404).json({ error: 'جلسهٔ آپلود پیدا نشد' });
+  const map = mediaUploadsMap();
+  if (rec.mode === 'multipart' && rec.uploadId) {
+    try { await mediaStorage.abortMultipart(rec.key, rec.uploadId); } catch (e) {}
+  } else if (rec.mode === 'single') {
+    // A presigned PUT is atomic; delete only if the client raced and finished it.
+    try { await mediaStorage.removeObject(rec.key); } catch (e) {}
+  }
+  delete map[rec.mediaId];
+  try { saveDB(); } catch (e) {}
+  res.json({ ok: true, cancelled: true, mediaId: rec.mediaId });
+});
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: UPLOAD_DIR,
@@ -7985,17 +8460,12 @@ app.post('/api/upload', auth, (req, res, next) => {
   const kind = m.startsWith('image/') ? (m === 'image/gif' ? 'gif' : 'image') : m.startsWith('video/') ? 'video' : m.startsWith('audio/') ? 'audio' : 'file';
   if (kind === 'image' || kind === 'gif') flagSuspiciousUpload(req.user, req.file.path, req.file.filename, m, '');
   incUploadDaily(req.user.username);
-  let finalUrl = '/uploads/' + req.file.filename;
-  if (R2_ENABLED) {
-    try {
-      const r2Url = await r2Upload(req.file.path, r2Key(req.file.filename), m);
-      if (r2Url) finalUrl = r2Url;
-    } catch (e) {
-      console.error('R2 upload failed, falling back to local:', e);
-    }
-    fs.unlink(req.file.path, () => {});
-  }
-  
+  const finalUrl = await durableUpload(req.file.path, req.file.filename, m);
+  registerMediaRecord({
+    filename: req.file.filename, owner: req.user.username, mime: m, size: req.file.size,
+    kind, name: Buffer.from(req.file.originalname, 'latin1').toString('utf8').slice(0, 80),
+    roomId: typeof req.body.roomId === 'string' ? req.body.roomId.slice(0, 160) : '',
+  });
   res.json({ url: finalUrl, mime: m, kind, name: Buffer.from(req.file.originalname, 'latin1').toString('utf8').slice(0, 80), size: req.file.size });
 });
 
@@ -8039,14 +8509,12 @@ app.post('/api/call-media', auth, (req, res, next) => {
   if (!verifyMagicBytes(req.file.path, m)) { cleanup(); return res.status(400).json({ error: 'محتوای فایل با نوع اعلام‌شده مطابقت ندارد' }); }
   if (!uploadQuotaOk(req.user.username, req.file.size)) { cleanup(); return res.status(429).json({ error: 'سهمیهٔ آپلود تمام شده — کمی بعد دوباره تلاش کن' }); }
   incUploadDaily(req.user.username);
-  let finalUrl = '/uploads/' + req.file.filename;
-  if (R2_ENABLED) {
-    try {
-      const r2Url = await r2Upload(req.file.path, r2Key(req.file.filename), m);
-      if (r2Url) finalUrl = r2Url;
-    } catch (e) { console.error('R2 call-media upload failed, using local file:', e && e.message); }
-    if (finalUrl !== '/uploads/' + req.file.filename) fs.unlink(req.file.path, () => {});
-  }
+  const finalUrl = await durableUpload(req.file.path, req.file.filename, m);
+  registerMediaRecord({
+    filename: req.file.filename, owner: req.user.username, mime: m, size: req.file.size,
+    kind, name: Buffer.from(String(req.file.originalname || ''), 'latin1').toString('utf8').slice(0, 80),
+    scope: 'call-media',
+  });
   const original = Buffer.from(String(req.file.originalname || ''), 'latin1').toString('utf8');
   const rec = {
     id: 'cm-' + crypto.randomUUID(),
@@ -8060,14 +8528,18 @@ app.post('/api/call-media', auth, (req, res, next) => {
   res.json({ ok: true, item: callMediaPublicItem(rec) });
 });
 
-app.delete('/api/call-media/:id', auth, (req, res) => {
+app.delete('/api/call-media/:id', auth, async (req, res) => {
   const arr = callMediaArr();
   const idx = arr.findIndex((x) => x && x.id === String(req.params.id || ''));
   if (idx === -1) return res.status(404).json({ error: 'فایل پیدا نشد' });
   if (arr[idx].owner !== req.user.username) return res.status(403).json({ error: 'فقط صاحب فایل می‌تواند حذف کند' });
   const removed = arr.splice(idx, 1)[0];
   try {
-    if (removed.file) fs.unlink(path.join(UPLOAD_DIR, path.basename(removed.file)), () => {});
+    if (removed.file) {
+      const fn = path.basename(removed.file);
+      fs.unlink(path.join(UPLOAD_DIR, fn), () => {});
+      if (validMediaFilename(fn)) await removeStoredMedia(fn);
+    }
   } catch (e) {}
   // If this item was being shared in a room, stop listeners immediately.
   for (const [room, st] of [...callMediaStates.entries()]) {
@@ -8143,17 +8615,9 @@ app.post('/api/gif/ingest', auth, (req, res) => {
       const filename = Date.now() + '-' + crypto.randomBytes(16).toString('hex') + '.gif';
       const dest = path.join(UPLOAD_DIR, filename);
       try { fs.writeFileSync(dest, buf); } catch { return res.status(500).json({ error: 'ذخیره ناموفق بود' }); }
-      let finalUrl = '/uploads/' + filename;
-      if (R2_ENABLED) {
-        try {
-          const r2Url = await r2Upload(dest, r2Key(filename), 'image/gif');
-          if (r2Url) finalUrl = r2Url;
-        } catch (e) {
-          console.error('R2 gif ingest failed, falling back to local:', e);
-        }
-        fs.unlink(dest, () => {});
-      }
-      if (!uploadQuotaOk(req.user.username, buf.length)) { fs.unlink(dest, () => {}); return res.status(429).json({ error: 'سقف آپلود رسید — یک ساعت دیگر تلاش کن' }); }
+      if (!uploadQuotaOk(req.user.username, buf.length)) { try { fs.unlinkSync(dest); } catch (e) {} return res.status(429).json({ error: 'سقف آپلود رسید — یک ساعت دیگر تلاش کن' }); }
+      const finalUrl = await durableUpload(dest, filename, 'image/gif');
+      registerMediaRecord({ filename, owner: req.user.username, mime: 'image/gif', size: buf.length, kind: 'gif', name: 'gif' });
       res.json({ url: finalUrl, mime: 'image/gif', kind: 'gif', name: 'gif', size: buf.length });
     });
   })();
@@ -8383,8 +8847,11 @@ app.post('/api/groups/:id/avatar', auth, avatarUpload.single('avatar'), async (r
   if (__rfG && __rfG.restricted && __rfG.noAvatar !== false) { fs.unlink(req.file.path, () => {}); return res.status(403).json({ error: 'دسترسی شما به عکس پروفایل محدود شده است' }); }
   flagSuspiciousUpload(req.user, req.file.path, req.file.filename, cleanMime(req.file.mimetype), 'group:' + (g.id || req.params.id));
   incUploadDaily(req.user.username);
+  const oldGroupAvatar = g.avatar;
   g.avatar = await durableUpload(req.file.path, req.file.filename, cleanMime(req.file.mimetype));
-  if (R2_ENABLED) { try { fs.unlink(req.file.path, () => {}); } catch (e) {} }
+  if (oldGroupAvatar && oldGroupAvatar.startsWith('/uploads/') && oldGroupAvatar !== g.avatar) {
+    try { if (!uploadStillReferenced(path.basename(oldGroupAvatar), '')) await removeStoredMedia(path.basename(oldGroupAvatar)); } catch (e) {}
+  }
   saveDB();
   broadcastGroups();
   res.json({ ok: true, avatar: g.avatar });
@@ -9219,6 +9686,7 @@ app.post('/api/bot/post', botAuth, async (req, res) => {
   if (post.kind === 'poll') { msg.poll = post.poll; msg.content = ''; }
   bots.attachProvenance(msg, { ...post, countViews: true });
 
+  if (url) linkUploadRefToRoom(url, roomId, bot.username);
   if (!db.messages[roomId]) db.messages[roomId] = [];
   db.messages[roomId].push(msg);
   if (db.messages[roomId].length > HISTORY_LIMIT) db.messages[roomId].splice(0, db.messages[roomId].length - HISTORY_LIMIT);
@@ -9916,6 +10384,9 @@ wss.on('connection', (ws, req) => {
         asFile: !!data.asFile,
         fwdFrom: typeof data.fwdFrom === 'string' ? data.fwdFrom.slice(0, 40) : undefined,
       };
+      // Link private media to the chat so membership authorization can find it.
+      if (mediaUrl) linkUploadRefToRoom(mediaUrl, roomId, username);
+      if (Array.isArray(album)) for (const u of album) linkUploadRefToRoom(u, roomId, username);
       if (!db.messages[roomId]) db.messages[roomId] = [];
       db.messages[roomId].push(msg);
       if (db.messages[roomId].length > HISTORY_LIMIT) db.messages[roomId] = db.messages[roomId].slice(-HISTORY_LIMIT);

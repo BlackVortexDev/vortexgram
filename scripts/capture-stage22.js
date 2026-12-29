@@ -8,9 +8,20 @@ const fs = require('fs');
 const os = require('os');
 const { spawn } = require('child_process');
 const { chromium } = require(path.join(__dirname, '..', 'node_modules', 'playwright'));
+const S3rver = require('s3rver');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = 42173;
+const ITEM5_PORT = 42174;
+const ITEM5_S3_PORT = 9236;
+const ITEM5_S3_ORIGIN = 'http://127.0.0.1:' + ITEM5_S3_PORT;
+const ITEM5_S3_BUCKET = 'vx-stage22-capture';
+const ITEM5_CORS_XML = '<?xml version="1.0" encoding="UTF-8"?>'
+  + '<CORSConfiguration><CORSRule>'
+  + '<AllowedOrigin>http://127.0.0.1:' + ITEM5_PORT + '</AllowedOrigin>'
+  + '<AllowedMethod>PUT</AllowedMethod><AllowedMethod>GET</AllowedMethod><AllowedMethod>HEAD</AllowedMethod>'
+  + '<AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3000</MaxAgeSeconds>'
+  + '</CORSRule></CORSConfiguration>';
 const PEPPER = 'test-pepper-value-that-is-at-least-32-chars-long-zzzz';
 const OUT = path.join(ROOT, 'screenshots', 'stage22');
 fs.mkdirSync(OUT, { recursive: true });
@@ -571,25 +582,264 @@ async function captureItem4(browser, base) {
   }
 }
 
+async function captureItem5(browser, base) {
+  for (const [theme, pref, w, h] of COMBOS) {
+    const { ctx, page, pageErrors } = await newPage(browser, { theme, pref, w, h });
+    const s3Puts = [];
+    const legacyPosts = [];
+    page.on('request', (r) => {
+      if (r.method() === 'PUT' && r.url().startsWith(ITEM5_S3_ORIGIN + '/')) s3Puts.push(r.url());
+      if (r.method() === 'POST' && /\/api\/upload(\?|$)/.test(r.url())) legacyPosts.push(r.url());
+    });
+    try {
+      // Slow storage PUTs so the progress bar is observable and screenshot-able.
+      await ctx.route(ITEM5_S3_ORIGIN + '/**', async (route) => {
+        if (route.request().method() === 'PUT') await sleep(450);
+        try { await route.continue(); } catch (e) {}
+      });
+      await page.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+      await sleep(1100);
+      const health = await page.evaluate(async () => {
+        try { return await (await fetch('/api/health')).json(); } catch (e) { return null; }
+      });
+      rec(`item5 health ok with verified durable private storage (${theme} ${w})`,
+        !!health && health.status === 'ok' && health.mediaStorage === 'cloudflare-r2' &&
+        health.mediaStorageMode === 's3' && health.mediaStorageVerified === true &&
+        health.durableMedia === true && health.privateMedia === true,
+        health ? { status: health.status, degraded: health.degraded, mediaStorage: health.mediaStorage, mediaStorageVerified: health.mediaStorageVerified, durableMedia: health.durableMedia, privateMedia: health.privateMedia } : null);
+
+      await page.evaluate(() => { try { openRoom('dm:alice|bob'); } catch (e) {} });
+      await page.waitForSelector('.msg[data-id="wp4"]', { timeout: 10000 });
+      await sleep(350);
+      await page.evaluate(() => {
+        const head = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+        const body = new Uint8Array(7 * 1024 * 1024 - head.length);
+        const f = new File([head, body], 'durable-upload.png', { type: 'image/png', lastModified: 22222 });
+        window.__vxBigFile = f;
+        localStorage.setItem('vx_attach_prefs', JSON.stringify({ compress: false, original: false, album: false, captionAbove: false, silent: false, spoiler: false }));
+        openAttachPreviewModal([f], 'gallery');
+      });
+      await page.waitForSelector('.attach-preview-ov [data-act="send"]', { timeout: 6000 });
+      await sleep(250);
+      await page.click('.attach-preview-ov [data-act="send"]');
+      await page.waitForSelector('#attach-send-progress:not(.hidden)', { timeout: 6000 });
+      await page.waitForFunction(() => {
+        const fill = document.getElementById('attach-send-fill');
+        if (!fill) return false;
+        const pct = parseFloat(fill.style.width || '0');
+        return pct > 0 && pct < 100 && !!document.querySelector('.attach-preview-ov');
+      }, null, { timeout: 8000 }).catch(() => {});
+      const prog = await page.evaluate(() => {
+        const ov = document.querySelector('.attach-preview-ov');
+        const fill = document.getElementById('attach-send-fill');
+        const status = document.getElementById('attach-send-status');
+        const wrap = document.getElementById('attach-send-progress');
+        return {
+          modalOpen: !!ov,
+          progressVisible: !!(wrap && !wrap.classList.contains('hidden')),
+          fillWidth: fill ? parseFloat(fill.style.width || '0') : 0,
+          status: status ? status.textContent : '',
+          scrollW: document.documentElement.scrollWidth,
+          innerW: window.innerWidth,
+        };
+      });
+      await page.screenshot({ path: path.join(OUT, `item5-upload-progress-${theme}-${w}.png`), animations: 'disabled' });
+      await page.waitForFunction(() => !document.querySelector('.attach-preview-ov'), null, { timeout: 25000 }).catch(() => {});
+      await sleep(450);
+      const done = await page.evaluate(() => {
+        const msgs = [...document.querySelectorAll('.msg')];
+        const last = msgs[msgs.length - 1];
+        const html = last ? last.outerHTML : '';
+        return {
+          count: msgs.length,
+          lastText: last ? (last.textContent || '').slice(0, 140) : '',
+          lastHasName: /durable-upload\.png/.test(html),
+          leaked: /public-cdn\.invalid|127\.0\.0\.1:9236/.test(html),
+          pendingKeys: Object.keys(localStorage).filter((k) => k.indexOf('vx-media-upload:') === 0).length,
+          scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth,
+        };
+      });
+      rec(`item5 presigned multipart upload progress + internal file message (${theme} ${w})`,
+        prog.modalOpen && prog.progressVisible && prog.fillWidth > 0 && prog.fillWidth < 100 &&
+        !!prog.status && prog.status.length > 0 && s3Puts.length >= 2 && legacyPosts.length === 0 &&
+        done.count >= 8 && done.lastHasName && !done.leaked && done.pendingKeys === 0 &&
+        prog.scrollW <= prog.innerW && done.scrollW <= done.innerW,
+        { prog, s3Puts: s3Puts.length, legacyPosts: legacyPosts.length, done });
+      rec(`item5 no page errors (${theme} ${w})`, pageErrors.length === 0, pageErrors);
+    } catch (e) {
+      rec(`item5 capture failed (${theme} ${w})`, false, String(e && e.stack || e));
+    }
+    await ctx.close();
+  }
+}
+
+async function captureItem5Transport(browser, base) {
+  const { ctx, page, pageErrors } = await newPage(browser, { theme: 'night', pref: 'dark', w: 390, h: 844 });
+  let firstAttempt = true;
+  let firstPutAllowed = false;
+  let s3PutCount = 0;
+  let delayNextPut = false;
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && r.url().startsWith(ITEM5_S3_ORIGIN + '/')) s3PutCount++;
+  });
+  try {
+    await ctx.route(ITEM5_S3_ORIGIN + '/**', async (route) => {
+      if (route.request().method() === 'PUT') {
+        if (firstAttempt) {
+          if (firstPutAllowed) { try { await route.abort('failed'); } catch (e) {} return; }
+          firstPutAllowed = true;
+        }
+        if (delayNextPut) {
+          delayNextPut = false;
+          await sleep(700);
+        }
+      }
+      try { await route.continue(); } catch (e) {}
+    });
+    await page.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+    await sleep(1000);
+    await page.evaluate(() => { try { openRoom('dm:alice|bob'); } catch (e) {} });
+    await page.waitForSelector('.msg[data-id="wp4"]', { timeout: 10000 });
+
+    const first = await page.evaluate(async () => {
+      const head = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+      const body = new Uint8Array(7 * 1024 * 1024 - head.length);
+      const mk = () => new File([head, body], 'resume-proof.png', { type: 'image/png', lastModified: 33333 });
+      let ctrl = null;
+      const progress = [];
+      let err = null;
+      try {
+        await VXMediaUpload.upload({
+          file: mk(), blob: mk(), name: 'resume-proof.png', token: 'tokenAlice', roomId: 'dm:alice|bob', fallback: false,
+          onControl: (c) => { ctrl = c.control; },
+          onProgress: (f, info) => progress.push({ f: Number(f.toFixed(3)), mode: info && info.mode, pn: info && info.partNumber }),
+        });
+      } catch (e) { err = { code: e && e.code, resumable: !!(e && e.resumable) }; }
+      let saved = null;
+      try { saved = ctrl && ctrl.sessionKey ? JSON.parse(localStorage.getItem(ctrl.sessionKey)) : null; } catch (e) {}
+      return {
+        err, mediaId: ctrl && ctrl.mediaId, uploadId: ctrl && ctrl.uploadId,
+        sessionKey: ctrl && ctrl.sessionKey, savedMode: saved && saved.mode,
+        savedParts: saved && saved.parts ? Object.keys(saved.parts) : [],
+        progress,
+      };
+    });
+    const firstPuts = s3PutCount;
+    firstAttempt = false;
+    s3PutCount = 0;
+    const second = await page.evaluate(async () => {
+      const head = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+      const body = new Uint8Array(7 * 1024 * 1024 - head.length);
+      const mk = () => new File([head, body], 'resume-proof.png', { type: 'image/png', lastModified: 33333 });
+      const progress = [];
+      let res = null, err = null;
+      try {
+        res = await VXMediaUpload.upload({
+          file: mk(), blob: mk(), name: 'resume-proof.png', token: 'tokenAlice', roomId: 'dm:alice|bob', fallback: false,
+          onProgress: (f, info) => progress.push({ f: Number(f.toFixed(3)), mode: info && info.mode, pn: info && info.partNumber }),
+        });
+      } catch (e) { err = { code: e && e.code, message: e && e.message }; }
+      const pending = Object.keys(localStorage).filter((k) => k.indexOf('vx-media-upload:') === 0);
+      return {
+        err, res: res ? { url: res.url, size: res.size, storage: res.storage, mode: res.mode } : null,
+        progress, pending,
+      };
+    });
+    const resumedPuts = s3PutCount;
+    const pns = Array.from(new Set(second.progress.map((p) => p.pn).filter(Boolean))).sort();
+    rec('item5 resume after interruption skips already-uploaded parts',
+      first.err && first.err.code === 'network' && first.err.resumable === true &&
+      first.savedMode === 'multipart' && first.savedParts.includes('1') && firstPuts === 4 &&
+      !second.err && second.res && /^\/uploads\/[A-Za-z0-9._-]+\.png$/.test(second.res.url) &&
+      second.res.storage === 's3' && second.res.size === 7 * 1024 * 1024 &&
+      resumedPuts === 1 && pns.length === 1 && pns[0] === 2 && second.pending.length === 0,
+      { first: { err: first.err, mediaId: first.mediaId, savedMode: first.savedMode, savedParts: first.savedParts, firstPuts }, second: { err: second.err, res: second.res, resumedPuts, pns, pending: second.pending } });
+
+    delayNextPut = true;
+    const cancelled = await page.evaluate(async () => {
+      const head = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+      const body = new Uint8Array(7 * 1024 * 1024 - head.length);
+      const mk = () => new File([head, body], 'cancel-proof.png', { type: 'image/png', lastModified: 44444 });
+      let ctrl = null;
+      let cancelledCalled = false;
+      let err = null;
+      const p = VXMediaUpload.upload({
+        file: mk(), blob: mk(), name: 'cancel-proof.png', token: 'tokenAlice', roomId: 'dm:alice|bob', fallback: false,
+        onControl: (c) => { ctrl = c.control; },
+        onProgress: () => { if (ctrl && !ctrl.cancelled) { cancelledCalled = true; ctrl.cancel(); } },
+      });
+      try { await p; } catch (e) { err = { code: e && e.code, cancelled: !!(e && e.cancelled) }; }
+      await new Promise((r) => setTimeout(r, 200));
+      const mediaId = ctrl && ctrl.mediaId;
+      let status = 0;
+      if (mediaId) {
+        try { status = (await fetch('/api/media/upload/status?mediaId=' + encodeURIComponent(mediaId), { headers: { Authorization: 'Bearer tokenAlice' } })).status; } catch (e) {}
+      }
+      const pending = Object.keys(localStorage).filter((k) => k.indexOf('vx-media-upload:') === 0);
+      return { err, cancelledCalled, mediaId, status, pending, flag: !!(ctrl && ctrl.cancelled) };
+    });
+    rec('item5 cancel aborts multipart upload and clears the session',
+      cancelled.cancelledCalled && cancelled.err && cancelled.err.code === 'cancelled' && cancelled.err.cancelled === true &&
+      cancelled.flag && !!cancelled.mediaId && cancelled.status === 404 && cancelled.pending.length === 0,
+      cancelled);
+    rec('item5 transport no page errors', pageErrors.length === 0, pageErrors);
+  } catch (e) {
+    rec('item5 transport capture failed', false, String(e && e.stack || e));
+  }
+  await ctx.close();
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-stage22-'));
   writeEvidenceImages();
   const dbFile = seedDb(tmp);
   const child = startServer({ DB_FILE: dbFile, PORT: String(PORT) });
+  const item5Tmp = path.join(tmp, 'item5');
+  fs.mkdirSync(item5Tmp, { recursive: true });
+  const s3Dir = path.join(item5Tmp, 's3data');
+  fs.mkdirSync(s3Dir, { recursive: true });
+  const s3 = new S3rver({
+    address: '127.0.0.1', port: ITEM5_S3_PORT, silent: true, directory: s3Dir,
+    vhostBuckets: false, configureBuckets: [{ name: ITEM5_S3_BUCKET, configs: [ITEM5_CORS_XML] }],
+  });
+  let item5Child = null;
   let browser;
+  let s3Started = false;
   try {
     await waitForBanner(child, PORT);
     const base = 'http://127.0.0.1:' + PORT;
+    await new Promise((resolve, reject) => s3.run((e) => (e ? reject(e) : resolve())));
+    s3Started = true;
+    const item5Db = seedDb(item5Tmp);
+    item5Child = startServer({
+      DB_FILE: item5Db,
+      PORT: String(ITEM5_PORT),
+      R2_ACCOUNT_ID: 'capture-account',
+      R2_ACCESS_KEY_ID: 'S3RVER',
+      R2_SECRET_ACCESS_KEY: 'S3RVER',
+      R2_BUCKET: ITEM5_S3_BUCKET,
+      R2_ENDPOINT: ITEM5_S3_ORIGIN,
+      R2_FORCE_PATH_STYLE: '1',
+      MEDIA_STORAGE_DRIVER: 's3',
+      R2_PUBLIC_BASE: 'https://public-cdn.invalid/never-used',
+      PUBLIC_MEDIA_BASE: 'https://public-cdn.invalid/never-used',
+    });
+    await waitForBanner(item5Child, ITEM5_PORT);
+    const item5Base = 'http://127.0.0.1:' + ITEM5_PORT;
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     await captureItem2(browser, base);
     await captureItem3(browser, base);
     await captureItem4(browser, base);
+    await captureItem5(browser, item5Base);
+    await captureItem5Transport(browser, item5Base);
   } catch (e) {
     console.error('E2E ERROR', e);
     rec('unexpected error', false, String(e && e.stack || e));
   } finally {
     try { if (browser) await browser.close(); } catch (e) {}
     try { child.kill('SIGKILL'); } catch (e) {}
+    try { if (item5Child) item5Child.kill('SIGKILL'); } catch (e) {}
+    try { if (s3Started) await new Promise((resolve) => { try { s3.close(() => resolve()); } catch (e) { resolve(); } }); } catch (e) {}
     try { cleanupEvidenceImages(); } catch (e) {}
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
   }

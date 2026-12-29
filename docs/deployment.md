@@ -25,7 +25,12 @@
 | `R2_ACCESS_KEY_ID` | `REPLACE_ME` | الزامی |
 | `R2_SECRET_ACCESS_KEY` | `REPLACE_ME` | الزامی |
 | `R2_BUCKET` | `vortexgram-media` | الزامی |
-| `R2_PUBLIC_BASE` | `https://pub-xxx.r2.dev` | اختیاری (URL پایدار) |
+| `R2_PUBLIC_BASE` | `https://pub-xxx.r2.dev` | اختیاری؛ فقط اطلاعاتی — مدیا هرگز با URL عمومی سرو نمی‌شود |
+| `PUBLIC_MEDIA_BASE` | `https://media.example.com` | اختیاری؛ alias اطلاعاتی برای `R2_PUBLIC_BASE` |
+| `VX_UPLOAD_CHUNK_MB` | `6` | اختیاری؛ اندازهٔ chunk آپلود چندبخشی (۵ تا ۸ مگابایت) |
+| `VX_SIGNED_URL_TTL_SEC` | `120` | اختیاری؛ عمر لینک دانلود امضاشده (ثانیه) |
+| `VX_PRESIGN_TTL_SEC` | `900` | اختیاری؛ عمر URL امضاشدهٔ آپلود (ثانیه) |
+| `MEDIA_SIGN_SECRET` | `random-secret` | اختیاری؛ secret امضای لینک در حالت local (پیش‌فرض `SESSION_SECRET`) |
 
 ## گامها
 
@@ -34,6 +39,13 @@
 3. Postgres بسازید و `DATABASE_URL` را ست کنید.
 4. R2 bucket بسازید و چهار متغیر را ست کنید.
 5. Deploy. لاگها بایستی شامل `[storage] media store: Cloudflare R2...` باشند.
+6. (اختیاری) برای انتقال فایل‌های قدیمی `public/uploads` به R2 (پیش‌فرض dry-run و idempotent):
+   ```bash
+   node scripts/migrate-uploads-to-r2.js --db-file data/db.json
+   node scripts/migrate-uploads-to-r2.js --apply --db-file data/db.json
+   node scripts/migrate-uploads-to-r2.js --apply --db-file data/db.json --cleanup-orphans --grace-hours 24
+   ```
+   مدیا خصوصی است: کلاینت با presigned URL مستقیم (تک‌بخشی یا چندبخشی ۵–۸ مگابایتی با resume/cancel/progress) آپلود می‌کند و دانلود فقط از طریق `/uploads` با احراز هویت + عضویت چت یا لینک کوتاه‌عمر `/api/media/sign` انجام می‌شود. `status:"ok"` در health یعنی اتصال R2 تأیید شده (`mediaStorageVerified:true`, `durableMedia:true`).
 
 ## پذیرش (health)
 

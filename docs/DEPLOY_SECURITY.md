@@ -40,7 +40,12 @@
 | `R2_ACCESS_KEY_ID` | R2 access key | `...` | همان بالا |
 | `R2_SECRET_ACCESS_KEY` | R2 secret key | `...` | همان بالا |
 | `R2_BUCKET` | نام bucket | `vortexgram-uploads` | همان بالا |
-| `R2_PUBLIC_BASE` | URL عمومی R2 | `https://pub-xxx.r2.dev` | فایل‌ها فقط از طریق سرور قابل دسترسی هستند |
+| `R2_PUBLIC_BASE` | URL عمومی R2 (فقط اطلاعاتی) | `https://pub-xxx.r2.dev` | فایل‌ها فقط از طریق سرور/لینک امضاشده قابل دسترسی هستند؛ این مقدار هرگز به کلاینت داده نمی‌شود |
+| `PUBLIC_MEDIA_BASE` | alias اطلاعاتی برای `R2_PUBLIC_BASE` | `https://media.example.com` | مدیا خصوصی است (signed link + membership) |
+| `VX_SIGNED_URL_TTL_SEC` | عمر لینک دانلود امضاشده (ثانیه) | `120` | لینک‌ها کوتاه‌عمر و به کاربر/عضویت چت مقید هستند |
+| `VX_PRESIGN_TTL_SEC` | عمر presigned URL آپلود (ثانیه) | `900` | پیش از امضا نوع/حجم/magic بررسی می‌شود |
+| `VX_UPLOAD_CHUNK_MB` | chunk آپلود چندبخشی (۵ تا ۸) | `6` | — |
+| `MEDIA_SIGN_SECRET` | secret امضای لینک local | `random-secret` | در production از `SESSION_SECRET` یا مقدار تصادفی استفاده شود |
 
 ### تماس صوتی (اختیاری)
 
@@ -83,7 +88,8 @@
 - [ ] `VX_SHOW_OTP_ON_PAGE=0` و `VX_HIDE_CODE=1` (فقط اگر حالت تست/نمایش کد روی صفحه را خاموش کرده‌اید؛ پیش‌فرض پروژه طبق تصمیم کاربر روشن است — AGENTS.md)
 - [ ] `VX_SEND_SMS=1` فقط اگر اشتراک پیامکی Kavenegar فعال است
 - [ ] `VX_NO_OTP` تنظیم نشده (یا 0)
-- [ ] `R2_*` متغیرها برای ذخیره‌سازی پایدار
+- [ ] `R2_*` متغیرها برای ذخیره‌سازی پایدار (health باید `status:"ok"`, `durableMedia:true`, `mediaStorageVerified:true` برگرداند)
+- [ ] مدیای خصوصی: آپلود مستقیم presigned (single/multipart 5–8MB، resume/cancel/progress)، اعتبارسنجی type/size/magic قبل و بعد از آپلود، دانلود با احراز هویت + عضویت چت یا لینک کوتاه‌عمر؛ URL عمومی R2 داده نمی‌شود
 - [ ] `LIVEKIT_*` برای تماس صوتی
 - [ ] `KAVENEGAR_KEY` برای ارسال پیامک
 

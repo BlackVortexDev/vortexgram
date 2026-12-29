@@ -74,7 +74,14 @@ node server.js          # http://localhost:3000
 | `R2_ACCESS_KEY_ID` | بله (production) | کلید API | `REPLACE_ME` |
 | `R2_SECRET_ACCESS_KEY` | بله (production) | secret | `REPLACE_ME` |
 | `R2_BUCKET` | بله (production) | نام bucket | `vortexgram-media` |
-| `R2_PUBLIC_BASE` | خیر | دامنهٔ عمومی R2 | `https://pub-example.r2.dev` |
+| `R2_PUBLIC_BASE` | خیر | فقط اطلاعاتی؛ هرگز به‌عنوان URL عمومی مدیا استفاده نمی‌شود | `https://pub-example.r2.dev` |
+| `PUBLIC_MEDIA_BASE` | خیر | alias اطلاعاتی برای `R2_PUBLIC_BASE` (مدیای خصوصی و لینک امضاشده) | `https://media.example.com` |
+| `R2_ENDPOINT` / `R2_FORCE_PATH_STYLE` | خیر | endpoint سازگار S3 برای تست محلی (MinIO/s3rver) | `http://127.0.0.1:9000` / `1` |
+| `MEDIA_STORAGE_DRIVER` | خیر | override صریح درایور: `s3` یا `local` | `s3` |
+| `VX_UPLOAD_CHUNK_MB` | خیر | اندازهٔ chunk آپلود چندبخشی (۵ تا ۸، پیش‌فرض ۶) | `6` |
+| `VX_SIGNED_URL_TTL_SEC` | خیر | عمر لینک دانلود امضاشده (۱ تا ۶۰۰ ثانیه) | `120` |
+| `VX_PRESIGN_TTL_SEC` | خیر | عمر URL امضاشدهٔ آپلود (۶۰ تا ۳۶۰۰ ثانیه) | `900` |
+| `MEDIA_SIGN_SECRET` | خیر | secret امضای لینک‌های دانلود در حالت local | `random-secret` |
 | `LIVEKIT_API_KEY` | خیر | کلید LiveKit | `REPLACE_ME` |
 | `LIVEKIT_API_SECRET` | خیر | secret LiveKit | `REPLACE_ME` |
 | `LIVEKIT_WS_URL` | خیر | آدرس WS تماس | `wss://project.livekit.cloud` |
@@ -90,7 +97,7 @@ node server.js          # http://localhost:3000
 
 1. سرویس Docker با `render.yaml` و `Dockerfile`.
 2. متغیرهای `PUBLIC_ORIGIN`/`ALLOWED_ORIGINS`/`TRUST_PROXY` و `DATABASE_URL` + چهار متغیر R2 را در Dashboard تنظیم کنید.
-3. `GET /api/health` باید `status:"ok"` و `durableMedia:true` برگرداند.
+3. `GET /api/health` باید `status:"ok"` و `durableMedia:true` برگرداند (در حالت R2، اتصال bucket تأیید می‌شود؛ در غیر این صورت `degraded`). مدیا خصوصی است: آپلود مستقیم با presigned URL (تک‌بخشی/چندبخشی با resume، cancel و progress) و دانلود از طریق `/uploads` با بررسی عضویت چت یا لینک کوتاه‌عمر `/api/media/sign`.
 4. جزئیات: [`docs/deployment.md`](docs/deployment.md)، [`docs/backup.md`](docs/backup.md).
 
 ## تستها

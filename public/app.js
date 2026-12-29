@@ -7123,6 +7123,44 @@ function attachVideoTransfer(holder, v, src) {
 }
 
 /* آپلود: بابل موقت با حلقه، سپس وقتی کامل شد message واقعی ارسال می‌شود */
+/* Stage 22 item 5: direct presigned/multipart upload with local fallback. */
+function vxMediaUpload(file, name, opts) {
+  opts = opts || {};
+  if (window.VXMediaUpload && typeof window.VXMediaUpload.upload === 'function') {
+    const task = window.VXMediaUpload.upload(Object.assign({
+      file: file, blob: file, name: name || (file && file.name) || 'file',
+      token: state.token, roomId: state.room,
+    }, opts));
+    if (task && typeof task.cancel === 'function' && !task.abort) task.abort = () => task.cancel();
+    return task;
+  }
+  // Fallback when media-upload.js is unavailable (legacy authenticated upload).
+  const p = new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append('file', file, name || (file && file.name) || 'file');
+    const xhr = new XMLHttpRequest();
+    p._xhr = xhr;
+    xhr.open('POST', '/api/upload');
+    if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && opts.onProgress) opts.onProgress(e.loaded / e.total, { percent: e.loaded / e.total * 100, loaded: e.loaded, total: e.total });
+    };
+    xhr.onload = () => {
+      try {
+        const d = JSON.parse(xhr.responseText || '{}');
+        if (!d.url) return reject(new Error(d.error || 'upload failed'));
+        resolve({ url: d.url, size: d.size || file.size, mime: d.mime, kind: d.kind, name: d.name || name });
+      } catch (e) { reject(new Error('invalid upload response')); }
+    };
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.onabort = () => { const e = new Error('cancelled'); e.code = 'cancelled'; reject(e); };
+    xhr.send(fd);
+  });
+  p.cancel = () => { try { p._xhr && p._xhr.abort(); } catch (e) {} };
+  p.abort = p.cancel;
+  return p;
+}
+
 function addUploadBubble(kind, blob, name) {
   const msgs = $('messages');
   const wrap = document.createElement('div');
@@ -7177,30 +7215,27 @@ function sendFileMessage(blob, name, opts) {
     const upName = (!forceFile && up !== blob && isImg && t !== 'image/gif') ? name.replace(/\.[^.]+$/, '') + '.jpg' : (up === blob ? name : (name || up.name || 'file'));
     const bubbleKind = (!forceFile && kind === 'image') ? 'image' : (!forceFile && kind === 'video') ? 'video' : 'file';
     const wrap = addUploadBubble(bubbleKind, up, upName);
-    const fd = new FormData(); fd.append('file', up, upName);
-    const xhr = new XMLHttpRequest(); xhr.open('POST', '/api/upload');
-    if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-    xhr.upload.onprogress = (p) => { if (p.lengthComputable) uploadPct(wrap, p.loaded / p.total * 100); };
-    xhr.onload = () => {
-      try {
-        const d = JSON.parse(xhr.responseText || '{}');
-        if (!d.url) { uploadFail(wrap); toast(d.error || 'خطا در آپلود', 'error'); return; }
-        memCacheSet(d.url, wrap._prev);
-        dropUploadBubble(wrap, true);
-        const msg = { kind, src: d.url, name: upName || name, size: up.size, content: '', mime: t || blob.type };
-        if (kind === 'audio' && typeof getAudioDuration === 'function') {
-          getAudioDuration(up).then((dur) => { if (dur) msg.duration = dur; doSend(msg); }).catch(() => doSend(msg));
-        } else {
-          doSend(msg);
-        }
-      } catch (e) { uploadFail(wrap); toast('خطا در آپلود', 'error'); }
-    };
-    xhr.onerror = () => { uploadFail(wrap); toast('خطای شبکه در آپلود', 'error'); };
-    xhr.onabort = () => { toast('ارسال لغو شد'); };
-    if (wrap && wrap._ring && wrap._ring._x) wrap._ring._x.onclick = (e) => { e.stopPropagation(); try { xhr.abort(); } catch (e2) {} dropUploadBubble(wrap, false); };
-    xhr.send(fd);
+    const task = vxMediaUpload(up, upName, {
+      roomId: state.room, mime: t || blob.type,
+      onProgress: (frac, info) => uploadPct(wrap, info && info.percent != null ? info.percent : frac * 100),
+    });
+    if (wrap && wrap._ring && wrap._ring._x) wrap._ring._x.onclick = (e) => { e.stopPropagation(); try { task.cancel(); } catch (e2) {} dropUploadBubble(wrap, false); };
+    task.then((d) => {
+      memCacheSet(d.url, wrap._prev);
+      dropUploadBubble(wrap, true);
+      const msg = { kind, src: d.url, name: upName || name, size: up.size, content: '', mime: t || blob.type };
+      if (kind === 'audio' && typeof getAudioDuration === 'function') {
+        getAudioDuration(up).then((dur) => { if (dur) msg.duration = dur; doSend(msg); }).catch(() => doSend(msg));
+      } else {
+        doSend(msg);
+      }
+    }).catch((e) => {
+      if (e && e.code === 'cancelled') { dropUploadBubble(wrap, false); toast('ارسال لغو شد'); return; }
+      uploadFail(wrap); toast((e && e.message) || 'خطا در آپلود', 'error');
+    });
   });
 }
+
 /* EMOJI PICKER — پیکر ایموجی شناور (PC قابل پین) و برگهٔ موبایل */
 const STICKER_SET = [
   'https://cdn.jsdelivr.net/gh/twitter/twemoji@14/assets/72x72/1f600.png',
@@ -8268,16 +8303,20 @@ function openAttachPreviewModal(files, mode) {
     return await new Promise((resolve) => { try { prepImage(file, (out) => resolve(out || file)); } catch (e) { resolve(file); } });
   }
   async function uploadOneWithProgress(file, name, onProgress) {
-    return await new Promise((resolve, reject) => {
-      const fd = new FormData(); fd.append('file', file, name || file.name || 'file');
-      const xhr = new XMLHttpRequest(); currentXhr = xhr; xhr.open('POST', '/api/upload');
-      if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-      xhr.upload.onprogress = (p) => { if (p.lengthComputable && onProgress) onProgress(p.loaded / p.total); };
-      xhr.onload = () => { currentXhr = null; try { const d = JSON.parse(xhr.responseText || '{}'); if (!xhr.status || xhr.status >= 400 || !d.url) return reject(new Error(d.error || 'خطا در آپلود')); let u = String(d.url); const selfAbs = location.origin + '/uploads/'; if (u.startsWith(selfAbs)) u = u.slice(location.origin.length); resolve({ url: u, size: d.size || file.size, mime: d.mime, kind: d.kind, name: d.name || name }); } catch (e) { reject(new Error('پاسخ نامعتبر از سرور')); } };
-      xhr.onerror = () => { currentXhr = null; reject(new Error('خطای شبکه در آپلود')); };
-      xhr.onabort = () => { currentXhr = null; reject(new Error('لغو شد')); };
-      xhr.send(fd);
+    const task = vxMediaUpload(file, name || file.name || 'file', {
+      roomId: state.room, mime: file.type,
+      onProgress: (frac) => { if (onProgress) onProgress(frac); },
     });
+    currentXhr = task;
+    try {
+      const d = await task;
+      let u = String(d.url);
+      const selfAbs = location.origin + '/uploads/';
+      if (u.startsWith(selfAbs)) u = u.slice(location.origin.length);
+      return { url: u, size: d.size || file.size, mime: d.mime, kind: d.kind, name: d.name || name };
+    } finally {
+      if (currentXhr === task) currentXhr = null;
+    }
   }
 
   sendBtn.onclick = async () => {
@@ -8356,23 +8395,20 @@ async function sendMusicFile(file) {
   const dur = await getAudioDuration(file);
   const name = file.name || 'music';
   const wrap = addUploadBubble('file', file, name);
-  const fd = new FormData(); fd.append('file', file, name);
-  const xhr = new XMLHttpRequest(); xhr.open('POST', '/api/upload');
-  if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-  xhr.upload.onprogress = (p) => { if (p.lengthComputable) uploadPct(wrap, p.loaded / p.total * 100); };
-  xhr.onload = () => {
-    try {
-      const d = JSON.parse(xhr.responseText || '{}');
-      if (!d.url) { uploadFail(wrap); toast(d.error || 'خطا در آپلود', 'error'); return; }
-      dropUploadBubble(wrap, false);
-      const url = String(d.url);
-      doSend({ kind: 'audio', src: url, name, size: file.size, duration: dur || undefined, mime: file.type || 'audio/mpeg', content: '' });
-    } catch (e) { uploadFail(wrap); toast('خطا در آپلود', 'error'); }
-  };
-  xhr.onerror = () => { uploadFail(wrap); toast('خطای شبکه در آپلود', 'error'); };
-  xhr.onabort = () => { dropUploadBubble(wrap, false); toast('ارسال لغو شد'); };
-  if (wrap && wrap._ring) wrap._ring._x && (wrap._ring._x.onclick = (e) => { e.stopPropagation(); try { xhr.abort(); } catch (e2) {} });
-  xhr.send(fd);
+  const task = vxMediaUpload(file, name, {
+    roomId: state.room, mime: file.type || 'audio/mpeg',
+    onProgress: (frac, info) => uploadPct(wrap, info && info.percent != null ? info.percent : frac * 100),
+  });
+  if (wrap && wrap._ring) wrap._ring._x && (wrap._ring._x.onclick = (e) => { e.stopPropagation(); try { task.cancel(); } catch (e2) {} dropUploadBubble(wrap, false); });
+  try {
+    const d = await task;
+    dropUploadBubble(wrap, false);
+    const url = String(d.url);
+    doSend({ kind: 'audio', src: url, name, size: file.size, duration: dur || undefined, mime: file.type || 'audio/mpeg', content: '' });
+  } catch (e) {
+    if (e && e.code === 'cancelled') { dropUploadBubble(wrap, false); toast('ارسال لغو شد'); return; }
+    uploadFail(wrap); toast((e && e.message) || 'خطا در آپلود', 'error');
+  }
 }
 
 /* -------- location -------- */
@@ -8444,27 +8480,14 @@ function handleContactShare() {
 function renderAttachPreview() { /* replaced by preview modal flow */ }
 function sendAttachSelection() { /* replaced by preview modal flow */ }
 function uploadOne(file, name) {
-  return new Promise((resolve, reject) => {
-    const fd = new FormData();
-    fd.append('file', file, name || file.name || 'file');
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload');
-    if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-    xhr.onload = () => {
-      try {
-        const d = JSON.parse(xhr.responseText || '{}');
-        if (!d.url) return reject(new Error(d.error || 'خطا در آپلود'));
-        let u = String(d.url);
-        const selfAbs = location.origin + '/uploads/';
-        if (u.startsWith(selfAbs)) u = u.slice(location.origin.length);
-        resolve({ url: u, size: d.size || file.size, raw: d.url });
-      } catch (e) { reject(new Error('پاسخ نامعتبر از سرور')); }
-    };
-    xhr.onerror = () => reject(new Error('خطای شبکه'));
-    xhr.onabort = () => reject(new Error('لغو شد'));
-    xhr.send(fd);
+  return vxMediaUpload(file, name || file.name || 'file', { roomId: state.room }).then((d) => {
+    let u = String(d.url);
+    const selfAbs = location.origin + '/uploads/';
+    if (u.startsWith(selfAbs)) u = u.slice(location.origin.length);
+    return { url: u, size: d.size || file.size, raw: d.url };
   });
 }
+
 async function sendAttachCollage() { /* replaced */ }
 
 function openEmojiPop() {
@@ -8702,23 +8725,26 @@ async function sendVoice(blob, dur, w) {
   if (!blob || !blob.size) { toast('ضبط خالی بود'); return; }
   const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
   const placeholder = addVoicePlaceholder();
-  const fd = new FormData(); fd.append('file', blob, 'voice.' + ext);
   const bar = $('upload-bar'); bar.classList.remove('hidden'); $('upload-fill').style.width = '0%';
-  const xhr = new XMLHttpRequest(); xhr.open('POST', '/api/upload');
-  if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-  xhr.upload.onprogress = (p) => { if (p.lengthComputable) { const pct = Math.round((p.loaded / p.total) * 100); $('upload-fill').style.width = pct + '%'; updateVoiceProgress(placeholder, pct); } };
-  xhr.onload = () => {
+  try {
+    const d = await vxMediaUpload(blob, 'voice.' + ext, {
+      roomId: state.room, mime: blob.type || 'audio/webm',
+      onProgress: (frac, info) => {
+        const pct = Math.round(info && info.percent != null ? info.percent : frac * 100);
+        $('upload-fill').style.width = pct + '%';
+        updateVoiceProgress(placeholder, pct);
+      },
+    });
     bar.classList.add('hidden'); $('upload-fill').style.width = '0%';
-    try {
-      const d = JSON.parse(xhr.responseText);
-      if (!d.url) { showVoiceFailed(placeholder, blob, dur, w); toast(d.error || 'ارسال ویس نشد'); return; }
-      removeVoicePlaceholder(placeholder);
-      doSend({ kind: 'voice', src: d.url, duration: dur, wave: (Array.isArray(w) && w.length) ? w : undefined, content: '' });
-    } catch (e) { showVoiceFailed(placeholder, blob, dur, w); toast('خطا در ارسال پیام صوتی'); }
-  };
-  xhr.onerror = () => { bar.classList.add('hidden'); $('upload-fill').style.width = '0%'; showVoiceFailed(placeholder, blob, dur, w); };
-  xhr.send(fd);
+    removeVoicePlaceholder(placeholder);
+    doSend({ kind: 'voice', src: d.url, duration: dur, wave: (Array.isArray(w) && w.length) ? w : undefined, content: '' });
+  } catch (e) {
+    bar.classList.add('hidden'); $('upload-fill').style.width = '0%';
+    showVoiceFailed(placeholder, blob, dur, w);
+    if (!(e && e.code === 'cancelled')) toast((e && e.message) || 'خطا در ارسال صوت');
+  }
 }
+
 function addVoicePlaceholder() {
   const msgs = $('messages');
   const wrap = document.createElement('div');
@@ -18045,39 +18071,32 @@ function openVideoTools(file, opts) {
       if (asFile) {
         sendFileMessage(file, file.name || 'video');
       } else {
-        const fd = new FormData();
-        fd.append('file', file, file.name || 'video.mp4');
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/upload');
-        if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) {
-            /* progress via upload manager */
-          }
-        };
-        xhr.onload = () => {
-          try {
-            const d = JSON.parse(xhr.responseText);
-            if (!d.url) { toast(d.error || 'ارسال ویدیو نشد'); return; }
-            doSend({
-              kind: 'video',
-              src: d.url,
-              poster: poster,
-              duration: duration,
-              width: width,
-              height: height,
-              size: file.size,
-              caption: caption,
-              spoiler: spoiler,
-              silent: silent,
-              muted: muted,
-              quality: quality,
-              content: caption || ''
-            });
-          } catch (e) { toast('خطا در ارسال ویدیو'); }
-        };
-        xhr.onerror = () => toast('خطا در ارسال ویدیو');
-        xhr.send(fd);
+        const task = vxMediaUpload(file, file.name || 'video.mp4', {
+          roomId: state.room, mime: file.type || 'video/mp4',
+          onProgress: (frac, info) => {
+            const pct = Math.round(info && info.percent != null ? info.percent : frac * 100);
+            if (sendBtn) sendBtn.textContent = pct + '%';
+          },
+        });
+        task.then((d) => {
+          doSend({
+            kind: 'video',
+            src: d.url,
+            poster: poster,
+            duration: duration,
+            width: width,
+            height: height,
+            size: file.size,
+            caption: caption,
+            spoiler: spoiler,
+            silent: silent,
+            muted: muted,
+            quality: quality,
+            content: caption || ''
+          });
+        }).catch((e) => {
+          toast((e && e.message) || 'خطا در ارسال ویدیو');
+        });
       }
     } catch (e) {
       toast('خطا: ' + (e && e.message));
