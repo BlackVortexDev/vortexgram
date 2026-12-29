@@ -169,6 +169,19 @@ html[data-wallpaper="solid"] #conversation::after,
   background-size: 180px 180px, cover;
 }
 
+/* The chat column must stay transparent so the painted wallpaper layer
+   (#conversation::after, z-index 0) is actually visible behind the message
+   list.  tg/unify.css paints #conv-main with --tg-chat-bg !important; without
+   this higher-specificity override that opaque fill hides every wallpaper. */
+html[data-wallpaper][data-wallpaper] body #conversation #conv-main {
+  background: transparent !important;
+  background-image: none !important;
+}
+html[data-wallpaper][data-wallpaper] body #conversation {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
 /* ---------- Glassy chrome over the wallpaper (day + night) ---------- */
 html[data-wallpaper] .conv-head,
 html[data-wallpaper] .composer {
