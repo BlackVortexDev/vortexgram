@@ -41,13 +41,13 @@ Telegram Bot API, and what is intentionally not supported.
 | `sendChatAction` | Yes | `/api/bot/sendChatAction` | Typing indicator broadcast |
 | `setMyCommands` / `getMyCommands` / `deleteMyCommands` | Yes | `/api/bot/...` | Scopes: `default`, `all_private_chats`, `all_group_chats`, `chat:<roomId>` |
 | `setChatMenuButton` | Yes | `/api/bot/setChatMenuButton` | `default`, `commands`, or bundled `web_app` |
-| `sendPhoto` | Yes | `/api/bot/sendPhoto` | `photo` as `http(s)://` URL or `data:` URL; max 5 MB |
-| `sendVideo` | Yes | `/api/bot/sendVideo` | `http(s)`/`data:`; MP4/WebM/OGG; max 20 MB |
-| `sendAudio` | Yes | `/api/bot/sendAudio` | `http(s)`/`data:`; MP3/WAV/OGG/M4A; max 10 MB |
-| `sendVoice` | Yes | `/api/bot/sendVoice` | `http(s)`/`data:`; OGG/MP3/WAV/M4A; max 10 MB |
-| `sendAnimation` | Yes | `/api/bot/sendAnimation` | GIF/MP4/WebM; max 20 MB |
-| `sendDocument` | Yes | `/api/bot/sendDocument` | PDF/ZIP/TXT/images/audio/video; max 20 MB |
-| `sendMediaGroup` | Yes | `/api/bot/sendMediaGroup` | 2–10 photos/videos; photos max 8 MB, videos max 16 MB; stored as one album message (facade returns a one-item array) |
+| `sendPhoto` | Yes | `/api/bot/sendPhoto` | `photo` as multipart file, `http(s)://` URL or `data:` URL; max 5 MB |
+| `sendVideo` | Yes | `/api/bot/sendVideo` | multipart file, `http(s)`/`data:`; MP4/WebM/OGG; max 20 MB |
+| `sendAudio` | Yes | `/api/bot/sendAudio` | multipart file, `http(s)`/`data:`; MP3/WAV/OGG/M4A; max 10 MB |
+| `sendVoice` | Yes | `/api/bot/sendVoice` | multipart file, `http(s)`/`data:`; OGG/MP3/WAV/M4A; max 10 MB |
+| `sendAnimation` | Yes | `/api/bot/sendAnimation` | multipart file, GIF/MP4/WebM; max 20 MB |
+| `sendDocument` | Yes | `/api/bot/sendDocument` | multipart file, PDF/ZIP/TXT/images/audio/video; max 20 MB |
+| `sendMediaGroup` | Yes | `/api/bot/sendMediaGroup` | 2–10 photos/videos as multipart files referenced with `attach://<field_name>` or URLs/`data:`; photos max 8 MB, videos max 16 MB; stored as one album message (facade returns a one-item array) |
 | `sendPoll` | Yes | `/api/bot/sendPoll` | Regular or `type:"quiz"` with `correct_option_id` |
 | `sendLocation` | Yes | `/api/bot/sendLocation` | `latitude`, `longitude`, optional `label` |
 | `sendContact` | Yes | `/api/bot/sendContact` | `phone_number`, `first_name`, optional `last_name`, `username` |
@@ -94,13 +94,29 @@ quotes render as `<details><summary>`; links open in a new tab with
 
 ## Media ingestion and security
 
-* Bots pass media as an `http(s)://` URL or `data:<mime>;base64,...` URL.
-  Remote URLs are fetched through the SSRF-safe fetcher (DNS-pinned, private and
-  loopback destinations refused, redirects re-validated). Uploaded bytes are
-  sniffed by magic bytes (not by declared MIME/extension) and must match the
-  method's allowed family. Files are re-hosted under `/uploads/` (or durable R2
-  storage when configured); external URLs are never hotlinked or stored in
-  messages.
+* Bots pass media in one of three ways:
+  1. **`multipart/form-data` upload** (Stage 21): the file is placed in the
+     method's media field (`photo`, `video`, `audio`, `voice`, `animation`,
+     `document`). `sendMediaGroup` uploads files under arbitrary field names
+     and references them from the `media` JSON array as
+     `{"type":"photo","media":"attach://<field_name>"}`. Standard Bot API
+     libraries such as grammY and python-telegram-bot work unchanged. Plain
+     `application/x-www-form-urlencoded` bodies are also accepted.
+  2. an `http(s)://` URL, or
+  3. a `data:<mime>;base64,...` URL.
+  Multipart uploads are parsed after token authentication, capped per file
+  (20 MB hard limit; each method's media cap still applies) and held in memory
+  under a short-lived, bot-bound token that the native handler consumes once;
+  the client-supplied filename is never used as a filesystem path. Final files
+  are written to `/uploads/bot-<timestamp>-<random>.<ext>` with names generated
+  entirely server-side. Remote URLs are fetched through the SSRF-safe fetcher
+  (DNS-pinned, private and loopback destinations refused, redirects
+  re-validated). Uploaded bytes are sniffed by magic bytes (not by declared
+  MIME/extension or the multipart Content-Type) and must match the method's
+  allowed family. Files are re-hosted under `/uploads/` (or durable R2 storage
+  when configured); external URLs are never hotlinked or stored in messages.
+  Oversized multipart bodies return HTTP 413; unsupported magic bytes return
+  HTTP 400.
 * Captions accept the same formatting modes and are limited to 1,024 chars.
 * File download requires the owning bot's token; files registered by another
   bot return 404.
@@ -161,8 +177,11 @@ compatibility; the Telegram-compatible facade enforces the stricter
 
 * Long polling via `getUpdates?timeout=...` (returns immediately; webhooks are
   supported).
-* Uploading media by multipart `file_id` / `attach://` / previously uploaded
-  Telegram `file_id`; use an `http(s)://` URL or `data:` URL.
+* Reusing a previously uploaded Telegram/VortexGram `file_id` as the input
+  media source of a send method (a `file_id` returned by `sendPhoto`/`getFile`
+  cannot be passed back as `photo`/`document`); send bytes via
+  `multipart/form-data` (including `attach://` in `sendMediaGroup`), an
+  `http(s)://` URL, or a `data:` URL.
 * Inline result types other than `article` (`photo`, `gif`, `mpeg4`, `video`,
   `audio`, `voice`, `document`, `location`, `venue`, `contact`, `game`, `sticker`,
   `Cached*`) and inline query pagination via `next_offset` (accepted/echoed but

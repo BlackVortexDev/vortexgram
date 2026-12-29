@@ -13,7 +13,10 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
@@ -367,4 +370,272 @@ test('stage21 item7: location card is a static in-app preview with coordinates a
   assert.ok(/\.vxloc-pin\{[^}]*left:50%/.test(css), 'pin centred on preview');
   assert.ok(/\.vxloc-b\{[^}]*min-height:40px/.test(css), 'link/button targets >= 40px');
   assert.ok(css.includes('.vxloc-static:focus-visible') && css.includes('.vxloc-b:focus-visible'), 'focus-visible styles');
+});
+
+/* --------------------------------------------------------------------- */
+/* Item 8 — Bot API multipart/form-data uploads                           */
+/* --------------------------------------------------------------------- */
+
+test('stage21 item8: facade parses multipart after auth, caps sizes, sniffs bytes and stores safely', () => {
+  const src = read('server/bot-phase3-routes.js');
+  const doc = read('docs/BOT_API_COMPATIBILITY.md');
+  const pkg = JSON.parse(read('package.json'));
+
+  assert.ok(src.includes("const multer = require('multer');"), 'multer used');
+  assert.ok(src.includes('facadeUpload = multer({') && src.includes('storage: multer.memoryStorage()'), 'multipart parsed in memory');
+  assert.ok(src.includes('const FACADE_UPLOAD_MAX_BYTES = 20 * MB;') && src.includes('const FACADE_UPLOAD_MAX_TOTAL_BYTES = 40 * MB;'), 'multipart hard size caps');
+  assert.ok(src.includes("const UPLOAD_REF_PREFIX = 'vxupload:';") && src.includes('PENDING_UPLOAD_TTL_MS = 60 * 1000'), 'short-lived upload refs');
+  assert.ok(src.includes('if (rec.bot !== botUsername) return null;'), 'upload refs are bot-bound');
+  assert.ok(src.includes("if (raw.startsWith(UPLOAD_REF_PREFIX))"), 'native media ingest accepts internal upload refs');
+  assert.ok(src.includes('const sniffed = sniffBytes(buf);') && src.includes('!spec.families.includes(resolved.family)'), 'magic-byte sniffing enforces media family');
+  assert.ok(src.includes("const filename = 'bot-' + Date.now() + '-' + crypto.randomBytes(12).toString('hex') + ext;"), 'server-generated storage filename');
+  assert.ok(src.includes("const ct = String(req.headers['content-type'] || '').toLowerCase();") && src.includes("ct.startsWith('multipart/form-data')"), 'multipart parsed in facade handler after auth');
+  assert.ok(src.includes('const uploadPrep = applyMultipartUploads(method, payload, req.files, bot.username);'), 'facade maps uploaded files to payload');
+  assert.ok(src.includes("if (method === 'sendMediaGroup')") && src.includes("mediaStr.startsWith('attach://')"), 'sendMediaGroup resolves attach:// references');
+  assert.ok(src.includes('facadeUrlencoded = require(\'express\').urlencoded('), 'form-urlencoded bodies accepted');
+
+  // Compatibility doc reflects real multipart support and removes the old denial.
+  assert.ok(doc.includes('multipart/form-data') && doc.includes('attach://<field_name>'), 'compat doc documents multipart + attach://');
+  assert.ok(!doc.includes('Uploading media by multipart `file_id` / `attach://`'), 'old not-supported bullet removed');
+  assert.ok(doc.includes('grammY') && doc.includes('python-telegram-bot'), 'compat doc names real libraries');
+
+  assert.ok(pkg.devDependencies && pkg.devDependencies.grammy, 'grammY present for real-library test');
+});
+
+const MP_PEPPER = 'test-pepper-value-that-is-at-least-32-chars-long-zzzz';
+const MP_PORT = 42151;
+const MP_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+const MP_PDF = Buffer.from('%PDF-1.4\n% multipart test\n', 'latin1');
+const MP_OGG = Buffer.concat([Buffer.from('OggS\x00\x02', 'latin1'), Buffer.alloc(24)]);
+const MP_MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypmp42', 'latin1'), Buffer.alloc(8)]);
+const MP_MP3 = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00', 'latin1'), Buffer.alloc(16)]);
+
+function mpLegacyHash(pw, salt) {
+  return crypto.createHash('sha256').update(salt + ':' + pw).digest('hex');
+}
+
+function mpSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+function mpSeedDb(dir) {
+  const db = {
+    users: [{ username: 'alice', uid: 101, displayName: 'Alice', salt: 'aa', passHash: mpLegacyHash('alicepw', 'aa'), phone: '09120000001' }],
+    groups: [], messages: {}, pinned: {}, scheduled: [], renameRequests: [],
+    messageDeletions: [], botApiKeys: [],
+    sessions: { tokenAlice: { username: 'alice', exp: Date.now() + 3600000 } },
+  };
+  const file = path.join(dir, 'db.json');
+  fs.writeFileSync(file, JSON.stringify(db));
+  return file;
+}
+
+function mpStartServer(env) {
+  return spawn(process.execPath, [path.join(ROOT, 'server.js')], {
+    env: {
+      ...process.env, DATABASE_URL: '', NODE_ENV: 'development', GROQ_API_KEYS_STR: '',
+      BOT_KEY_PEPPER: MP_PEPPER, BOT_PEPPER_FILE: path.join(os.tmpdir(), 'vx-stage21-mp-pepper'),
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function mpWaitForBanner(child, port) {
+  return new Promise((resolve, reject) => {
+    const to = setTimeout(() => reject(new Error('server boot timeout')), 20000);
+    let acc = '';
+    child.stdout.on('data', (d) => {
+      acc += d.toString();
+      if (acc.includes('vortexgram on http://localhost:' + port)) { clearTimeout(to); resolve(); }
+    });
+    child.stderr.on('data', (d) => { acc += d.toString(); });
+    child.on('exit', (c) => reject(new Error('server exited early ' + c + '\n' + acc)));
+    child.on('error', (e) => reject(e));
+  });
+}
+
+function mpReadDb(file) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+
+async function mpWaitDb(file, pred, timeout = 6000) {
+  const start = Date.now();
+  let last = null;
+  while (Date.now() - start < timeout) {
+    try {
+      last = mpReadDb(file);
+      if (!pred || pred(last)) return last;
+    } catch (e) { /* mid-write */ }
+    await mpSleep(40);
+  }
+  throw new Error('mp waitDb timeout');
+}
+
+function mpCleanupUploads(dbFile) {
+  try {
+    const db = mpReadDb(dbFile);
+    const urls = [];
+    for (const list of Object.values(db.messages || {})) {
+      for (const m of (Array.isArray(list) ? list : [])) {
+        if (m && typeof m.url === 'string') urls.push(m.url);
+        if (m && Array.isArray(m.album)) urls.push(...m.album);
+      }
+    }
+    for (const u of urls) {
+      const m = /\/uploads\/(bot-[A-Za-z0-9._-]+)$/.exec(String(u));
+      if (m) { try { fs.unlinkSync(path.join(ROOT, 'public', 'uploads', path.basename(m[1]))); } catch (e) {} }
+    }
+  } catch (e) { /* best effort */ }
+}
+
+test('stage21 item8 API: grammY and raw multipart uploads actually send photo/document/voice/video/audio/album', async () => {
+  const { Bot, InputFile } = require('grammy');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-stage21-mp-'));
+  const dbFile = mpSeedDb(tmp);
+  const child = mpStartServer({ DB_FILE: dbFile, PORT: String(MP_PORT) });
+  try {
+    await mpWaitForBanner(child, MP_PORT);
+    const base = 'http://127.0.0.1:' + MP_PORT;
+    const createdRes = await fetch(base + '/api/bots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tokenAlice' },
+      body: JSON.stringify({ username: 'mp_bot', displayName: 'MP Bot', bio: 'x', commands: [{ name: '/start', description: 'start' }] }),
+    });
+    assert.strictEqual(createdRes.status, 201);
+    const created = await createdRes.json();
+    const key = created.apiKey;
+    assert.ok(key && key.startsWith('vxk_'));
+    const room = 'dm:alice|mp_bot';
+    const bot = new Bot(key, { client: { apiRoot: base, timeoutSeconds: 15 } });
+    const safePattern = /^\/uploads\/bot-\d+-[a-f0-9]{24}\.[a-z0-9]+$/;
+
+    // Real grammY client with InputFile -> multipart/form-data.
+    let sent = await bot.api.sendPhoto(room, new InputFile(MP_PNG, 'photo.png'), { caption: 'multipart photo' });
+    assert.ok(sent.message_id > 0 && sent.file_id, 'grammY sendPhoto result');
+    let db = await mpWaitDb(dbFile, (d) => (d.messages[room] || []).some((m) => m.content === 'multipart photo'));
+    let msg = db.messages[room].find((m) => m.content === 'multipart photo');
+    assert.strictEqual(msg.kind, 'image');
+    assert.strictEqual(msg.mime, 'image/png');
+    assert.strictEqual(msg.size, MP_PNG.length);
+    assert.match(msg.url, safePattern, 'server-generated safe filename');
+    assert.ok(fs.existsSync(path.join(ROOT, 'public', 'uploads', path.basename(msg.url))), 'uploaded bytes stored under uploads');
+    assert.ok(!fs.existsSync(path.join(ROOT, 'public', 'uploads', 'photo.png')), 'client filename never used as storage path');
+
+    await mpSleep(1050);
+    sent = await bot.api.sendDocument(room, new InputFile(MP_PDF, 'secret.pdf'), { caption: 'multipart doc' });
+    assert.ok(sent.message_id > 0, 'grammY sendDocument result');
+    db = await mpWaitDb(dbFile, (d) => (d.messages[room] || []).some((m) => m.content === 'multipart doc'));
+    msg = db.messages[room].find((m) => m.content === 'multipart doc');
+    assert.strictEqual(msg.kind, 'file');
+    assert.strictEqual(msg.mime, 'application/pdf');
+    assert.strictEqual(msg.size, MP_PDF.length);
+    assert.match(msg.url, safePattern);
+    assert.ok(!fs.existsSync(path.join(ROOT, 'public', 'uploads', 'secret.pdf')), 'client document filename never used as storage path');
+
+    await mpSleep(1050);
+    sent = await bot.api.sendVoice(room, new InputFile(MP_OGG, 'voice.ogg'));
+    assert.ok(sent.message_id > 0, 'grammY sendVoice result');
+    db = await mpWaitDb(dbFile, (d) => (d.messages[room] || []).some((m) => m.kind === 'voice'));
+    msg = db.messages[room].find((m) => m.kind === 'voice');
+    assert.strictEqual(msg.mime, 'audio/ogg');
+    assert.strictEqual(msg.size, MP_OGG.length);
+
+    await mpSleep(1050);
+    sent = await bot.api.sendVideo(room, new InputFile(MP_MP4, 'clip.mp4'));
+    assert.ok(sent.message_id > 0, 'grammY sendVideo result');
+    db = await mpWaitDb(dbFile, (d) => (d.messages[room] || []).some((m) => m.kind === 'video'));
+    msg = db.messages[room].find((m) => m.kind === 'video');
+    assert.strictEqual(msg.mime, 'video/mp4');
+
+    await mpSleep(1050);
+    sent = await bot.api.sendAudio(room, new InputFile(MP_MP3, 'tune.mp3'));
+    assert.ok(sent.message_id > 0, 'grammY sendAudio result');
+    db = await mpWaitDb(dbFile, (d) => (d.messages[room] || []).some((m) => m.kind === 'audio'));
+    msg = db.messages[room].find((m) => m.kind === 'audio');
+    assert.strictEqual(msg.mime, 'audio/mpeg');
+
+    // sendMediaGroup with real InputFiles (grammY emits attach:// references).
+    await mpSleep(1050);
+    const albumRes = await bot.api.sendMediaGroup(room, [
+      { type: 'photo', media: new InputFile(MP_PNG, 'a.png') },
+      { type: 'photo', media: new InputFile(MP_PNG, 'b.png') },
+    ]);
+    assert.ok(Array.isArray(albumRes) && albumRes.length === 1 && albumRes[0].message_id > 0, 'grammY sendMediaGroup result');
+    db = await mpWaitDb(dbFile, (d) => (d.messages[room] || []).some((m) => m.kind === 'album'));
+    msg = db.messages[room].find((m) => m.kind === 'album');
+    assert.strictEqual(msg.album.length, 2);
+    for (const u of msg.album) assert.match(u, safePattern);
+    assert.deepStrictEqual(msg.sizes, [MP_PNG.length, MP_PNG.length]);
+
+    // Raw multipart: attach://<custom_field> resolution.
+    await mpSleep(1050);
+    const attachFd = new FormData();
+    attachFd.append('chat_id', room);
+    attachFd.append('caption', 'attach raw');
+    attachFd.append('media', JSON.stringify([
+      { type: 'photo', media: 'attach://my_photo_field' },
+      { type: 'photo', media: 'attach://second_photo' },
+    ]));
+    attachFd.append('my_photo_field', new Blob([MP_PNG], { type: 'image/png' }), '../../evil.png');
+    attachFd.append('second_photo', new Blob([MP_PNG], { type: 'image/png' }), 'y.png');
+    let r = await fetch(base + '/bot' + key + '/sendMediaGroup', { method: 'POST', body: attachFd });
+    let j = await r.json();
+    assert.strictEqual(r.status, 200, JSON.stringify(j));
+    assert.ok(j.ok && Array.isArray(j.result) && j.result.length === 1, 'attach:// sendMediaGroup succeeded');
+    db = await mpWaitDb(dbFile, (d) => (d.messages[room] || []).some((m) => m.content === 'attach raw'));
+    msg = db.messages[room].find((m) => m.content === 'attach raw');
+    assert.strictEqual(msg.album.length, 2);
+    for (const u of msg.album) assert.match(u, safePattern, 'traversal filename ignored, safe path generated');
+    assert.ok(!msg.album.some((u) => String(u).includes('..') || String(u).includes('evil')), 'no traversal path in stored urls');
+    assert.ok(!fs.existsSync(path.join(ROOT, 'public', 'uploads', 'evil.png')) && !fs.existsSync(path.join(ROOT, 'public', 'evil.png')), 'no traversal filename written');
+
+    // Magic-byte mismatch: text bytes declared as image/png must be rejected.
+    await mpSleep(1050);
+    const badFd = new FormData();
+    badFd.append('chat_id', room);
+    badFd.append('photo', new Blob([Buffer.from('not an image at all')], { type: 'image/png' }), 'fake.png');
+    r = await fetch(base + '/bot' + key + '/sendPhoto', { method: 'POST', body: badFd });
+    j = await r.json();
+    assert.strictEqual(r.status, 400, JSON.stringify(j));
+    assert.strictEqual(j.ok, false);
+    assert.strictEqual(j.error_code, 400);
+    assert.ok(!(mpReadDb(dbFile).messages[room] || []).some((m) => m.name === 'fake.png'), 'rejected bytes never stored');
+
+    // Missing attach:// target returns a Telegram-style 400.
+    await mpSleep(1050);
+    const missFd = new FormData();
+    missFd.append('chat_id', room);
+    missFd.append('media', JSON.stringify([
+      { type: 'photo', media: 'attach://missing_1' },
+      { type: 'photo', media: 'attach://missing_2' },
+    ]));
+    r = await fetch(base + '/bot' + key + '/sendMediaGroup', { method: 'POST', body: missFd });
+    j = await r.json();
+    assert.strictEqual(r.status, 400, JSON.stringify(j));
+    assert.ok(j.description && j.description.includes('missing_1'), 'missing attach target named');
+
+    // Size cap: a photo above 5 MB is rejected by the media spec (400).
+    await mpSleep(1050);
+    const bigPhoto = Buffer.concat([MP_PNG, Buffer.alloc(5 * 1024 * 1024 + 16)]);
+    const bigFd = new FormData();
+    bigFd.append('chat_id', room);
+    bigFd.append('photo', new Blob([bigPhoto], { type: 'image/png' }), 'big.png');
+    r = await fetch(base + '/bot' + key + '/sendPhoto', { method: 'POST', body: bigFd });
+    j = await r.json();
+    assert.strictEqual(r.status, 400, JSON.stringify(j));
+    assert.strictEqual(j.ok, false);
+
+    // form-urlencoded bodies also reach the facade parser.
+    await mpSleep(1050);
+    r = await fetch(base + '/bot' + key + '/sendMessage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ chat_id: room, text: 'form urlencoded' }).toString(),
+    });
+    j = await r.json();
+    assert.strictEqual(r.status, 200, JSON.stringify(j));
+    assert.ok(j.result && j.result.message_id > 0);
+  } finally {
+    try { child.kill('SIGKILL'); } catch (e) {}
+    await mpSleep(100);
+    mpCleanupUploads(dbFile);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

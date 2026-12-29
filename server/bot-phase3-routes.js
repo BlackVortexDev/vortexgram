@@ -24,6 +24,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const multer = require('multer');
 const { TextDecoder } = require('util');
 const botFormat = require('./bot-format');
 const { fetchPublicUrl } = require('./link-fetch');
@@ -94,6 +95,202 @@ const EXT_BY_MIME = {
 };
 
 const MB = 1024 * 1024;
+/* Stage 21 item 8: multipart/form-data uploads. Files parsed into memory by
+   multer are handed to the native media handlers through short-lived,
+   bot-bound tokens (never through a user-controlled path or filename). */
+const UPLOAD_REF_PREFIX = 'vxupload:';
+const PENDING_UPLOAD_TTL_MS = 60 * 1000;
+const FACADE_UPLOAD_MAX_BYTES = 20 * MB; // largest media spec (video/document/animation)
+const FACADE_UPLOAD_MAX_TOTAL_BYTES = 40 * MB;
+const FACADE_UPLOAD_MAX_FILES = 12;
+const facadeUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: FACADE_UPLOAD_MAX_BYTES,
+    files: FACADE_UPLOAD_MAX_FILES,
+    fields: 30,
+    fieldSize: 256 * 1024,
+    parts: 50,
+  },
+});
+const PENDING_UPLOADS = new Map(); // token -> { bot, buffer, size, mimetype, originalname, at }
+
+function purgePendingUploads() {
+  const cutoff = Date.now() - PENDING_UPLOAD_TTL_MS;
+  for (const [token, rec] of PENDING_UPLOADS) {
+    if (!rec || rec.at < cutoff) PENDING_UPLOADS.delete(token);
+  }
+}
+
+function registerPendingUpload(file, botUsername) {
+  purgePendingUploads();
+  const token = crypto.randomBytes(16).toString('hex');
+  const rawName = String((file && file.originalname) || '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160);
+  let originalname = rawName;
+  try {
+    const utf8 = Buffer.from(rawName, 'latin1').toString('utf8');
+    if (utf8 && !utf8.includes('\uFFFD')) originalname = utf8;
+  } catch (e) { /* keep raw */ }
+  PENDING_UPLOADS.set(token, {
+    bot: botUsername,
+    buffer: file.buffer,
+    size: file.size,
+    mimetype: String((file && file.mimetype) || '').slice(0, 80),
+    originalname,
+    at: Date.now(),
+  });
+  return UPLOAD_REF_PREFIX + token;
+}
+
+function takePendingUpload(token, botUsername) {
+  const rec = PENDING_UPLOADS.get(token);
+  if (!rec) return null;
+  if (rec.bot !== botUsername) return null;
+  PENDING_UPLOADS.delete(token);
+  if (rec.at < Date.now() - PENDING_UPLOAD_TTL_MS) return null;
+  return rec;
+}
+
+function discardPendingUploads(tokens) {
+  for (const t of tokens || []) {
+    const token = String(t || '').startsWith(UPLOAD_REF_PREFIX) ? String(t).slice(UPLOAD_REF_PREFIX.length) : String(t || '');
+    PENDING_UPLOADS.delete(token);
+  }
+}
+
+const facadeUploadAny = facadeUpload.any();
+
+function runMultipartParse(req, res) {
+  return new Promise((resolve) => {
+    facadeUploadAny(req, res, (err) => {
+      if (err) {
+        const tooBig = err && (err.code === 'LIMIT_FILE_SIZE' || err.code === 'LIMIT_FILE_COUNT'
+          || err.code === 'LIMIT_PART_COUNT' || err.code === 'LIMIT_FIELD_VALUE');
+        const status = tooBig ? 413 : 400;
+        resolve({
+          ok: false, status,
+          body: {
+            ok: false, error_code: status,
+            description: tooBig
+              ? 'Request Entity Too Large: uploaded file exceeds the allowed size'
+              : 'Bad Request: invalid multipart form data',
+          },
+        });
+        return;
+      }
+      let total = 0;
+      for (const f of (Array.isArray(req.files) ? req.files : [])) total += Number(f.size) || 0;
+      if (total > FACADE_UPLOAD_MAX_TOTAL_BYTES) {
+        resolve({
+          ok: false, status: 413,
+          body: { ok: false, error_code: 413, description: 'Request Entity Too Large: total upload exceeds the allowed size' },
+        });
+        return;
+      }
+      resolve({ ok: true });
+    });
+  });
+}
+
+const facadeUrlencoded = require('express').urlencoded({ extended: true, limit: '1mb' });
+
+function runUrlencodedParse(req, res) {
+  return new Promise((resolve) => {
+    facadeUrlencoded(req, res, (err) => {
+      if (err) {
+        resolve({
+          ok: false, status: 400,
+          body: { ok: false, error_code: 400, description: 'Bad Request: invalid form body' },
+        });
+        return;
+      }
+      resolve({ ok: true });
+    });
+  });
+}
+
+function applyMultipartUploads(method, payload, files, botUsername) {
+  purgePendingUploads();
+  const fileMap = new Map();
+  for (const f of (Array.isArray(files) ? files : [])) {
+    if (!f || !f.fieldname) continue;
+    if (!fileMap.has(f.fieldname)) fileMap.set(f.fieldname, f);
+  }
+  const tokens = [];
+  function useFile(f) {
+    if (!f || !Buffer.isBuffer(f.buffer) || !f.size) return { error: 'فایل آپلودی خالی است' };
+    if (f.size > FACADE_UPLOAD_MAX_BYTES) return { error: 'حجم فایل از حد مجاز بیشتر است' };
+    const ref = registerPendingUpload(f, botUsername);
+    tokens.push(ref);
+    return { ref };
+  }
+  function resolveAttach(value, label) {
+    const name = String(value || '').slice('attach://'.length).trim();
+    const f = fileMap.get(name);
+    if (!f) return { error: 'Bad Request: file not found for ' + label + ' (attach://' + name + ')' };
+    return useFile(f);
+  }
+  if (MEDIA_FACADE_METHODS.has(method)) {
+    const spec = MEDIA_SPECS[methodToMediaSpecKey(method)];
+    if (!spec) return { ok: true, tokens };
+    const param = spec.param;
+    const current = payload[param];
+    if (typeof current === 'string' && current.trim().startsWith('attach://')) {
+      const r = resolveAttach(current.trim(), param);
+      if (r.error) { discardPendingUploads(tokens); return { ok: false, error: r.error }; }
+      payload[param] = r.ref;
+      return { ok: true, tokens };
+    }
+    let chosen = fileMap.get(param) || null;
+    if (!chosen) {
+      const inlineSource = (typeof current === 'string' && current.trim())
+        || (current && typeof current === 'object' && pickSource(current));
+      if (!inlineSource && fileMap.size === 1) chosen = fileMap.values().next().value;
+    }
+    if (chosen) {
+      const r = useFile(chosen);
+      if (r.error) { discardPendingUploads(tokens); return { ok: false, error: r.error }; }
+      payload[param] = r.ref;
+    }
+    return { ok: true, tokens };
+  }
+  if (method === 'sendMediaGroup') {
+    const media = payload.media !== undefined ? payload.media : payload.album;
+    if (!Array.isArray(media)) return { ok: true, tokens };
+    const out = [];
+    for (let i = 0; i < media.length; i++) {
+      const item = media[i];
+      if (item && typeof item === 'object') {
+        const rawMedia = item.media;
+        const mediaStr = typeof rawMedia === 'string' ? rawMedia.trim()
+          : (rawMedia && typeof rawMedia === 'object' ? pickSource(rawMedia) : '');
+        if (mediaStr.startsWith('attach://')) {
+          const r = resolveAttach(mediaStr, 'media ' + (i + 1));
+          if (r.error) { discardPendingUploads(tokens); return { ok: false, error: r.error }; }
+          out.push({ ...item, media: r.ref });
+          continue;
+        }
+      }
+      out.push(item);
+    }
+    payload.media = out;
+    return { ok: true, tokens };
+  }
+  return { ok: true, tokens };
+}
+
+const MEDIA_FACADE_METHODS = new Set([
+  'sendPhoto', 'sendVideo', 'sendAudio', 'sendVoice', 'sendAnimation', 'sendDocument',
+]);
+
+function methodToMediaSpecKey(method) {
+  const map = {
+    sendPhoto: 'photo', sendVideo: 'video', sendAudio: 'audio',
+    sendVoice: 'voice', sendAnimation: 'animation', sendDocument: 'document',
+  };
+  return map[method] || '';
+}
+
 const MEDIA_SPECS = {
   photo: { kind: 'image', param: 'photo', maxBytes: 5 * MB, families: ['png', 'jpeg', 'webp'] },
   video: { kind: 'video', param: 'video', maxBytes: 20 * MB, families: ['ftyp', 'webm', 'ogg'] },
@@ -438,21 +635,29 @@ function registerBotPhase3Routes(app, deps) {
     return { buf: Buffer.concat(chunks) };
   }
 
-  async function ingestMediaSource(src, kind, spec) {
+  async function ingestMediaSource(src, kind, spec, botUsername) {
     const raw = String(src || '').trim();
     if (!raw) return { error: 'نشانی رسانه الزامی است' };
-    if (raw.length > L.sourceUrlMax * 8) return { error: 'نشانی رسانه بیش از حد طولانی است' };
     let buf;
-    if (/^data:/i.test(raw)) {
-      const d = decodeDataUrl(raw, spec.maxBytes);
-      if (d.error) return d;
-      buf = d.buf;
-    } else if (/^https?:\/\//i.test(raw)) {
-      const r = await fetchRemoteBuffer(raw, spec.maxBytes);
-      if (r.error) return r;
-      buf = r.buf;
+    if (raw.startsWith(UPLOAD_REF_PREFIX)) {
+      const rec = takePendingUpload(raw.slice(UPLOAD_REF_PREFIX.length), botUsername || '');
+      if (!rec) return { error: 'فایل آپلودی یافت نشد یا منقضی شده است' };
+      if (!rec.buffer || !rec.buffer.length) return { error: 'رسانه خالی است' };
+      if (rec.buffer.length > spec.maxBytes) return { error: 'حجم فایل از حد مجاز بیشتر است' };
+      buf = rec.buffer;
     } else {
-      return { error: 'نشانی رسانه باید http(s) یا data: باشد' };
+      if (raw.length > L.sourceUrlMax * 8) return { error: 'نشانی رسانه بیش از حد طولانی است' };
+      if (/^data:/i.test(raw)) {
+        const d = decodeDataUrl(raw, spec.maxBytes);
+        if (d.error) return d;
+        buf = d.buf;
+      } else if (/^https?:\/\//i.test(raw)) {
+        const r = await fetchRemoteBuffer(raw, spec.maxBytes);
+        if (r.error) return r;
+        buf = r.buf;
+      } else {
+        return { error: 'نشانی رسانه باید http(s)، data: یا آپلود multipart باشد' };
+      }
     }
     const sniffed = sniffBytes(buf);
     if (!sniffed) return { error: 'نوع فایل رسانه قابل تشخیص نیست یا مجاز نیست' };
@@ -532,7 +737,7 @@ function registerBotPhase3Routes(app, deps) {
       }
       const target = resolveTarget(body.roomId, body.chatId !== undefined ? body.chatId : body.chat_id, bot.username);
       if (!target.ok) return res.status(target.status).json({ error: target.error });
-      const ing = await ingestMediaSource(source, spec.kind, spec);
+      const ing = await ingestMediaSource(source, spec.kind, spec, bot.username);
       if (ing.error) return res.status(400).json({ error: ing.error });
       let kind = spec.kind;
       if (specKey === 'animation' && ing.mime === 'image/gif') kind = 'gif';
@@ -599,7 +804,7 @@ function registerBotPhase3Routes(app, deps) {
       const wantedType = item && typeof item === 'object' && item.type ? String(item.type).toLowerCase() : '';
       const kindHint = wantedType === 'video' ? 'video' : 'photo';
       const spec = ALBUM_ITEM_SPECS[kindHint === 'video' ? 'video' : 'photo'];
-      const ing = await ingestMediaSource(source, kindHint === 'video' ? 'video' : 'photo', spec);
+      const ing = await ingestMediaSource(source, kindHint === 'video' ? 'video' : 'photo', spec, bot.username);
       if (ing.error) { cleanup(); return res.status(400).json({ error: ing.error + ' (رسانهٔ ' + (i + 1) + ')' }); }
       const isVideo = ing.mime.startsWith('video/');
       if (wantedType === 'photo' && isVideo) { cleanup(); return res.status(400).json({ error: 'رسانهٔ ' + (i + 1) + ' باید عکس باشد' }); }
@@ -1228,10 +1433,6 @@ function registerBotPhase3Routes(app, deps) {
     'forwardMessage', 'copyMessage',
   ]);
 
-  const MEDIA_FACADE_METHODS = new Set([
-    'sendPhoto', 'sendVideo', 'sendAudio', 'sendVoice', 'sendAnimation', 'sendDocument',
-  ]);
-
   function normalizeFacadeBody(rawBody) {
     const body = rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? { ...rawBody } : {};
     for (const key of ['reply_markup', 'menu_button', 'commands', 'media', 'results']) {
@@ -1384,6 +1585,16 @@ function registerBotPhase3Routes(app, deps) {
         parameters: { retry_after: limiterRes.retryAfter },
       });
     }
+    if (req.method !== 'GET') {
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      if (ct.startsWith('multipart/form-data')) {
+        const parsed = await runMultipartParse(req, res);
+        if (!parsed.ok) return res.status(parsed.status).json(parsed.body);
+      } else if (ct.startsWith('application/x-www-form-urlencoded')) {
+        const parsed = await runUrlencodedParse(req, res);
+        if (!parsed.ok) return res.status(parsed.status).json(parsed.body);
+      }
+    }
     let rawBody = {};
     if (req.method === 'GET') rawBody = { ...(req.query || {}) };
     else {
@@ -1395,10 +1606,16 @@ function registerBotPhase3Routes(app, deps) {
       return res.status(400).json({ ok: false, error_code: 400, description: norm.error });
     }
     const payload = norm.body;
+    const uploadPrep = applyMultipartUploads(method, payload, req.files, bot.username);
+    if (!uploadPrep.ok) {
+      return res.status(400).json({ ok: false, error_code: 400, description: uploadPrep.error });
+    }
+    const pendingTokens = uploadPrep.tokens || [];
     if (FACADE_SEND_METHODS.has(method)) {
       const chatKey = payload.chatId !== undefined ? payload.chatId : (payload.roomId !== undefined ? payload.roomId : (payload.fromChatId !== undefined ? payload.fromChatId : '_'));
       const chatRes = facadeLimiter.checkChat(bot.username, chatKey);
       if (!chatRes.ok) {
+        discardPendingUploads(pendingTokens);
         res.setHeader('Retry-After', String(chatRes.retryAfter));
         return res.status(429).json({
           ok: false, error_code: 429,
@@ -1427,8 +1644,10 @@ function registerBotPhase3Routes(app, deps) {
       });
       data = await resp.json().catch(() => null);
     } catch (e) {
+      discardPendingUploads(pendingTokens);
       return res.status(502).json({ ok: false, error_code: 502, description: 'Bad Gateway: internal loopback failed' });
     }
+    discardPendingUploads(pendingTokens);
     const status = resp.status;
     if (!data || typeof data !== 'object') {
       return res.status(502).json({ ok: false, error_code: 502, description: 'Bad Gateway: invalid native response' });
