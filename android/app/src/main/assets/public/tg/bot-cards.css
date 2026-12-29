@@ -486,8 +486,16 @@ html[data-theme] .vx-bots-page .vx-fi-wrap:has(> [dir="ltr"]) .vx-fta {
 .vx-ikb-btn.is-busy {
   cursor: progress;
 }
+/* On busy the label fades to 25%, the corner icon fades out so it never sits
+   under the spinner, and the spinner is centred in the button box. Everything
+   stays absolutely positioned or unchanged in flow, so the button width never
+   changes while loading. */
 .vx-ikb-btn.is-busy .vx-ikb-txt {
-  opacity: .4;
+  opacity: .25;
+}
+.vx-ikb-btn.is-busy .vx-ikb-ico,
+.vx-ikb-btn.is-busy .vx-ikb-ok {
+  opacity: 0;
 }
 .vx-ikb-btn.is-copied {
   background: var(--tg-lg-press);
@@ -503,6 +511,7 @@ html[data-theme] .vx-bots-page .vx-fi-wrap:has(> [dir="ltr"]) .vx-fta {
   white-space: nowrap;
   text-overflow: ellipsis;
   pointer-events: none;
+  transition: opacity .16s var(--ease, ease);
 }
 .vx-ikb-ico {
   position: absolute;
@@ -539,8 +548,9 @@ html[data-theme] .vx-bots-page .vx-fi-wrap:has(> [dir="ltr"]) .vx-fta {
   position: absolute;
   inset: 0;
   margin: auto;
-  width: 16px;
-  height: 16px;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
   border-radius: var(--tg-r-pill, 999px);
   border: 2px solid var(--tg-lg-text2);
   border-top-color: var(--tg-lg-text);

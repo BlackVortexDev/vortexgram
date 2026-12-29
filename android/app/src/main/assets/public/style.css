@@ -2358,6 +2358,7 @@ body.vxm-lock{overflow:hidden !important;}
 .lightbox-header .lb-close .icon { width: 22px; height: 22px; }
 .lightbox-header .lb-who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
 .lightbox-header .lb-av { width: 38px; height: 38px; border-radius: 50%; flex: 0 0 38px; display: grid; place-items: center; font-size: var(--tg-fs-15); font-weight: var(--tg-fw-bold); color: var(--vx-p-ffffff); background: var(--tg-surface); background-size: cover; background-position: center; overflow: hidden; }
+.lightbox-header .lb-av[hidden] { display: none; }
 .lightbox-header .lb-av.has-img { color: transparent; }
 .lightbox-header .lb-who-txt { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .lightbox-header .lb-sender { font-weight: var(--tg-fw-bold); font-size: var(--tg-fs-14); color: var(--vx-p-ffffff); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2372,15 +2373,21 @@ body.vxm-lock{overflow:hidden !important;}
   display: flex; align-items: center; justify-content: center;
 }
 .lightbox-img {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
   max-width: 100%; max-height: 100%;
   object-fit: contain;
+  object-position: center;
   transform-origin: center center;
-  will-change: transform;
-  transition: transform .2s var(--vx-ease);
+  will-change: transform, opacity;
+  transition: transform .22s var(--vx-ease), opacity .18s ease;
   cursor: grab;
+  touch-action: none;
 }
 .lightbox-img.dragging { cursor: grabbing; transition: none; }
 .lightbox-img.zoomed { cursor: grab; }
+.lightbox.dragging-down { transition: background-color .18s ease; }
+.lightbox.dragging-down .lightbox-img { transition: none; }
 .lightbox-placeholder {
   position: absolute; inset: 0;
   background: var(--surface-container); filter: blur(20px);
@@ -2774,7 +2781,7 @@ body.vxm-lock{overflow:hidden !important;}
 
 
 /* profile photo viewer: full image (contain), rounded frame, thin gold ring, ambient glow */
-.lightbox-profile .lightbox-img { object-fit: contain; border-radius: var(--tg-r-16); box-shadow: none; max-width: 90vw; max-height: 80vh; }
+.lightbox-profile .lightbox-img { position: relative; inset: auto; width: auto; height: auto; object-fit: contain; border-radius: var(--tg-r-16); box-shadow: none; max-width: 90vw; max-height: 80vh; }
 .lightbox-profile .lightbox-stage { display: flex; align-items: center; justify-content: center; }
 .lightbox-profile .lightbox-stage::before { content: ''; position: absolute; inset: -60px; border-radius: var(--tg-r-24); background: none; filter: blur(24px); z-index:var(--z-local--1); pointer-events: none; }
 .lightbox-profile .lb-sender { font-size: 18px; font-weight: var(--tg-fw-bold); }
@@ -3285,8 +3292,20 @@ body .call-overlay .call-card .call-btn span { color: var(--vx-p-d7d5e6) !import
 .vx-photo .dl-overlay.vx-blur-ph { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .vx-photo .dl-overlay.vx-blur-ph .dl-ph { background: var(--surface-container-high); }
 .vx-photo .dl-overlay:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-.vx-photo .dl-size.media-size { pointer-events: none; line-height: 1.45; }
-.album-item .dl-size.media-size { inset-inline-start: 4px; bottom: 4px; padding: 1px 5px; font-size: 10px; }
+.vx-photo .dl-size.media-size { pointer-events: none; line-height: 1.45; box-sizing: border-box; max-width: calc(100% - 12px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.album-item .dl-size.media-size { inset-inline-start: 4px; bottom: 4px; padding: 1px 5px; font-size: 10px; max-width: calc(100% - 8px); }
+/* Narrow images (<140px, flagged .is-small-media by attachImageTransfer):
+   smaller pill + compact "1.2 MB" label so the badge stays fully inside the
+   rounded frame instead of being clipped by overflow:hidden. */
+.vx-photo.is-small-media .dl-size.media-size,
+.vx-photo .dl-size.media-size.is-compact {
+  inset-inline-start: 3px; bottom: 3px; padding: 0 4px; border-radius: 6px;
+  font-size: 9px; line-height: 1.35; max-width: calc(100% - 6px);
+}
+.album-item .dl-size.media-size.is-compact {
+  inset-inline-start: 3px; bottom: 3px; padding: 0 4px; font-size: 9px; line-height: 1.35;
+  max-width: calc(100% - 6px);
+}
 .vx-photo.dl-error .dl-ph .icon { color: var(--danger); }
 @media (prefers-reduced-motion: reduce) {
   .vx-photo img { transition: none; }

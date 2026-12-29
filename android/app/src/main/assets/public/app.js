@@ -3103,6 +3103,18 @@ function msgSenderName(m) {
   const u = state.users.find((x) => x.username === uid);
   return m.fromName || (u && u.displayName) || uid || '';
 }
+/* Real avatar URL for a message sender (stage 22 item 4: the viewer must show
+   the sender's actual avatar, or a name initial, never an empty circle). */
+function avatarUrlForMessage(m) {
+  try {
+    if (!m) return '';
+    const me = state.me || {};
+    if (m.from && (m.from === me.username || m.from === me.id)) return me.avatar || '';
+    const u = (state.users || []).find((x) => x && (x.username === m.from || x.id === m.from));
+    if (u && u.avatar) return u.avatar;
+    return m.avatar || m.fromAvatar || '';
+  } catch (e) { return ''; }
+}
 /* ── Phase 4 slice B: folders ──
    Six built-in smart folders plus user folders. User folders are stored
    per-account in localStorage for now; slice D moves them to the server so they
@@ -6823,6 +6835,16 @@ function fmtBytes(n) {
   if (x < 1024 * 1024) return faNum((x / 1024).toFixed(1)) + ' مگابایت';
   return faNum((x / 1024 / 1024).toFixed(1)) + ' گیگابایت';
 }
+/* Compact badge label for thumbnails narrower than 140px (stage 22 item 3):
+   "1.2 MB" instead of the long Persian word so the pill always fits inside the
+   image without clipping. The full label stays in aria-label/title. */
+function fmtBytesShort(n) {
+  if (!n) return '';
+  const x = n / 1024;
+  if (x < 1024) return faNum(Math.round(x)) + ' KB';
+  if (x < 1024 * 1024) return faNum((x / 1024).toFixed(1)).replace('.۰', '') + ' MB';
+  return faNum((x / 1024 / 1024).toFixed(1)).replace('.۰', '') + ' GB';
+}
 /* ---- authenticated media fetch ------------------------------------------------
    `/uploads/*` is auth-gated (Bearer or ft_sess cookie). Plain fetch()/img src
    only worked while a valid session cookie happened to be present, so bot
@@ -6906,6 +6928,26 @@ function attachImageTransfer(holder, im, src, opts) {
     sizeEl.setAttribute('dir', 'rtl');
     sizeEl.setAttribute('aria-label', 'حجم فایل ' + fmtBytes(sz));
     holder.appendChild(sizeEl);
+  }
+  if (sizeEl) {
+    const fullLabel = fmtBytes(sz);
+    const shortLabel = fmtBytesShort(sz);
+    sizeEl.title = fullLabel;
+    const syncSizeBadge = () => {
+      const rect = holder.getBoundingClientRect();
+      const width = rect.width || holder.clientWidth || im.naturalWidth || 0;
+      const compact = width > 0 && width < 140;
+      sizeEl.classList.toggle('is-compact', compact);
+      holder.classList.toggle('is-small-media', compact);
+      const next = compact ? shortLabel : fullLabel;
+      if (sizeEl.textContent !== next) sizeEl.textContent = next;
+    };
+    syncSizeBadge();
+    if (typeof ResizeObserver === 'function') {
+      try { const ro = new ResizeObserver(syncSizeBadge); ro.observe(holder); } catch (e) {}
+    }
+    im.addEventListener('load', syncSizeBadge, { once: true });
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncSizeBadge);
   }
   const reveal = (burl, blob, alreadyLoaded) => {
     const show = () => {
@@ -7081,6 +7123,44 @@ function attachVideoTransfer(holder, v, src) {
 }
 
 /* آپلود: بابل موقت با حلقه، سپس وقتی کامل شد message واقعی ارسال می‌شود */
+/* Stage 22 item 5: direct presigned/multipart upload with local fallback. */
+function vxMediaUpload(file, name, opts) {
+  opts = opts || {};
+  if (window.VXMediaUpload && typeof window.VXMediaUpload.upload === 'function') {
+    const task = window.VXMediaUpload.upload(Object.assign({
+      file: file, blob: file, name: name || (file && file.name) || 'file',
+      token: state.token, roomId: state.room,
+    }, opts));
+    if (task && typeof task.cancel === 'function' && !task.abort) task.abort = () => task.cancel();
+    return task;
+  }
+  // Fallback when media-upload.js is unavailable (legacy authenticated upload).
+  const p = new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append('file', file, name || (file && file.name) || 'file');
+    const xhr = new XMLHttpRequest();
+    p._xhr = xhr;
+    xhr.open('POST', '/api/upload');
+    if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && opts.onProgress) opts.onProgress(e.loaded / e.total, { percent: e.loaded / e.total * 100, loaded: e.loaded, total: e.total });
+    };
+    xhr.onload = () => {
+      try {
+        const d = JSON.parse(xhr.responseText || '{}');
+        if (!d.url) return reject(new Error(d.error || 'upload failed'));
+        resolve({ url: d.url, size: d.size || file.size, mime: d.mime, kind: d.kind, name: d.name || name });
+      } catch (e) { reject(new Error('invalid upload response')); }
+    };
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.onabort = () => { const e = new Error('cancelled'); e.code = 'cancelled'; reject(e); };
+    xhr.send(fd);
+  });
+  p.cancel = () => { try { p._xhr && p._xhr.abort(); } catch (e) {} };
+  p.abort = p.cancel;
+  return p;
+}
+
 function addUploadBubble(kind, blob, name) {
   const msgs = $('messages');
   const wrap = document.createElement('div');
@@ -7135,30 +7215,27 @@ function sendFileMessage(blob, name, opts) {
     const upName = (!forceFile && up !== blob && isImg && t !== 'image/gif') ? name.replace(/\.[^.]+$/, '') + '.jpg' : (up === blob ? name : (name || up.name || 'file'));
     const bubbleKind = (!forceFile && kind === 'image') ? 'image' : (!forceFile && kind === 'video') ? 'video' : 'file';
     const wrap = addUploadBubble(bubbleKind, up, upName);
-    const fd = new FormData(); fd.append('file', up, upName);
-    const xhr = new XMLHttpRequest(); xhr.open('POST', '/api/upload');
-    if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-    xhr.upload.onprogress = (p) => { if (p.lengthComputable) uploadPct(wrap, p.loaded / p.total * 100); };
-    xhr.onload = () => {
-      try {
-        const d = JSON.parse(xhr.responseText || '{}');
-        if (!d.url) { uploadFail(wrap); toast(d.error || 'خطا در آپلود', 'error'); return; }
-        memCacheSet(d.url, wrap._prev);
-        dropUploadBubble(wrap, true);
-        const msg = { kind, src: d.url, name: upName || name, size: up.size, content: '', mime: t || blob.type };
-        if (kind === 'audio' && typeof getAudioDuration === 'function') {
-          getAudioDuration(up).then((dur) => { if (dur) msg.duration = dur; doSend(msg); }).catch(() => doSend(msg));
-        } else {
-          doSend(msg);
-        }
-      } catch (e) { uploadFail(wrap); toast('خطا در آپلود', 'error'); }
-    };
-    xhr.onerror = () => { uploadFail(wrap); toast('خطای شبکه در آپلود', 'error'); };
-    xhr.onabort = () => { toast('ارسال لغو شد'); };
-    if (wrap && wrap._ring && wrap._ring._x) wrap._ring._x.onclick = (e) => { e.stopPropagation(); try { xhr.abort(); } catch (e2) {} dropUploadBubble(wrap, false); };
-    xhr.send(fd);
+    const task = vxMediaUpload(up, upName, {
+      roomId: state.room, mime: t || blob.type,
+      onProgress: (frac, info) => uploadPct(wrap, info && info.percent != null ? info.percent : frac * 100),
+    });
+    if (wrap && wrap._ring && wrap._ring._x) wrap._ring._x.onclick = (e) => { e.stopPropagation(); try { task.cancel(); } catch (e2) {} dropUploadBubble(wrap, false); };
+    task.then((d) => {
+      memCacheSet(d.url, wrap._prev);
+      dropUploadBubble(wrap, true);
+      const msg = { kind, src: d.url, name: upName || name, size: up.size, content: '', mime: t || blob.type };
+      if (kind === 'audio' && typeof getAudioDuration === 'function') {
+        getAudioDuration(up).then((dur) => { if (dur) msg.duration = dur; doSend(msg); }).catch(() => doSend(msg));
+      } else {
+        doSend(msg);
+      }
+    }).catch((e) => {
+      if (e && e.code === 'cancelled') { dropUploadBubble(wrap, false); toast('ارسال لغو شد'); return; }
+      uploadFail(wrap); toast((e && e.message) || 'خطا در آپلود', 'error');
+    });
   });
 }
+
 /* EMOJI PICKER — پیکر ایموجی شناور (PC قابل پین) و برگهٔ موبایل */
 const STICKER_SET = [
   'https://cdn.jsdelivr.net/gh/twitter/twemoji@14/assets/72x72/1f600.png',
@@ -8226,16 +8303,20 @@ function openAttachPreviewModal(files, mode) {
     return await new Promise((resolve) => { try { prepImage(file, (out) => resolve(out || file)); } catch (e) { resolve(file); } });
   }
   async function uploadOneWithProgress(file, name, onProgress) {
-    return await new Promise((resolve, reject) => {
-      const fd = new FormData(); fd.append('file', file, name || file.name || 'file');
-      const xhr = new XMLHttpRequest(); currentXhr = xhr; xhr.open('POST', '/api/upload');
-      if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-      xhr.upload.onprogress = (p) => { if (p.lengthComputable && onProgress) onProgress(p.loaded / p.total); };
-      xhr.onload = () => { currentXhr = null; try { const d = JSON.parse(xhr.responseText || '{}'); if (!xhr.status || xhr.status >= 400 || !d.url) return reject(new Error(d.error || 'خطا در آپلود')); let u = String(d.url); const selfAbs = location.origin + '/uploads/'; if (u.startsWith(selfAbs)) u = u.slice(location.origin.length); resolve({ url: u, size: d.size || file.size, mime: d.mime, kind: d.kind, name: d.name || name }); } catch (e) { reject(new Error('پاسخ نامعتبر از سرور')); } };
-      xhr.onerror = () => { currentXhr = null; reject(new Error('خطای شبکه در آپلود')); };
-      xhr.onabort = () => { currentXhr = null; reject(new Error('لغو شد')); };
-      xhr.send(fd);
+    const task = vxMediaUpload(file, name || file.name || 'file', {
+      roomId: state.room, mime: file.type,
+      onProgress: (frac) => { if (onProgress) onProgress(frac); },
     });
+    currentXhr = task;
+    try {
+      const d = await task;
+      let u = String(d.url);
+      const selfAbs = location.origin + '/uploads/';
+      if (u.startsWith(selfAbs)) u = u.slice(location.origin.length);
+      return { url: u, size: d.size || file.size, mime: d.mime, kind: d.kind, name: d.name || name };
+    } finally {
+      if (currentXhr === task) currentXhr = null;
+    }
   }
 
   sendBtn.onclick = async () => {
@@ -8314,23 +8395,20 @@ async function sendMusicFile(file) {
   const dur = await getAudioDuration(file);
   const name = file.name || 'music';
   const wrap = addUploadBubble('file', file, name);
-  const fd = new FormData(); fd.append('file', file, name);
-  const xhr = new XMLHttpRequest(); xhr.open('POST', '/api/upload');
-  if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-  xhr.upload.onprogress = (p) => { if (p.lengthComputable) uploadPct(wrap, p.loaded / p.total * 100); };
-  xhr.onload = () => {
-    try {
-      const d = JSON.parse(xhr.responseText || '{}');
-      if (!d.url) { uploadFail(wrap); toast(d.error || 'خطا در آپلود', 'error'); return; }
-      dropUploadBubble(wrap, false);
-      const url = String(d.url);
-      doSend({ kind: 'audio', src: url, name, size: file.size, duration: dur || undefined, mime: file.type || 'audio/mpeg', content: '' });
-    } catch (e) { uploadFail(wrap); toast('خطا در آپلود', 'error'); }
-  };
-  xhr.onerror = () => { uploadFail(wrap); toast('خطای شبکه در آپلود', 'error'); };
-  xhr.onabort = () => { dropUploadBubble(wrap, false); toast('ارسال لغو شد'); };
-  if (wrap && wrap._ring) wrap._ring._x && (wrap._ring._x.onclick = (e) => { e.stopPropagation(); try { xhr.abort(); } catch (e2) {} });
-  xhr.send(fd);
+  const task = vxMediaUpload(file, name, {
+    roomId: state.room, mime: file.type || 'audio/mpeg',
+    onProgress: (frac, info) => uploadPct(wrap, info && info.percent != null ? info.percent : frac * 100),
+  });
+  if (wrap && wrap._ring) wrap._ring._x && (wrap._ring._x.onclick = (e) => { e.stopPropagation(); try { task.cancel(); } catch (e2) {} dropUploadBubble(wrap, false); });
+  try {
+    const d = await task;
+    dropUploadBubble(wrap, false);
+    const url = String(d.url);
+    doSend({ kind: 'audio', src: url, name, size: file.size, duration: dur || undefined, mime: file.type || 'audio/mpeg', content: '' });
+  } catch (e) {
+    if (e && e.code === 'cancelled') { dropUploadBubble(wrap, false); toast('ارسال لغو شد'); return; }
+    uploadFail(wrap); toast((e && e.message) || 'خطا در آپلود', 'error');
+  }
 }
 
 /* -------- location -------- */
@@ -8402,27 +8480,14 @@ function handleContactShare() {
 function renderAttachPreview() { /* replaced by preview modal flow */ }
 function sendAttachSelection() { /* replaced by preview modal flow */ }
 function uploadOne(file, name) {
-  return new Promise((resolve, reject) => {
-    const fd = new FormData();
-    fd.append('file', file, name || file.name || 'file');
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload');
-    if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-    xhr.onload = () => {
-      try {
-        const d = JSON.parse(xhr.responseText || '{}');
-        if (!d.url) return reject(new Error(d.error || 'خطا در آپلود'));
-        let u = String(d.url);
-        const selfAbs = location.origin + '/uploads/';
-        if (u.startsWith(selfAbs)) u = u.slice(location.origin.length);
-        resolve({ url: u, size: d.size || file.size, raw: d.url });
-      } catch (e) { reject(new Error('پاسخ نامعتبر از سرور')); }
-    };
-    xhr.onerror = () => reject(new Error('خطای شبکه'));
-    xhr.onabort = () => reject(new Error('لغو شد'));
-    xhr.send(fd);
+  return vxMediaUpload(file, name || file.name || 'file', { roomId: state.room }).then((d) => {
+    let u = String(d.url);
+    const selfAbs = location.origin + '/uploads/';
+    if (u.startsWith(selfAbs)) u = u.slice(location.origin.length);
+    return { url: u, size: d.size || file.size, raw: d.url };
   });
 }
+
 async function sendAttachCollage() { /* replaced */ }
 
 function openEmojiPop() {
@@ -8660,23 +8725,26 @@ async function sendVoice(blob, dur, w) {
   if (!blob || !blob.size) { toast('ضبط خالی بود'); return; }
   const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
   const placeholder = addVoicePlaceholder();
-  const fd = new FormData(); fd.append('file', blob, 'voice.' + ext);
   const bar = $('upload-bar'); bar.classList.remove('hidden'); $('upload-fill').style.width = '0%';
-  const xhr = new XMLHttpRequest(); xhr.open('POST', '/api/upload');
-  if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-  xhr.upload.onprogress = (p) => { if (p.lengthComputable) { const pct = Math.round((p.loaded / p.total) * 100); $('upload-fill').style.width = pct + '%'; updateVoiceProgress(placeholder, pct); } };
-  xhr.onload = () => {
+  try {
+    const d = await vxMediaUpload(blob, 'voice.' + ext, {
+      roomId: state.room, mime: blob.type || 'audio/webm',
+      onProgress: (frac, info) => {
+        const pct = Math.round(info && info.percent != null ? info.percent : frac * 100);
+        $('upload-fill').style.width = pct + '%';
+        updateVoiceProgress(placeholder, pct);
+      },
+    });
     bar.classList.add('hidden'); $('upload-fill').style.width = '0%';
-    try {
-      const d = JSON.parse(xhr.responseText);
-      if (!d.url) { showVoiceFailed(placeholder, blob, dur, w); toast(d.error || 'ارسال ویس نشد'); return; }
-      removeVoicePlaceholder(placeholder);
-      doSend({ kind: 'voice', src: d.url, duration: dur, wave: (Array.isArray(w) && w.length) ? w : undefined, content: '' });
-    } catch (e) { showVoiceFailed(placeholder, blob, dur, w); toast('خطا در ارسال پیام صوتی'); }
-  };
-  xhr.onerror = () => { bar.classList.add('hidden'); $('upload-fill').style.width = '0%'; showVoiceFailed(placeholder, blob, dur, w); };
-  xhr.send(fd);
+    removeVoicePlaceholder(placeholder);
+    doSend({ kind: 'voice', src: d.url, duration: dur, wave: (Array.isArray(w) && w.length) ? w : undefined, content: '' });
+  } catch (e) {
+    bar.classList.add('hidden'); $('upload-fill').style.width = '0%';
+    showVoiceFailed(placeholder, blob, dur, w);
+    if (!(e && e.code === 'cancelled')) toast((e && e.message) || 'خطا در ارسال صوت');
+  }
 }
+
 function addVoicePlaceholder() {
   const msgs = $('messages');
   const wrap = document.createElement('div');
@@ -10495,8 +10563,7 @@ function mediaMetaFor(url) {
       if (!m) continue;
       const urls = m.kind === 'album' ? (m.album || m.urls || []) : [m.url || m.src];
       if (urls.some((u) => u && norm(u) === target)) {
-        const su = (state.users || []).find((x) => x && x.username === m.from);
-        return { sender: msgSenderName(m), date: fmtViewerDate(m.time), caption: m.content || '', msgId: m.id, time: m.time || 0, roomId: m.roomId || state.room, avatar: (su && su.avatar) || '' };
+        return { sender: msgSenderName(m), date: fmtViewerDate(m.time), caption: m.content || '', msgId: m.id, time: m.time || 0, roomId: m.roomId || state.room, avatar: avatarUrlForMessage(m) };
       }
     }
   } catch (e) {}
@@ -10513,9 +10580,8 @@ function chatImageItems() {
     for (const m of r.messages) {
       if (!m || m.kind === 'video') continue;
       const urls = m.kind === 'album' ? (m.album || m.urls || []) : ((m.kind === 'image' || m.kind === 'gif') ? [m.url || m.src] : []);
-      const su = (state.users || []).find((x) => x && x.username === m.from);
       const sender = msgSenderName(m);
-      const avatar = (su && su.avatar) || '';
+      const avatar = avatarUrlForMessage(m);
       urls.forEach((u, i) => {
         if (!u) return;
         const key = norm(u);
@@ -12495,7 +12561,18 @@ function renderCalendar(wrap) {
   h += '</div>';
   wrap.innerHTML = h; luc();
 }
-function applyBackground() { var _bg='', _bgimg=''; try { _bg = localStorage.getItem('vx_bg') || ''; } catch(e){} try { _bgimg = localStorage.getItem('vx_bgimg') || ''; } catch(e){} document.documentElement.style.setProperty('--chat-bg', _bg); if (_bgimg) document.documentElement.style.setProperty('--chat-bg-img', "url('" + _bgimg + "')"); else document.documentElement.style.removeProperty('--chat-bg-img'); try { if (window.VXDesign && window.VXDesign.syncWallpaper) window.VXDesign.syncWallpaper(); } catch(e){} }
+function applyBackground() {
+  let _bg = '', _bgimg = '';
+  try { _bg = localStorage.getItem('vx_bg') || ''; } catch (e) {}
+  try { _bgimg = localStorage.getItem('vx_bgimg') || ''; } catch (e) {}
+  const rs = document.documentElement.style;
+  if (_bg) rs.setProperty('--chat-solid', _bg); else rs.removeProperty('--chat-solid');
+  if (_bgimg) rs.setProperty('--chat-bg-img', 'url("' + _bgimg.replace(/"/g, '%22') + '")');
+  else rs.removeProperty('--chat-bg-img');
+  try { rs.removeProperty('--chat-bg'); } catch (e) {}
+  try { if (window.VXDesign && window.VXDesign.syncWallpaper) window.VXDesign.syncWallpaper(); } catch (e) {}
+  try { if (typeof window.VXRefreshWallpaperPreview === 'function') window.VXRefreshWallpaperPreview(); } catch (e) {}
+}
 function persistActiveSkin() {
   let th = 'night', ac = 'blue';
   try { th = localStorage.getItem('vx_theme') || 'night'; } catch(e){}
@@ -14003,36 +14080,272 @@ function renderGeneralPage(body) {
   luc(body);
 }
 
+const WP_PRESETS = [
+  { id: 'none', label: 'پیش‌فرض' },
+  { id: 'grad-ocean', label: 'اقیانوس' },
+  { id: 'grad-sunset', label: 'غروب' },
+  { id: 'grad-aurora', label: 'شفق' },
+  { id: 'grad-forest', label: 'جنگل' },
+  { id: 'pattern-dots', label: 'نقطه‌ای' },
+  { id: 'pattern-grid', label: 'شبکه‌ای' },
+  { id: 'pattern-bubbles', label: 'حبابی' }
+];
 function getWallpaperLabel(v) {
-  const map = { none: 'پیش‌فرض', 'grad-ocean': 'اقیانوس', 'grad-sunset': 'غروب', 'grad-aurora': 'شفق', 'grad-forest': 'جنگل', 'pattern-dots': 'نقطه‌ای', 'pattern-grid': 'شبکه‌ای', 'pattern-bubbles': 'حبابی' };
+  const map = { none: 'پیش‌فرض', 'grad-ocean': 'اقیانوس', 'grad-sunset': 'غروب', 'grad-aurora': 'شفق', 'grad-forest': 'جنگل', 'pattern-dots': 'نقطه‌ای', 'pattern-grid': 'شبکه‌ای', 'pattern-bubbles': 'حبابی', solid: 'رنگ ساده', custom: 'تصویر من' };
   return map[v] || v || 'پیش‌فرض';
 }
 
-function renderWallpaperPage(body) {
-  const D = (window.VXDesign && VXDesign.settings) ? VXDesign.settings : {};
-  const opts = ['none','grad-ocean','grad-sunset','grad-aurora','grad-forest','pattern-dots','pattern-grid','pattern-bubbles'];
-  let h = '<div class="settings-sec"><h3>پس‌زمینه چت</h3>';
-  h += '<div class="chip-row" id="wp-chips" role="radiogroup">';
-  opts.forEach(o => { h += '<button type="button" class="chip' + ((D.wallpaper||'none')===o?' on':'') + '" data-wp="' + escAttr(o) + '">' + esc(getWallpaperLabel(o)) + '</button>'; });
-  h += '</div></div>';
-  h += '<div class="settings-sec"><h3>تنظیمات پس‌زمینه</h3>';
-  h += '<div class="settings-row"><span>تاری پس‌زمینه</span><input type="range" id="wp-blur" min="0" max="40" step="1" value="' + (D.wallBlur||0) + '"></div>';
-  h += '<div class="settings-row"><span>روشنایی پس‌زمینه</span><input type="range" id="wp-bright" min="0.2" max="1.5" step="0.05" value="' + (D.wallBright==null?1:D.wallBright) + '"></div>';
-  h += setSwitchRow('wp-motion', 'حرکت پس‌زمینه', D.wallMotion !== false);
-  h += '</div>';
-  body.innerHTML = h;
-  body.querySelectorAll('[data-wp]').forEach(ch => ch.onclick = () => {
-    body.querySelectorAll('[data-wp]').forEach(x => x.classList.remove('on'));
-    ch.classList.add('on');
-    if (window.VXDesign && VXDesign.set) VXDesign.set('wallpaper', ch.dataset.wp);
-    VXSettings.set('appearance.wallpaper', ch.dataset.wp);
+/* Resize/compress a user-picked image so the data URL fits comfortably in
+   localStorage and never blocks the main thread on a 12MP photo. */
+function wpReadImageFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\//.test(file.type || '')) { reject(new Error('type')); return; }
+    if (file.size > 15 * 1024 * 1024) { reject(new Error('size')); return; }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('read'));
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      if (/^data:image\/gif/i.test(raw) && raw.length < 2500000) { resolve(raw); return; }
+      const img = new Image();
+      img.onerror = () => reject(new Error('decode'));
+      img.onload = () => {
+        try {
+          const maxDim = 1600;
+          const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+          const cw = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+          const ch = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+          const cv = document.createElement('canvas');
+          cv.width = cw; cv.height = ch;
+          const cx = cv.getContext('2d');
+          if (!cx) { resolve(raw); return; }
+          cx.drawImage(img, 0, 0, cw, ch);
+          let out = cv.toDataURL('image/jpeg', 0.82);
+          if (out.length > 2600000) out = cv.toDataURL('image/jpeg', 0.68);
+          if (out.length > 3200000) out = cv.toDataURL('image/jpeg', 0.55);
+          resolve(out.length < raw.length ? out : raw);
+        } catch (e) { reject(e); }
+      };
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
   });
-  const blur = body.querySelector('#wp-blur');
-  if (blur) blur.oninput = () => { if (window.VXDesign && VXDesign.set) VXDesign.set('wallBlur', Number(blur.value)); VXSettings.set('appearance.wallBlur', Number(blur.value)); };
-  const bright = body.querySelector('#wp-bright');
-  if (bright) bright.oninput = () => { if (window.VXDesign && VXDesign.set) VXDesign.set('wallBright', Number(bright.value)); VXSettings.set('appearance.wallBright', Number(bright.value)); };
-  const motion = body.querySelector('#wp-motion');
-  if (motion) motion.onchange = () => { if (window.VXDesign && VXDesign.set) VXDesign.set('wallMotion', motion.checked); VXSettings.set('appearance.wallMotion', motion.checked); };
+}
+
+function wpWallpaperMode() {
+  const D = window.VXDesign;
+  let mode = (D && D.wallpaper) || 'none';
+  try {
+    if (mode === 'custom' && !localStorage.getItem('vx_bgimg')) mode = 'none';
+    if (mode === 'solid' && !localStorage.getItem('vx_bg')) mode = 'none';
+  } catch (e) {}
+  return mode;
+}
+
+function wpUpdatePreview() {
+  const pv = document.getElementById('wp-preview');
+  if (!pv) return;
+  const mode = wpWallpaperMode();
+  pv.dataset.wallpaper = mode;
+  document.querySelectorAll('#wp-presets .wp-preset').forEach(btn => {
+    const on = btn.dataset.wp === mode;
+    btn.classList.toggle('is-on', on);
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  let img = '';
+  try { img = localStorage.getItem('vx_bgimg') || ''; } catch (e) {}
+  const imgPrev = document.getElementById('wp-image-preview');
+  if (imgPrev) {
+    imgPrev.classList.toggle('has-image', !!img);
+    if (img) imgPrev.style.setProperty('--wp-preview-image', 'url("' + img.replace(/"/g, '%22') + '")');
+    else imgPrev.style.removeProperty('--wp-preview-image');
+  }
+  const rm = document.getElementById('wp-image-remove');
+  if (rm) rm.disabled = !img;
+  const perf = document.getElementById('wp-perf-note');
+  const D = window.VXDesign;
+  if (perf && D) {
+    const p = D.wallPerf || {};
+    perf.classList.toggle('is-low', !!p.low);
+    if (p.fps != null) {
+      perf.textContent = p.low
+        ? 'FPS اندازه‌گیری‌شده: ' + faNum(p.fps) + ' — افت عملکرد تشخیص داده شد؛ تاری پس‌زمینه و شیشه‌ها به‌طور خودکار کاهش یافت (تاری مؤثر: ' + faNum(D.effectiveWallBlur != null ? D.effectiveWallBlur : 0) + 'px).'
+        : 'FPS اندازه‌گیری‌شده: ' + faNum(p.fps) + ' — کیفیت شیشه و تاری کامل است.';
+    } else {
+      perf.textContent = 'هنوز FPS اندازه‌گیری نشده است. با دکمهٔ زیر نرخ فریم را بسنج؛ در صورت افت، تاری به‌طور خودکار کم می‌شود.';
+    }
+  }
+}
+
+function wpApplyWallpaperMode(mode) {
+  const D = window.VXDesign;
+  if (!D) return;
+  if (mode === 'none') {
+    try { localStorage.removeItem('vx_bgimg'); localStorage.removeItem('vx_bg'); } catch (e) {}
+    if (typeof D.setWallpaper === 'function') D.setWallpaper('none');
+  } else if (mode === 'solid') {
+    const col = document.getElementById('wp-solid-color');
+    let hex = col && col.value ? col.value : '';
+    if (!/^#[0-9a-fA-F]{6}$/.test(hex)) { try { hex = localStorage.getItem('vx_bg') || '#3390ec'; } catch (e) { hex = '#3390ec'; } }
+    try { localStorage.setItem('vx_bg', hex); } catch (e) {}
+    if (typeof D.setWallpaper === 'function') D.setWallpaper('solid');
+  } else if (mode === 'custom') {
+    let has = false; try { has = !!localStorage.getItem('vx_bgimg'); } catch (e) {}
+    if (!has) { toast('اول یک تصویر انتخاب کن', 'error'); return; }
+    if (typeof D.setWallpaper === 'function') D.setWallpaper('custom');
+  } else if (typeof D.setWallpaper === 'function') {
+    D.setWallpaper(mode);
+  }
+  try { VXSettings.set('appearance.wallpaper', wpWallpaperMode()); } catch (e) {}
+  applyBackground();
+  wpUpdatePreview();
+}
+
+function renderWallpaperPage(body) {
+  const D = window.VXDesign || {};
+  const mode = wpWallpaperMode();
+  const blur = Number(D.wallBlur || 0);
+  const bright = D.wallBright == null ? 1 : Number(D.wallBright);
+  const motion = D.wallMotion !== false;
+  let solid = '#3390ec';
+  try { const s = localStorage.getItem('vx_bg') || ''; if (/^#[0-9a-fA-F]{6}$/.test(s)) solid = s; } catch (e) {}
+  let h = '<div class="wp-settings">';
+  h += '<div class="wp-preview" id="wp-preview" data-wallpaper="' + escAttr(mode) + '" role="img" aria-label="پیش‌نمایش پس‌زمینه چت">';
+  h += '<div class="wp-pv-chrome"><span class="wp-pv-dot" aria-hidden="true"></span><span class="wp-pv-lines"><span class="wp-pv-line long"></span><span class="wp-pv-line short"></span></span></div>';
+  h += '<div class="wp-pv-msgs"><div class="wp-pv-bubble">سلام! این پیش‌نمایش پس‌زمینه است.</div><div class="wp-pv-bubble mine">چقدر شیشه‌ای و نرم!</div></div>';
+  h += '<div class="wp-pv-composer"><span>پیام…</span></div>';
+  h += '</div>';
+
+  h += '<div class="settings-sec"><h3>پس‌زمینه‌های آماده</h3>';
+  h += '<div class="wp-preset-grid" id="wp-presets" role="radiogroup" aria-label="پس‌زمینه‌های آماده">';
+  WP_PRESETS.forEach(o => {
+    const on = mode === o.id;
+    h += '<button type="button" class="wp-preset' + (on ? ' is-on' : '') + '" role="radio" aria-checked="' + (on ? 'true' : 'false') + '" data-wp="' + escAttr(o.id) + '">';
+    h += '<span class="wp-swatch" data-wallpaper="' + escAttr(o.id) + '" aria-hidden="true"></span>';
+    h += '<span class="wp-preset-name">' + esc(o.label) + '</span></button>';
+  });
+  h += '</div></div>';
+
+  h += '<div class="settings-sec"><h3>رنگ ساده</h3>';
+  h += '<div class="settings-row wp-color-row"><label for="wp-solid-color">انتخاب رنگ</label>';
+  h += '<input type="color" id="wp-solid-color" class="wp-color-input" value="' + escAttr(solid) + '" aria-label="رنگ پس‌زمینه ساده">';
+  h += '<button type="button" class="wp-btn" id="wp-solid-apply">استفاده از رنگ ساده</button></div></div>';
+
+  h += '<div class="settings-sec"><h3>تصویر شخصی</h3>';
+  h += '<input type="file" id="wp-image-input" class="wp-file-input" accept="image/jpeg,image/png,image/webp,image/gif" aria-label="انتخاب تصویر پس‌زمینه">';
+  h += '<div class="wp-actions"><button type="button" class="wp-btn" id="wp-image-pick">انتخاب تصویر</button><button type="button" class="wp-btn" id="wp-image-remove">حذف تصویر</button></div>';
+  h += '<div class="wp-image-preview" id="wp-image-preview" aria-hidden="true"><span>پیش‌نمایش تصویر</span></div>';
+  h += setHint('تصویر فقط روی همین دستگاه ذخیره می‌شود و پیش از ذخیره به‌صورت فشرده در حافظه مرورگر نگه داشته می‌شود.');
+  h += '</div>';
+
+  h += '<div class="settings-sec"><h3>تنظیمات پس‌زمینه</h3>';
+  h += '<div class="wp-range-row"><label for="wp-blur">تاری پس‌زمینه</label><input type="range" id="wp-blur" min="0" max="40" step="1" value="' + blur + '" aria-label="تاری پس‌زمینه"><output class="wp-range-val" id="wp-blur-val">' + blur + 'px</output></div>';
+  h += '<div class="wp-range-row"><label for="wp-bright">روشنایی پس‌زمینه</label><input type="range" id="wp-bright" min="0.2" max="1.5" step="0.05" value="' + bright + '" aria-label="روشنایی پس‌زمینه"><output class="wp-range-val" id="wp-bright-val">' + Math.round(bright * 100) + '%</output></div>';
+  h += setSwitchRow('wp-motion', 'حرکت پس‌زمینه', motion);
+  h += '<div class="wp-actions"><button type="button" class="wp-btn" id="wp-measure">سنجش FPS و تنظیم خودکار تاری</button></div>';
+  h += '<div class="wp-perf-note" id="wp-perf-note" aria-live="polite"></div>';
+  h += '</div></div>';
+
+  body.innerHTML = h;
+  window.VXRefreshWallpaperPreview = wpUpdatePreview;
+
+  body.querySelectorAll('#wp-presets [data-wp]').forEach(btn => {
+    btn.onclick = () => wpApplyWallpaperMode(btn.dataset.wp);
+  });
+
+  const color = body.querySelector('#wp-solid-color');
+  if (color) {
+    color.oninput = () => {
+      if (wpWallpaperMode() === 'solid') {
+        try { localStorage.setItem('vx_bg', color.value); } catch (e) {}
+        applyBackground();
+        wpUpdatePreview();
+      }
+    };
+    color.onchange = () => wpApplyWallpaperMode('solid');
+  }
+  const solidApply = body.querySelector('#wp-solid-apply');
+  if (solidApply) solidApply.onclick = () => wpApplyWallpaperMode('solid');
+
+  const fileInput = body.querySelector('#wp-image-input');
+  const pick = body.querySelector('#wp-image-pick');
+  if (pick && fileInput) pick.onclick = () => { try { fileInput.click(); } catch (e) {} };
+  if (fileInput) fileInput.onchange = () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    wpReadImageFile(file).then((dataUrl) => {
+      try {
+        localStorage.setItem('vx_bgimg', dataUrl);
+      } catch (err) {
+        try { localStorage.removeItem('vx_bgimg'); } catch (e) {}
+        toast('حافظهٔ مرورگر برای ذخیرهٔ این تصویر کافی نیست', 'error');
+        return;
+      }
+      const D2 = window.VXDesign;
+      if (D2 && typeof D2.setWallpaper === 'function') D2.setWallpaper('custom');
+      try { VXSettings.set('appearance.wallpaper', 'custom'); } catch (e) {}
+      applyBackground();
+      wpUpdatePreview();
+      toast('تصویر پس‌زمینه ذخیره شد');
+    }).catch(() => toast('خواندن تصویر ناموفق بود', 'error'));
+  };
+  const removeImg = body.querySelector('#wp-image-remove');
+  if (removeImg) removeImg.onclick = () => {
+    try { localStorage.removeItem('vx_bgimg'); } catch (e) {}
+    if (fileInput) fileInput.value = '';
+    const D2 = window.VXDesign;
+    let solidLeft = false; try { solidLeft = !!localStorage.getItem('vx_bg'); } catch (e) {}
+    if (D2 && D2.wallpaper === 'custom' && typeof D2.setWallpaper === 'function') {
+      D2.setWallpaper(solidLeft ? 'solid' : 'none');
+      try { VXSettings.set('appearance.wallpaper', solidLeft ? 'solid' : 'none'); } catch (e) {}
+    }
+    applyBackground();
+    wpUpdatePreview();
+    toast('تصویر پس‌زمینه حذف شد');
+  };
+
+  const blurEl = body.querySelector('#wp-blur');
+  if (blurEl) blurEl.oninput = () => {
+    const v = Number(blurEl.value);
+    const out = body.querySelector('#wp-blur-val'); if (out) out.textContent = v + 'px';
+    const D2 = window.VXDesign;
+    if (D2 && typeof D2.setWallBlur === 'function') D2.setWallBlur(v);
+    try { VXSettings.set('appearance.wallBlur', v); } catch (e) {}
+    wpUpdatePreview();
+  };
+  const brightEl = body.querySelector('#wp-bright');
+  if (brightEl) brightEl.oninput = () => {
+    const v = Number(brightEl.value);
+    const out = body.querySelector('#wp-bright-val'); if (out) out.textContent = Math.round(v * 100) + '%';
+    const D2 = window.VXDesign;
+    if (D2 && typeof D2.setWallBright === 'function') D2.setWallBright(v);
+    try { VXSettings.set('appearance.wallBright', v); } catch (e) {}
+  };
+  const motionEl = body.querySelector('#wp-motion');
+  if (motionEl) motionEl.onchange = () => {
+    const D2 = window.VXDesign;
+    if (D2 && typeof D2.setWallMotion === 'function') D2.setWallMotion(motionEl.checked);
+    try { VXSettings.set('appearance.wallMotion', motionEl.checked); } catch (e) {}
+  };
+  const measure = body.querySelector('#wp-measure');
+  if (measure) measure.onclick = () => {
+    const D2 = window.VXDesign;
+    const note = body.querySelector('#wp-perf-note');
+    if (!D2 || typeof D2.measurePerformance !== 'function') { toast('سنجش عملکرد در این مرورگر پشتیبانی نمی‌شود', 'error'); return; }
+    measure.disabled = true;
+    if (note) note.textContent = 'در حال سنجش نرخ فریم…';
+    D2.measurePerformance({ durationMs: 900 }).then((res) => {
+      measure.disabled = false;
+      wpUpdatePreview();
+      if (res && res.reduced) toast('افت FPS تشخیص داده شد — تاری کاهش یافت');
+      else toast('نرخ فریم مناسب است');
+    }).catch(() => {
+      measure.disabled = false;
+      wpUpdatePreview();
+      toast('سنجش عملکرد ناموفق بود', 'error');
+    });
+  };
+
+  wpUpdatePreview();
   luc(body);
 }
 
@@ -16922,10 +17235,13 @@ function openLightbox(items, startIndex, opts) {
   if (_lb) _lb.close();
   let idx = Math.max(0, Math.min(startIndex || 0, items.length - 1));
   const v = document.createElement('div'); v.className = 'lightbox';
+  v.setAttribute('role', 'dialog');
+  v.setAttribute('aria-modal', 'true');
+  v.setAttribute('aria-label', 'نمایش‌گر تصویر');
   v.innerHTML = ''
     + '<div class="lightbox-header">'
     + '  <button class="lb-close" aria-label="بستن">' + ic('x') + '</button>'
-    + '  <div class="lb-who"><span class="lb-av" aria-hidden="true"></span><div class="lb-who-txt"><div class="lb-sender">' + esc(opts.sender || '') + '</div><div class="lb-date">' + esc(opts.date || '') + '</div></div></div>'
+    + '  <div class="lb-who"><span class="lb-av" aria-hidden="true" hidden></span><div class="lb-who-txt"><div class="lb-sender">' + esc(opts.sender || '') + '</div><div class="lb-date">' + esc(opts.date || '') + '</div></div></div>'
     + '  <div class="lb-head-actions">'
     + '    <button data-act="zoomin" aria-label="بزرگ‌نمایی">' + ic('zoom-in') + '</button>'
     + '    <button data-act="rotate" aria-label="چرخش">' + ic('rotate-cw') + '</button>'
@@ -16964,26 +17280,71 @@ function openLightbox(items, startIndex, opts) {
   /* State */
   let scale = 1, tx = 0, ty = 0, rotation = 0;
   let isDragging = false, dragStartX = 0, dragStartY = 0, dragTx = 0, dragTy = 0;
-  let lastTap = 0, lastPinchDist = 0;
-  let inertia = { vx: 0, vy: 0, raf: null };
+  let lastTap = 0, lastTapX = 0, lastTapY = 0;
+  let pinch = null, gesture = null, navigating = false, navTimer = null;
+  let dragDownTimer = null;
+  const srcPromises = new Map();
   const zoomRange = v.querySelector('.lb-zoom-range');
 
+  function clampScale(s) { return Math.max(1, Math.min(4, s)); }
   function applyTransform() {
     img.style.transform = 'translate(' + tx + 'px, ' + ty + 'px) rotate(' + rotation + 'deg) scale(' + scale + ')';
     img.classList.toggle('zoomed', scale > 1.05);
-    if (zoomRange && Math.abs(Number(zoomRange.value) - scale) > 0.04) zoomRange.value = String(Math.max(1, Math.min(4, scale)));
+    v.dataset.zoomed = scale > 1.05 ? '1' : '0';
+    v.dataset.scale = String(Math.round(scale * 100) / 100);
+    v.dataset.tx = String(Math.round(tx));
+    v.dataset.ty = String(Math.round(ty));
+    if (zoomRange && Math.abs(Number(zoomRange.value) - scale) > 0.04) zoomRange.value = String(clampScale(scale));
   }
 
   function resetZoom() {
     scale = 1; tx = 0; ty = 0; applyTransform();
   }
 
+  function clampPan() {
+    if (scale <= 1.05) { tx = 0; ty = 0; return; }
+    const w = stage.clientWidth || window.innerWidth;
+    const h = stage.clientHeight || window.innerHeight;
+    const maxX = (w * (scale - 1)) / 2 + 24;
+    const maxY = (h * (scale - 1)) / 2 + 24;
+    tx = Math.max(-maxX, Math.min(maxX, tx));
+    ty = Math.max(-maxY, Math.min(maxY, ty));
+  }
+
+  /* Zoom keeping the point under the fingers/double-tap fixed (unrotated). */
+  function zoomToPoint(nextScale, clientX, clientY) {
+    const next = clampScale(nextScale);
+    if (rotation % 360 === 0 && clientX != null && clientY != null) {
+      const cx = (stage.clientWidth || window.innerWidth) / 2;
+      const cy = (stage.clientHeight || window.innerHeight) / 2;
+      const px = clientX - cx, py = clientY - cy;
+      const ratio = next / scale;
+      tx = px - ratio * (px - tx);
+      ty = py - ratio * (py - ty);
+    } else if (next <= 1) { tx = 0; ty = 0; }
+    scale = next;
+    if (scale <= 1.001) { scale = 1; tx = 0; ty = 0; }
+    clampPan();
+    applyTransform();
+  }
+
+  function resetDragVisual() {
+    img.classList.remove('dragging');
+    v.classList.remove('dragging-down');
+    v.style.backgroundColor = '';
+    v.style.opacity = '';
+    img.style.opacity = '';
+    delete v.dataset.gesture;
+  }
+
   function mediaSrcFor(u) {
     if (!u) return Promise.resolve('');
     const cached = __memCache.get(u);
     if (cached) return Promise.resolve(cached);
+    if (srcPromises.has(u)) return srcPromises.get(u);
+    let p;
     if (u.indexOf('/uploads/') === 0 || isUploadUrl(u)) {
-      return vxIdbGet(u).then((b) => {
+      p = vxIdbGet(u).then((b) => {
         if (b) {
           try {
             const typed = mediaBlobWithType(b, u);
@@ -17005,8 +17366,18 @@ function openLightbox(items, startIndex, opts) {
           });
         }).catch(() => u);
       }).catch(() => u);
+    } else {
+      p = Promise.resolve(u);
     }
-    return Promise.resolve(u);
+    const tracked = p.then((v2) => {
+      if (srcPromises.get(u) === tracked) srcPromises.delete(u);
+      return v2;
+    }, (err) => {
+      if (srcPromises.get(u) === tracked) srcPromises.delete(u);
+      throw err;
+    });
+    srcPromises.set(u, tracked);
+    return tracked;
   }
 
   let loadSeq = 0;
@@ -17015,10 +17386,17 @@ function openLightbox(items, startIndex, opts) {
     const item = items[idx];
     if (!item) return;
     const seq = ++loadSeq;
+    resetDragVisual();
+    navigating = false;
+    if (navTimer) { clearTimeout(navTimer); navTimer = null; }
+    if (dragDownTimer) { clearTimeout(dragDownTimer); dragDownTimer = null; }
+    const oldBroken = stage.querySelector('.lightbox-broken');
+    if (oldBroken) oldBroken.remove();
     rotation = 0;
     resetZoom();
     img.style.opacity = '0';
     placeholder.style.opacity = '.6';
+    delete v.dataset.preloadedNext;
     const src = item.url || item.src || '';
     /* broken image retry */
     img.onerror = () => {
@@ -17065,10 +17443,14 @@ function openLightbox(items, startIndex, opts) {
         thumbs.dataset.group = groupKey;
         thumbs.innerHTML = group.map((it) => {
           const gi = items.indexOf(it);
-          return '<button class="lightbox-thumb' + (gi === idx ? ' active' : '') + '" data-idx="' + gi + '"><img src="' + esc(it.thumb || it.url || it.src || '') + '" alt="" loading="lazy"></button>';
+          return '<button class="lightbox-thumb' + (gi === idx ? ' active' : '') + '" data-idx="' + gi + '"><img data-src="' + esc(it.thumb || it.url || it.src || '') + '" alt="" loading="lazy"></button>';
         }).join('');
         thumbs.querySelectorAll('.lightbox-thumb').forEach((t) => {
           t.onclick = (e) => { e.stopPropagation(); loadItem(Number(t.dataset.idx)); };
+        });
+        thumbs.querySelectorAll('img[data-src]').forEach((im) => {
+          const u = im.getAttribute('data-src');
+          mediaSrcFor(u).then((real) => { if (real) im.src = real; }).catch(() => {});
         });
       }
       thumbs.querySelectorAll('.lightbox-thumb').forEach((t, ti) => t.classList.toggle('active', Number(t.dataset.idx) === idx));
@@ -17088,25 +17470,48 @@ function openLightbox(items, startIndex, opts) {
     if (senderEl) senderEl.textContent = senderName;
     const av = v.querySelector('.lb-av');
     if (av) {
-      av.textContent = senderName ? senderName.trim().charAt(0) : '';
-      if (item.avatar) {
-        av.style.backgroundImage = 'url("' + String(item.avatar).replace(/"/g, '%22') + '")';
-        av.classList.add('has-img');
-      } else {
-        av.style.backgroundImage = '';
-        av.classList.remove('has-img');
+      const initialChar = senderName ? senderName.trim().charAt(0) : '';
+      const avatarUrl = item.avatar || '';
+      av.style.backgroundImage = '';
+      av.classList.remove('has-img');
+      av.textContent = '';
+      av.hidden = true;
+      if (avatarUrl) {
+        av.hidden = false;
+        av.textContent = initialChar;
+        mediaSrcFor(avatarUrl).then((real) => {
+          if (seq !== loadSeq || !real) return;
+          av.style.backgroundImage = 'url("' + String(real).replace(/"/g, '%22') + '")';
+          av.classList.add('has-img');
+          av.hidden = false;
+        }).catch(() => {
+          if (seq === loadSeq && initialChar) { av.textContent = initialChar; av.hidden = false; }
+        });
+      } else if (initialChar) {
+        av.textContent = initialChar;
+        av.hidden = false;
       }
     }
   }
 
+  /* Preload the next photo first (and the previous one) through the same
+     authenticated cache path so the neighbour opens instantly. */
   function preloadNeighbors(i) {
-    for (const di of [-1, 1]) {
+    delete v.dataset.preloadedNext;
+    for (const di of [1, -1]) {
       const ni = i + di;
       if (ni < 0 || ni >= items.length) continue;
       const it = items[ni];
       if (!it) continue;
-      const img = new Image();
-      img.src = it.url || it.src || '';
+      const u = it.url || it.src || '';
+      if (!u) continue;
+      mediaSrcFor(u).then((real) => {
+        if (!real) return;
+        const pre = new Image();
+        pre.decoding = 'async';
+        pre.src = real;
+        if (di === 1 && v.isConnected) v.dataset.preloadedNext = '1';
+      }).catch(() => {});
     }
   }
 
@@ -17124,7 +17529,9 @@ function openLightbox(items, startIndex, opts) {
   document.body.style.overflow = 'hidden';
   const close = () => {
     if (closed) return; closed = true;
-    if (inertia.raf) cancelAnimationFrame(inertia.raf);
+    if (navTimer) { clearTimeout(navTimer); navTimer = null; }
+    if (dragDownTimer) { clearTimeout(dragDownTimer); dragDownTimer = null; }
+    resetDragVisual();
     document.body.style.overflow = prevOverflow;
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('mousemove', onWinMove);
@@ -17139,8 +17546,8 @@ function openLightbox(items, startIndex, opts) {
     if (closed) return;
     if (e.key === 'Escape') { close(); }
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { go(e.key === 'ArrowRight' ? 1 : -1); }
-    else if (e.key === '+' || e.key === '=') { scale = Math.min(4, scale * 1.25); applyTransform(); }
-    else if (e.key === '-') { scale = Math.max(1, scale / 1.25); if (scale <= 1) resetZoom(); applyTransform(); }
+    else if (e.key === '+' || e.key === '=') { zoomToPoint(scale * 1.25, window.innerWidth / 2, window.innerHeight / 2); }
+    else if (e.key === '-') { zoomToPoint(scale / 1.25, window.innerWidth / 2, window.innerHeight / 2); if (scale <= 1) resetZoom(); }
     else if (e.key === '0') { resetZoom(); }
     else if (e.key === 'f' || e.key === 'F') { if (v.requestFullscreen) v.requestFullscreen().catch(() => {}); else if (document.exitFullscreen && document.fullscreenElement) document.exitFullscreen(); }
     else if (e.key === ' ') { e.preventDefault(); /* space: reserved for video play/pause */ }
@@ -17158,73 +17565,229 @@ function openLightbox(items, startIndex, opts) {
   stage.addEventListener('wheel', (e) => {
     e.preventDefault();
     const delta = e.deltaY < 0 ? 1.15 : 0.87;
-    scale = Math.max(1, Math.min(4, scale * delta));
-    if (scale <= 1) resetZoom();
-    applyTransform();
+    zoomToPoint(scale * delta, e.clientX, e.clientY);
   }, { passive: false });
 
-  /* Double-tap zoom */
+  /* Double-click (desktop) and double-tap (touch) zoom. */
   img.addEventListener('dblclick', (e) => {
     e.preventDefault();
     if (scale > 1.05) resetZoom();
-    else { scale = 2.5; applyTransform(); }
+    else zoomToPoint(2.5, e.clientX, e.clientY);
   });
 
-  /* Pinch zoom */
+  function beginPinch(t1, t2) {
+    const mx = (t1.clientX + t2.clientX) / 2;
+    const my = (t1.clientY + t2.clientY) / 2;
+    pinch = {
+      dist: Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1,
+      scale, tx, ty, midX: mx, midY: my,
+    };
+    gesture = null;
+    img.classList.add('dragging');
+  }
+
+  function finishPinch() {
+    pinch = null;
+    img.classList.remove('dragging');
+    if (scale <= 1.05) resetZoom(); else { clampPan(); applyTransform(); }
+  }
+
   stage.addEventListener('touchstart', (e) => {
     if (e.touches.length === 2) {
       e.preventDefault();
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      lastPinchDist = Math.hypot(dx, dy);
-    } else if (e.touches.length === 1) {
-      const now = Date.now();
-      if (now - lastTap < 300) {
-        /* double tap */
-        if (scale > 1.05) resetZoom(); else { scale = 2.5; applyTransform(); }
-        lastTap = 0;
-      } else {
-        lastTap = now;
-        isDragging = true;
-        dragStartX = e.touches[0].clientX;
-        dragStartY = e.touches[0].clientY;
-        dragTx = tx; dragTy = ty;
-        img.classList.add('dragging');
-      }
+      beginPinch(e.touches[0], e.touches[1]);
+      return;
     }
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const now = Date.now();
+    const isDouble = (now - lastTap < 320) && Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 32;
+    if (isDouble) {
+      e.preventDefault();
+      lastTap = 0;
+      gesture = { mode: 'double' };
+      if (scale > 1.05) resetZoom(); else zoomToPoint(2.5, t.clientX, t.clientY);
+      return;
+    }
+    lastTap = now; lastTapX = t.clientX; lastTapY = t.clientY;
+    gesture = {
+      mode: 'pending', startX: t.clientX, startY: t.clientY,
+      startTx: tx, startTy: ty, lastDx: 0, lastDy: 0, vx: 0, vy: 0,
+      lastT: 0,
+    };
   }, { passive: false });
 
   stage.addEventListener('touchmove', (e) => {
     if (e.touches.length === 2) {
       e.preventDefault();
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      if (lastPinchDist > 0) {
-        const ratio = dist / lastPinchDist;
-        scale = Math.max(1, Math.min(4, scale * ratio));
-        applyTransform();
+      if (!pinch) beginPinch(e.touches[0], e.touches[1]);
+      if (!pinch) return;
+      const t1 = e.touches[0], t2 = e.touches[1];
+      const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+      const next = clampScale(pinch.scale * (dist / pinch.dist));
+      const mx = (t1.clientX + t2.clientX) / 2;
+      const my = (t1.clientY + t2.clientY) / 2;
+      if (rotation % 360 === 0) {
+        const cx = (stage.clientWidth || window.innerWidth) / 2;
+        const cy = (stage.clientHeight || window.innerHeight) / 2;
+        const px = pinch.midX - cx, py = pinch.midY - cy;
+        const ratio = next / pinch.scale;
+        tx = px - ratio * (px - pinch.tx) + (mx - pinch.midX);
+        ty = py - ratio * (py - pinch.ty) + (my - pinch.midY);
       }
-      lastPinchDist = dist;
-    } else if (e.touches.length === 1 && isDragging) {
+      scale = next;
+      if (scale <= 1.001) { scale = 1; tx = 0; ty = 0; }
+      clampPan();
+      applyTransform();
+      return;
+    }
+    if (e.touches.length !== 1 || !gesture || gesture.mode === 'double') return;
+    const t = e.touches[0];
+    let dx = t.clientX - gesture.startX;
+    let dy = t.clientY - gesture.startY;
+    if (gesture.mode === 'pending') {
+      if (Math.hypot(dx, dy) < 8) return;
       e.preventDefault();
-      const dx = e.touches[0].clientX - dragStartX;
-      const dy = e.touches[0].clientY - dragStartY;
-      tx = dragTx + dx; ty = dragTy + dy;
+      if (scale > 1.05) {
+        gesture.mode = 'pan';
+        img.classList.add('dragging');
+      } else if (Math.abs(dx) > Math.abs(dy)) {
+        gesture.mode = 'swipe-x';
+        img.classList.add('dragging');
+      } else if (dy > 0) {
+        gesture.mode = 'swipe-y';
+        img.classList.add('dragging');
+      } else {
+        gesture.mode = 'pan';
+        img.classList.add('dragging');
+      }
+      gesture.lastT = performance.now();
+    }
+    e.preventDefault();
+    const now = performance.now();
+    const dt = now - (gesture.lastT || now);
+    if (dt > 0) {
+      gesture.vx = (dx - gesture.lastDx) / dt;
+      gesture.vy = (dy - gesture.lastDy) / dt;
+      gesture.lastDx = dx; gesture.lastDy = dy; gesture.lastT = now;
+    }
+    if (gesture.mode === 'pan') {
+      if (scale > 1.05) {
+        tx = gesture.startTx + dx;
+        ty = gesture.startTy + dy;
+        clampPan();
+      }
+      applyTransform();
+    } else if (gesture.mode === 'swipe-x') {
+      const atEnd = (dx < 0 && idx >= items.length - 1) || (dx > 0 && idx <= 0);
+      tx = atEnd ? dx * 0.28 : dx * 0.85;
+      ty = 0;
+      v.dataset.gesture = 'swipe-x';
+      applyTransform();
+    } else if (gesture.mode === 'swipe-y') {
+      const oy = Math.max(0, dy);
+      tx = dx * 0.22;
+      ty = oy;
+      const p = Math.min(1, oy / 360);
+      img.style.opacity = String(1 - p * 0.4);
+      v.style.backgroundColor = 'rgba(0,0,0,' + Math.max(0.2, 1 - p * 0.75) + ')';
+      v.classList.add('dragging-down');
+      v.dataset.gesture = 'swipe-y';
       applyTransform();
     }
   }, { passive: false });
 
-  stage.addEventListener('touchend', (e) => {
-    if (e.touches.length === 0) {
-      isDragging = false;
-      img.classList.remove('dragging');
-      lastPinchDist = 0;
-      if (scale <= 1.05) resetZoom();
+  function finishSingleGesture() {
+    img.classList.remove('dragging');
+    const g = gesture;
+    gesture = null;
+    if (!g || g.mode === 'double' || g.mode === 'pending') { resetDragVisual(); return; }
+    const dx = g.lastDx || 0, dy = g.lastDy || 0;
+    if (g.mode === 'pan') {
+      clampPan();
+      if (scale <= 1.05) resetZoom(); else applyTransform();
+      resetDragVisual();
+      return;
     }
+    if (g.mode === 'swipe-x') {
+      const w = stage.clientWidth || window.innerWidth;
+      const threshold = Math.min(110, Math.max(48, w * 0.16));
+      const dir = (Math.abs(dx) >= threshold || Math.abs(g.vx) > 0.45) ? (dx < 0 ? 1 : -1) : 0;
+      const canGo = dir !== 0 && ((dir === 1 && idx < items.length - 1) || (dir === -1 && idx > 0));
+      if (canGo && !navigating) {
+        navigating = true;
+        const outX = dir === 1 ? -w : w;
+        img.classList.add('dragging');
+        tx = outX; ty = 0;
+        v.dataset.gesture = 'swipe-out';
+        applyTransform();
+        navTimer = setTimeout(() => {
+          navTimer = null;
+          if (closed) return;
+          img.classList.remove('dragging');
+          loadItem(idx + dir);
+        }, 150);
+      } else {
+        tx = 0; ty = 0;
+        applyTransform();
+        resetDragVisual();
+      }
+      return;
+    }
+    if (g.mode === 'swipe-y') {
+      const h = stage.clientHeight || window.innerHeight;
+      const threshold = Math.min(160, Math.max(90, h * 0.14));
+      const shouldClose = dy > threshold || g.vy > 0.55;
+      if (shouldClose) {
+        img.classList.add('dragging');
+        ty = Math.max(dy, threshold) + 90;
+        tx = dx * 0.22;
+        img.style.opacity = '0';
+        v.style.backgroundColor = 'rgba(0,0,0,0)';
+        v.dataset.gesture = 'swipe-close';
+        applyTransform();
+        dragDownTimer = setTimeout(() => {
+          dragDownTimer = null;
+          if (!closed) close();
+        }, 140);
+      } else {
+        tx = 0; ty = 0;
+        img.style.opacity = '';
+        v.style.backgroundColor = '';
+        applyTransform();
+        resetDragVisual();
+      }
+    }
+  }
+
+  stage.addEventListener('touchend', (e) => {
+    if (pinch) {
+      if (e.touches.length === 0) {
+        finishPinch();
+        gesture = null;
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        pinch = null;
+        img.classList.remove('dragging');
+        if (scale <= 1.05) { resetZoom(); gesture = null; }
+        else {
+          gesture = { mode: 'pending', startX: t.clientX, startY: t.clientY, startTx: tx, startTy: ty, lastDx: 0, lastDy: 0, vx: 0, vy: 0, lastT: 0 };
+        }
+      }
+      return;
+    }
+    if (e.touches.length === 0) finishSingleGesture();
   });
 
-  /* Mouse drag */
+  stage.addEventListener('touchcancel', () => {
+    pinch = null;
+    gesture = null;
+    img.classList.remove('dragging');
+    if (scale <= 1.05) resetZoom();
+    resetDragVisual();
+  });
+
+  /* Mouse drag while zoomed */
   img.addEventListener('mousedown', (e) => {
     if (scale <= 1.05) return;
     e.preventDefault();
@@ -17237,36 +17800,14 @@ function openLightbox(items, startIndex, opts) {
     if (!isDragging) return;
     tx = dragTx + (e.clientX - dragStartX);
     ty = dragTy + (e.clientY - dragStartY);
+    clampPan();
     applyTransform();
   }
   function onWinUp() {
-    if (isDragging) { isDragging = false; img.classList.remove('dragging'); }
+    if (isDragging) { isDragging = false; img.classList.remove('dragging'); clampPan(); applyTransform(); }
   }
   window.addEventListener('mousemove', onWinMove);
   window.addEventListener('mouseup', onWinUp);
-
-  /* Swipe for navigation (horizontal) and close (vertical) */
-  let swipeStartX = 0, swipeStartY = 0, swiping = false;
-  stage.addEventListener('touchstart', (e) => {
-    if (e.touches.length !== 1) return;
-    swipeStartX = e.touches[0].clientX;
-    swipeStartY = e.touches[0].clientY;
-    swiping = true;
-  }, { passive: true });
-  stage.addEventListener('touchend', (e) => {
-    if (!swiping) return;
-    swiping = false;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - swipeStartX;
-    const dy = t.clientY - swipeStartY;
-    if (scale <= 1.05) {
-      if (Math.abs(dx) > 60 && Math.abs(dy) < 40) {
-        go(dx < 0 ? 1 : -1);
-      } else if (dy > 100 && Math.abs(dx) < 40) {
-        close();
-      }
-    }
-  });
 
   /* Actions — Telegram media viewer topbar: edit, delete, forward, copy,
      download, rotate, zoom-in, close. */
@@ -17338,24 +17879,27 @@ function openLightbox(items, startIndex, opts) {
   on('rotate', (e) => {
     e.stopPropagation();
     rotation = (rotation + 90) % 360;
+    clampPan();
     applyTransform();
   });
   on('zoomin', (e) => {
     e.stopPropagation();
     if (scale > 3.5) { resetZoom(); return; }
-    scale = Math.min(4, scale * 1.5);
-    applyTransform();
+    zoomToPoint(scale * 1.5, window.innerWidth / 2, window.innerHeight / 2);
   });
   v.querySelectorAll('[data-zoom]').forEach((b) => {
     b.onclick = (e) => {
       e.stopPropagation();
-      if (b.dataset.zoom === 'in') scale = Math.min(4, scale * 1.5);
-      else scale = Math.max(1, scale / 1.5);
-      if (scale <= 1) resetZoom(); else applyTransform();
+      if (b.dataset.zoom === 'in') zoomToPoint(scale * 1.5, window.innerWidth / 2, window.innerHeight / 2);
+      else zoomToPoint(scale / 1.5, window.innerWidth / 2, window.innerHeight / 2);
     };
   });
   if (zoomRange) {
-    zoomRange.addEventListener('input', () => { scale = Number(zoomRange.value) || 1; applyTransform(); });
+    zoomRange.addEventListener('input', () => {
+      scale = clampScale(Number(zoomRange.value) || 1);
+      if (scale <= 1.001) { scale = 1; tx = 0; ty = 0; } else clampPan();
+      applyTransform();
+    });
     zoomRange.addEventListener('click', (e) => e.stopPropagation());
   }
 
@@ -17364,7 +17908,10 @@ function openLightbox(items, startIndex, opts) {
 
   /* Initial load */
   loadItem(idx);
-  _lb = { close, loadItem, items, idx: () => idx };
+  _lb = {
+    close, loadItem, items, idx: () => idx, el: v,
+    state: () => ({ idx, scale, tx, ty, rotation, gesture: gesture && gesture.mode, preloadedNext: v.dataset.preloadedNext === '1' }),
+  };
 
   return v;
 }
@@ -17524,39 +18071,32 @@ function openVideoTools(file, opts) {
       if (asFile) {
         sendFileMessage(file, file.name || 'video');
       } else {
-        const fd = new FormData();
-        fd.append('file', file, file.name || 'video.mp4');
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/upload');
-        if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) {
-            /* progress via upload manager */
-          }
-        };
-        xhr.onload = () => {
-          try {
-            const d = JSON.parse(xhr.responseText);
-            if (!d.url) { toast(d.error || 'ارسال ویدیو نشد'); return; }
-            doSend({
-              kind: 'video',
-              src: d.url,
-              poster: poster,
-              duration: duration,
-              width: width,
-              height: height,
-              size: file.size,
-              caption: caption,
-              spoiler: spoiler,
-              silent: silent,
-              muted: muted,
-              quality: quality,
-              content: caption || ''
-            });
-          } catch (e) { toast('خطا در ارسال ویدیو'); }
-        };
-        xhr.onerror = () => toast('خطا در ارسال ویدیو');
-        xhr.send(fd);
+        const task = vxMediaUpload(file, file.name || 'video.mp4', {
+          roomId: state.room, mime: file.type || 'video/mp4',
+          onProgress: (frac, info) => {
+            const pct = Math.round(info && info.percent != null ? info.percent : frac * 100);
+            if (sendBtn) sendBtn.textContent = pct + '%';
+          },
+        });
+        task.then((d) => {
+          doSend({
+            kind: 'video',
+            src: d.url,
+            poster: poster,
+            duration: duration,
+            width: width,
+            height: height,
+            size: file.size,
+            caption: caption,
+            spoiler: spoiler,
+            silent: silent,
+            muted: muted,
+            quality: quality,
+            content: caption || ''
+          });
+        }).catch((e) => {
+          toast((e && e.message) || 'خطا در ارسال ویدیو');
+        });
       }
     } catch (e) {
       toast('خطا: ' + (e && e.message));
