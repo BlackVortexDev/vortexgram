@@ -243,3 +243,63 @@ test('stage21 item4: commands, usernames, links and code are bidi-isolated in bu
   assert.ok(tail.includes('.vxf-bidi[dir="ltr"]'), 'LTR direction CSS present');
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(tail), 'CSS after phase 3 marker remains token-only');
 });
+
+/* --------------------------------------------------------------------- */
+/* Item 5 — popup/palette polish, anchoring, RTL order, toast exclusion   */
+/* --------------------------------------------------------------------- */
+
+test('stage21 item5: inline popup and command palette are opaque, anchored, RTL-ordered and exclude toasts', () => {
+  const botCss = read('public/tg/bot-cards.css');
+  const app = read('public/app.js');
+  const inline = read('public/tg/bot-inline-mode.js');
+  const design = read('public/design-system.css');
+
+  const mentionBlock = blockBetween(botCss, 'html[data-theme] .composer .composer-field #mention-pop {', '#mention-pop .vx-cmd-item {');
+  assert.ok(mentionBlock.includes('background: color-mix(in srgb, var(--tg-surface) 95%, transparent);'), 'palette uses near-opaque surface');
+  assert.ok(mentionBlock.includes('backdrop-filter: blur(30px) saturate(190%);'), 'palette strong backdrop-filter');
+  assert.ok(mentionBlock.includes('-webkit-backdrop-filter: blur(30px) saturate(190%);'), 'palette prefixed backdrop-filter');
+  assert.ok(mentionBlock.includes('box-shadow: var(--tg-glass-shadow), 0 18px 44px var(--tg-shadow);'), 'palette shadow');
+  assert.ok(mentionBlock.includes('max-height: min(48vh, 340px);') && mentionBlock.includes('overflow-y: auto;') && mentionBlock.includes('overscroll-behavior: contain;'), 'palette max-height + internal scroll');
+  assert.ok(mentionBlock.includes('position: absolute !important;') && mentionBlock.includes('bottom: calc(100% + 14px) !important;'), 'palette anchored above composer field');
+  assert.ok(mentionBlock.includes('direction: rtl;'), 'palette RTL direction');
+
+  const inlineBlock = blockBetween(botCss, 'html[data-theme] .composer .composer-field #inline-pop,', '.inline-head {');
+  assert.ok(inlineBlock.includes('background: color-mix(in srgb, var(--tg-surface) 95%, transparent);'), 'inline popup near-opaque surface');
+  assert.ok(inlineBlock.includes('backdrop-filter: blur(30px) saturate(190%);'), 'inline popup strong backdrop-filter');
+  assert.ok(inlineBlock.includes('box-shadow: var(--tg-glass-shadow), 0 18px 44px var(--tg-shadow);'), 'inline popup shadow');
+  assert.ok(inlineBlock.includes('max-height: min(50vh, 340px);'), 'inline popup max-height');
+  assert.ok(inlineBlock.includes('position: absolute;') && inlineBlock.includes('bottom: calc(100% + 14px);'), 'inline popup anchored above composer field');
+  assert.ok(inlineBlock.includes('direction: rtl;'), 'inline popup RTL direction');
+  const inlineList = blockBetween(botCss, '.inline-list {', '.inline-item {');
+  assert.ok(inlineList.includes('overflow-y: auto;') && inlineList.includes('min-height: 0;'), 'inline list scrolls inside popup');
+
+  // Explicit RTL column order: icon right, text middle, description left.
+  const orderBlock = blockBetween(botCss, '/* RTL column order:', '#mention-pop .vx-cmd-av {');
+  assert.ok(orderBlock.includes('#mention-pop .mention-item { direction: rtl; flex-wrap: nowrap; }'), 'palette rows explicit RTL');
+  assert.ok(orderBlock.includes('#mention-pop .mention-item > .mention-av { order: 1; flex: none; }'), 'icon column first (right in RTL)');
+  assert.ok(orderBlock.includes('#mention-pop .mention-item > .mention-name { order: 2; }'), 'text column middle');
+  assert.ok(orderBlock.includes('#mention-pop .mention-item > .mention-sub { order: 3; }'), 'description column left');
+  const cmdRows = blockBetween(app, 'function renderCommandPop(entries, isGroup)', 'function insertCommand(');
+  assert.ok(cmdRows.indexOf('vx-cmd-av') < cmdRows.indexOf('mention-name'), 'DOM: icon before text');
+  assert.ok(cmdRows.indexOf('mention-name') < cmdRows.indexOf('mention-sub'), 'DOM: text before description');
+  const inlineItemBlock = blockBetween(botCss, '.inline-item {', '.inline-thumb {');
+  assert.ok(inlineItemBlock.includes('direction: rtl;'), 'inline item RTL');
+  assert.ok(/\.inline-thumb\s*\{[^}]*order:\s*1;/.test(botCss), 'inline thumb right');
+  assert.ok(/\.inline-info\s*\{[^}]*order:\s*2;/.test(botCss), 'inline info next');
+
+  // Toasts never co-display with either popup; queued calls flush on close.
+  assert.ok(app.includes('function _botPopupOpen()') && app.includes('function syncBotPopupToastState()'), 'popup/toast coordination helpers');
+  assert.ok(app.includes("document.body.classList.toggle('vx-bot-pop-open', open)"), 'body class tracks popup state');
+  assert.ok(app.includes('if (_botPopupOpen()) {') && app.includes('_toastQueue.push(entry);'), 'toasts queue while popup open');
+  const autocomplete = blockBetween(app, 'async function handleMentionAutocomplete()', 'function renderMentionPop(users)');
+  assert.ok((autocomplete.match(/syncBotPopupToastState\(\);/g) || []).length >= 2, 'both palette branches sync toast state');
+  const hidePop = blockBetween(app, 'function hideMentionPop()', 'function insertMention(');
+  assert.ok(hidePop.includes('syncBotPopupToastState();'), 'closing palette flushes toasts');
+  assert.ok(inline.includes('function syncToastState()') && inline.includes('window.syncBotPopupToastState()'), 'inline popup syncs toast state');
+  assert.ok((inline.match(/syncToastState\(\);/g) || []).length >= 2, 'inline show/hide sync toasts');
+  assert.ok(botCss.includes('html[data-theme] body.vx-bot-pop-open #toast { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }'), 'CSS hides toasts while popup open');
+  const zToast = Number((design.match(/--z-toast:\s*(\d+)/) || [])[1]);
+  assert.ok(zToast >= 1300 && zToast > 71, 'toasts stack above popups');
+  const phase3Tail = botCss.slice(botCss.indexOf('Stage 20 phase 3'));
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(phase3Tail), 'phase 3+ CSS remains literal-free');
+});

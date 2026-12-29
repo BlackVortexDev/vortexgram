@@ -183,11 +183,16 @@
     if (last < str.length) parent.appendChild(document.createTextNode(str.slice(last)));
   }
 
+  function syncToastState() {
+    try { if (typeof window.syncBotPopupToastState === 'function') window.syncBotPopupToastState(); } catch (e) {}
+  }
+
   function showPop() {
     if (!mount() || !popEl) return;
     headTitle();
     popEl.classList.remove('hidden');
     S.open = true;
+    syncToastState();
     var inp = document.getElementById('composer-input');
     if (inp) {
       if (S.sel >= 0) inp.setAttribute('aria-activedescendant', 'inline-opt-' + S.sel);
@@ -204,6 +209,7 @@
       inp.removeAttribute('aria-activedescendant');
       inp.setAttribute('aria-expanded', 'false');
     }
+    syncToastState();
   }
 
   function clearTimers() {

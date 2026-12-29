@@ -777,25 +777,27 @@ html[data-theme] .composer .composer-field { position: relative; }
 html[data-theme] .composer .composer-field #mention-pop {
   position: absolute !important;
   top: auto !important;
-  bottom: calc(100% + 10px) !important;
+  bottom: calc(100% + 14px) !important;
   left: auto !important;
   right: auto !important;
   inset-inline-start: 0 !important;
   inset-inline-end: auto !important;
   margin: 0;
-  width: min(340px, 100%);
+  width: min(360px, 100%);
   max-width: 100%;
-  max-height: min(48vh, 320px);
+  max-height: min(48vh, 340px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
   border-radius: 18px;
+  direction: rtl;
   background: var(--tg-lg-bg);
-  color: var(--tg-lg-text);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
+  background: color-mix(in srgb, var(--tg-surface) 95%, transparent);
+  color: var(--tg-text);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  backdrop-filter: blur(30px) saturate(190%);
   border: 1px solid var(--tg-lg-edge);
-  box-shadow: var(--tg-glass-shadow);
+  box-shadow: var(--tg-glass-shadow), 0 18px 44px var(--tg-shadow);
   z-index: 70;
 }
 #mention-pop .vx-cmd-item {
@@ -803,6 +805,12 @@ html[data-theme] .composer .composer-field #mention-pop {
   padding: 8px 10px;
   gap: 10px;
 }
+/* RTL column order: icon on the right, command/name in the middle, description on the left. */
+#mention-pop .mention-item { direction: rtl; flex-wrap: nowrap; }
+#mention-pop .mention-item > .av,
+#mention-pop .mention-item > .mention-av { order: 1; flex: none; }
+#mention-pop .mention-item > .mention-name { order: 2; }
+#mention-pop .mention-item > .mention-sub { order: 3; }
 #mention-pop .vx-cmd-av {
   width: 32px;
   height: 32px;
@@ -1184,7 +1192,7 @@ html[data-theme] .composer .composer-field #inline-pop,
 .inline-pop {
   position: absolute;
   top: auto;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 14px);
   inset-inline-start: 0;
   inset-inline-end: auto;
   margin: 0;
@@ -1195,12 +1203,14 @@ html[data-theme] .composer .composer-field #inline-pop,
   flex-direction: column;
   padding: 6px;
   border-radius: 18px;
+  direction: rtl;
   background: var(--tg-lg-bg);
-  color: var(--tg-lg-text);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
+  background: color-mix(in srgb, var(--tg-surface) 95%, transparent);
+  color: var(--tg-text);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  backdrop-filter: blur(30px) saturate(190%);
   border: 1px solid var(--tg-lg-edge);
-  box-shadow: var(--tg-glass-shadow);
+  box-shadow: var(--tg-glass-shadow), 0 18px 44px var(--tg-shadow);
   z-index: 71;
   overflow: hidden;
 }
@@ -1237,6 +1247,7 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
 }
 .inline-item {
   display: flex;
+  direction: rtl;
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -1256,6 +1267,7 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
 .inline-item.sel { box-shadow: inset 0 0 0 1px var(--tg-accent-soft); }
 .inline-item:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: -2px; }
 .inline-thumb {
+  order: 1;
   width: 36px;
   height: 36px;
   border-radius: 10px;
@@ -1270,7 +1282,7 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
   direction: ltr;
 }
 .inline-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.inline-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.inline-info { order: 2; display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .inline-title {
   font-weight: var(--tg-fw-semibold, 600);
   font-size: var(--tg-fs-13);
@@ -1310,3 +1322,8 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
 .vxf-link > bdi { unicode-bidi: isolate; }
 #mention-pop .mention-sub bdi, #mention-pop .mention-name bdi { unicode-bidi: isolate; }
 .inline-title bdi, .inline-desc bdi { unicode-bidi: isolate; }
+
+/* Stage 21 item 5: bot popups (palette + inline) own the foreground; toasts
+   queue while a popup is open and can never be displayed simultaneously. */
+#toast { z-index: var(--z-toast); }
+html[data-theme] body.vx-bot-pop-open #toast { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }

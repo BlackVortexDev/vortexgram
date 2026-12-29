@@ -726,6 +726,34 @@ function clearToasts() {
   try { root.querySelectorAll('.toast').forEach((n) => n.remove()); } catch (e) {}
 }
 window.clearToasts = clearToasts;
+/* Stage 21 item 5: toasts never co-display with the command palette or the
+   inline-mode popup. Opening a popup hides any visible toast; toasts raised
+   while a popup is open wait in the queue and flush when the popup closes. */
+function _botPopupOpen() {
+  try {
+    const mp = $('mention-pop');
+    if (mp && !mp.classList.contains('hidden') && mp.children.length) return true;
+    if (window.VXBotInlineMode && typeof window.VXBotInlineMode.isOpen === 'function' && window.VXBotInlineMode.isOpen()) return true;
+  } catch (e) {}
+  return false;
+}
+function syncBotPopupToastState() {
+  const open = _botPopupOpen();
+  try { if (document.body) document.body.classList.toggle('vx-bot-pop-open', open); } catch (e) {}
+  if (open) {
+    if (_toastTimer) { try { clearTimeout(_toastTimer); } catch (e) {} _toastTimer = null; }
+    if (_toastActive) {
+      const old = _toastActive;
+      _toastActive = null;
+      try { if (old.el && old.el.parentNode) old.el.parentNode.removeChild(old.el); } catch (e) {}
+    }
+    const root = $('toast');
+    if (root) { try { root.querySelectorAll('.toast').forEach((n) => n.remove()); } catch (e) {} }
+  } else if (!_toastActive) {
+    _dequeueToast();
+  }
+}
+window.syncBotPopupToastState = syncBotPopupToastState;
 /* Stage 14 — dynamic toast placement.
    On a chat page toasts sit above the composer AND the visible quick-reply
    chip row. Their height changes with composer growth, chips, reply bar,
@@ -926,6 +954,11 @@ function toast(m, type, opts) {
   }
   /* Duplicate already waiting in the queue: coalesce it. */
   if (_toastQueue.some(sameEntry)) return null;
+  if (_botPopupOpen()) {
+    if (_toastQueue.length >= TOAST_QUEUE_MAX) _toastQueue.shift();
+    _toastQueue.push(entry);
+    return null;
+  }
   if (!_toastActive) return _renderToast(entry);
   if (_toastQueue.length >= TOAST_QUEUE_MAX) _toastQueue.shift();
   _toastQueue.push(entry);
@@ -6324,6 +6357,7 @@ async function handleMentionAutocomplete() {
     pop.style.left = coordsC.left + 'px';
     pop.style.top = coordsC.top + 'px';
     pop.classList.remove('hidden');
+    syncBotPopupToastState();
     return;
   }
   mentionState.mode = 'mention';
@@ -6353,6 +6387,7 @@ async function handleMentionAutocomplete() {
   pop.style.left = coords.left + 'px';
   pop.style.top = coords.top + 'px';
   pop.classList.remove('hidden');
+  syncBotPopupToastState();
 }
 function renderMentionPop(users) {
   const pop = $('mention-pop');
@@ -6375,6 +6410,7 @@ function hideMentionPop() {
   mentionState.startPos = 0;
   mentionState.selectedIdx = -1;
   $('mention-pop').classList.add('hidden');
+  syncBotPopupToastState();
 }
 function insertMention(username) {
   const inp = $('composer-input');
