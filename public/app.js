@@ -6823,6 +6823,16 @@ function fmtBytes(n) {
   if (x < 1024 * 1024) return faNum((x / 1024).toFixed(1)) + ' مگابایت';
   return faNum((x / 1024 / 1024).toFixed(1)) + ' گیگابایت';
 }
+/* Compact badge label for thumbnails narrower than 140px (stage 22 item 3):
+   "1.2 MB" instead of the long Persian word so the pill always fits inside the
+   image without clipping. The full label stays in aria-label/title. */
+function fmtBytesShort(n) {
+  if (!n) return '';
+  const x = n / 1024;
+  if (x < 1024) return faNum(Math.round(x)) + ' KB';
+  if (x < 1024 * 1024) return faNum((x / 1024).toFixed(1)).replace('.۰', '') + ' MB';
+  return faNum((x / 1024 / 1024).toFixed(1)).replace('.۰', '') + ' GB';
+}
 /* ---- authenticated media fetch ------------------------------------------------
    `/uploads/*` is auth-gated (Bearer or ft_sess cookie). Plain fetch()/img src
    only worked while a valid session cookie happened to be present, so bot
@@ -6906,6 +6916,26 @@ function attachImageTransfer(holder, im, src, opts) {
     sizeEl.setAttribute('dir', 'rtl');
     sizeEl.setAttribute('aria-label', 'حجم فایل ' + fmtBytes(sz));
     holder.appendChild(sizeEl);
+  }
+  if (sizeEl) {
+    const fullLabel = fmtBytes(sz);
+    const shortLabel = fmtBytesShort(sz);
+    sizeEl.title = fullLabel;
+    const syncSizeBadge = () => {
+      const rect = holder.getBoundingClientRect();
+      const width = rect.width || holder.clientWidth || im.naturalWidth || 0;
+      const compact = width > 0 && width < 140;
+      sizeEl.classList.toggle('is-compact', compact);
+      holder.classList.toggle('is-small-media', compact);
+      const next = compact ? shortLabel : fullLabel;
+      if (sizeEl.textContent !== next) sizeEl.textContent = next;
+    };
+    syncSizeBadge();
+    if (typeof ResizeObserver === 'function') {
+      try { const ro = new ResizeObserver(syncSizeBadge); ro.observe(holder); } catch (e) {}
+    }
+    im.addEventListener('load', syncSizeBadge, { once: true });
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncSizeBadge);
   }
   const reveal = (burl, blob, alreadyLoaded) => {
     const show = () => {

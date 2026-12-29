@@ -17,6 +17,62 @@ fs.mkdirSync(OUT, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const NOW = Date.now();
+const UPLOAD_DIR = path.join(ROOT, 'public', 'uploads');
+const IMG_SMALL = '/uploads/vx-stage22-small.png';
+const IMG_LARGE = '/uploads/vx-stage22-large.png';
+const IMG_ALBUM = ['/uploads/vx-stage22-a1.png', '/uploads/vx-stage22-a2.png', '/uploads/vx-stage22-a3.png'];
+
+// Minimal RGBA PNG writer so evidence does not depend on external fixtures.
+function crc32(buf) {
+  let c, crc = 0xffffffff;
+  for (let n = 0; n < buf.length; n++) {
+    c = (crc ^ buf[n]) & 0xff;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crc = (crc >>> 8) ^ c;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+  const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td), 0);
+  return Buffer.concat([len, td, crc]);
+}
+function writePng(file, w, h, fn) {
+  const zlib = require('zlib');
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const off = y * (w * 4 + 1);
+    raw[off] = 0;
+    for (let x = 0; x < w; x++) {
+      const [r, g, b, a] = fn(x, y, w, h);
+      raw[off + 1 + x * 4] = r; raw[off + 2 + x * 4] = g; raw[off + 3 + x * 4] = b; raw[off + 4 + x * 4] = a;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  fs.writeFileSync(file, png);
+}
+function writeEvidenceImages() {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  writePng(path.join(UPLOAD_DIR, 'vx-stage22-small.png'), 64, 64, (x, y) => [40 + x * 2, 120 + y * 2, 220, 255]);
+  writePng(path.join(UPLOAD_DIR, 'vx-stage22-large.png'), 240, 160, (x, y) => [210 - y * 0.5, 90 + x, 160 + y, 255]);
+  writePng(path.join(UPLOAD_DIR, 'vx-stage22-a1.png'), 200, 200, (x, y) => [230, 90 + x * 0.5, 80 + y * 0.4, 255]);
+  writePng(path.join(UPLOAD_DIR, 'vx-stage22-a2.png'), 200, 200, (x, y) => [60 + y * 0.5, 170, 220 - x * 0.4, 255]);
+  writePng(path.join(UPLOAD_DIR, 'vx-stage22-a3.png'), 200, 200, (x, y) => [120 + x * 0.4, 70 + y * 0.5, 200, 255]);
+}
+function cleanupEvidenceImages() {
+  for (const p of [IMG_SMALL, IMG_LARGE, ...IMG_ALBUM]) {
+    try { fs.unlinkSync(path.join(ROOT, 'public', p.replace(/^\//, ''))); } catch (e) {}
+  }
+}
+
 function seedDb(dir) {
   const users = [
     { username: 'alice', uid: 101, displayName: 'Alice', salt: 'aa', passHash: 'x', phone: '09120000001' },
@@ -27,6 +83,9 @@ function seedDb(dir) {
     { id: 'wp2', roomId: 'dm:alice|bob', from: 'alice', fromName: 'Alice', kind: 'text', content: 'آره، شیشه‌ای و نرمه! هدر و نوار پیام هم شفاف شدن.', time: NOW - 840000, reactions: {}, silent: false },
     { id: 'wp3', roomId: 'dm:alice|bob', from: 'bob', fromName: 'Bob', kind: 'text', content: 'می‌تونم رنگ ساده یا عکس خودم رو هم بذارم؟', time: NOW - 780000, reactions: {}, silent: false },
     { id: 'wp4', roomId: 'dm:alice|bob', from: 'alice', fromName: 'Alice', kind: 'text', content: 'بله! از تنظیمات > پس‌زمینه چت پیش‌نمایش زنده داره.', time: NOW - 720000, reactions: {}, silent: false },
+    { id: 'img-s', roomId: 'dm:alice|bob', from: 'bob', fromName: 'Bob', kind: 'image', url: IMG_SMALL, src: IMG_SMALL, size: 153600, content: '', time: NOW - 660000, reactions: {}, silent: false },
+    { id: 'img-l', roomId: 'dm:alice|bob', from: 'alice', fromName: 'Alice', kind: 'image', url: IMG_LARGE, src: IMG_LARGE, size: 1572864, content: '', time: NOW - 600000, reactions: {}, silent: false },
+    { id: 'img-alb', roomId: 'dm:alice|bob', from: 'bob', fromName: 'Bob', kind: 'album', album: IMG_ALBUM, sizes: [2202009, 2202009, 2202009], content: '', time: NOW - 540000, reactions: {}, silent: false },
   ];
   const db = {
     users, groups: [], messages: { 'dm:alice|bob': msgs }, pinned: {}, scheduled: [], renameRequests: [],
@@ -233,8 +292,86 @@ async function captureItem2(browser, base) {
   }
 }
 
+async function captureItem3(browser, base) {
+  for (const [theme, pref, w, h] of COMBOS) {
+    const { ctx, page, pageErrors } = await newPage(browser, { theme, pref, w, h });
+    try {
+      await page.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+      await sleep(1100);
+      await page.evaluate(() => { try { openRoom('dm:alice|bob'); } catch (e) {} });
+      await page.waitForSelector('.msg[data-id="img-s"]', { timeout: 10000 });
+      await page.waitForFunction(() => {
+        const ids = ['img-s', 'img-l'];
+        return ids.every((id) => {
+          const el = document.querySelector('.msg[data-id="' + id + '"]');
+          return el && el.querySelector('.dl-ready') && el.querySelector('.dl-size');
+        }) && document.querySelectorAll('.msg[data-id="img-alb"] .album-item .dl-ready .dl-size').length >= 3;
+      }, null, { timeout: 10000 }).catch(() => {});
+      await sleep(450);
+      const info = await page.evaluate(() => {
+        const measure = (holder) => {
+          const h = holder.getBoundingClientRect();
+          const b = holder.querySelector('.dl-size');
+          if (!b) return null;
+          const br = b.getBoundingClientRect();
+          const cs = getComputedStyle(b);
+          return {
+            holderW: Math.round(h.width), holderH: Math.round(h.height),
+            badgeW: Math.round(br.width), badgeH: Math.round(br.height),
+            leftGap: Math.round(br.left - h.left), rightGap: Math.round(h.right - br.right),
+            topGap: Math.round(br.top - h.top), bottomGap: Math.round(h.bottom - br.bottom),
+            inside: br.left >= h.left - 0.5 && br.right <= h.right + 0.5 && br.top >= h.top - 0.5 && br.bottom <= h.bottom + 0.5,
+            text: b.textContent, title: b.title, aria: b.getAttribute('aria-label'),
+            font: parseFloat(cs.fontSize), compactClass: b.classList.contains('is-compact'),
+            smallHolder: holder.classList.contains('is-small-media'),
+          };
+        };
+        const s = document.querySelector('.msg[data-id="img-s"] .media');
+        const l = document.querySelector('.msg[data-id="img-l"] .media');
+        const album = [...document.querySelectorAll('.msg[data-id="img-alb"] .album-item')].map(measure);
+        return {
+          small: s ? measure(s) : null,
+          large: l ? measure(l) : null,
+          album,
+          scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth,
+          msgScrollW: document.getElementById('messages') ? document.getElementById('messages').scrollWidth : 0,
+          msgClientW: document.getElementById('messages') ? document.getElementById('messages').clientWidth : 0,
+        };
+      });
+      const small = info.small, large = info.large;
+      const smallOk = !!small && small.holderW < 140 && small.smallHolder && small.compactClass && small.inside &&
+        small.leftGap >= 0 && small.bottomGap >= 0 && small.font <= 9.5 && /KB|MB|GB/.test(small.text) && !/کیلوبایت|مگابایت/.test(small.text) &&
+        small.title.includes('کیلوبایت') && small.aria.includes('کیلوبایت');
+      const largeOk = !!large && large.holderW >= 140 && !large.compactClass && large.inside && /مگابایت/.test(large.text);
+      const albumTiny = (info.album || []).filter((x) => x && x.holderW < 140);
+      const albumOk = (info.album || []).length >= 3 && (info.album || []).every((x) => x && x.inside) &&
+        albumTiny.length >= 1 && albumTiny.every((x) => x.compactClass && x.font <= 9.5 && /KB|MB|GB/.test(x.text));
+      rec(`item3 small image badge compact + fully inside frame (${theme} ${w})`,
+        smallOk && largeOk && albumOk && info.scrollW <= info.innerW && info.msgScrollW <= info.msgClientW + 1,
+        { small, large, albumTinyCount: albumTiny.length, album: info.album, scrollW: info.scrollW, innerW: info.innerW, msgScrollW: info.msgScrollW, msgClientW: info.msgClientW });
+
+      await page.evaluate(() => { const m = document.getElementById('messages'); if (m) m.scrollTop = m.scrollHeight; });
+      await sleep(250);
+      await page.screenshot({ path: path.join(OUT, `item3-size-badge-${theme}-${w}.png`), animations: 'disabled' });
+      const clip = await page.evaluate(() => {
+        const el = document.querySelector('.msg[data-id="img-s"]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        const x = Math.max(0, Math.floor(r.left - 6)), y = Math.max(0, Math.floor(r.top - 6));
+        return { x, y, width: Math.min(window.innerWidth - x, Math.ceil(r.width + 12)), height: Math.min(window.innerHeight - y, Math.ceil(r.height + 12)) };
+      });
+      if (clip) await page.screenshot({ path: path.join(OUT, `item3-small-badge-${theme}-${w}.png`), clip, animations: 'disabled' });
+      rec(`item3 no page errors (${theme} ${w})`, pageErrors.length === 0, pageErrors);
+    } catch (e) {
+      rec(`item3 capture failed (${theme} ${w})`, false, String(e && e.stack || e));
+    }
+    await ctx.close();
+  }
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-stage22-'));
+  writeEvidenceImages();
   const dbFile = seedDb(tmp);
   const child = startServer({ DB_FILE: dbFile, PORT: String(PORT) });
   let browser;
@@ -243,12 +380,14 @@ async function captureItem2(browser, base) {
     const base = 'http://127.0.0.1:' + PORT;
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     await captureItem2(browser, base);
+    await captureItem3(browser, base);
   } catch (e) {
     console.error('E2E ERROR', e);
     rec('unexpected error', false, String(e && e.stack || e));
   } finally {
     try { if (browser) await browser.close(); } catch (e) {}
     try { child.kill('SIGKILL'); } catch (e) {}
+    try { cleanupEvidenceImages(); } catch (e) {}
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
   }
   const failed = RESULTS.filter((r) => !r.ok);
