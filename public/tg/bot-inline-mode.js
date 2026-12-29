@@ -192,6 +192,8 @@
     headTitle();
     popEl.classList.remove('hidden');
     S.open = true;
+    var comp = document.getElementById('composer');
+    if (comp) comp.classList.add('vx-inline-open');
     syncToastState();
     var inp = document.getElementById('composer-input');
     if (inp) {
@@ -204,6 +206,8 @@
   function hidePop() {
     if (popEl) popEl.classList.add('hidden');
     S.open = false;
+    var comp = document.getElementById('composer');
+    if (comp) comp.classList.remove('vx-inline-open');
     var inp = document.getElementById('composer-input');
     if (inp) {
       inp.removeAttribute('aria-activedescendant');

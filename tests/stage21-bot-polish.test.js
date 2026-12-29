@@ -303,3 +303,24 @@ test('stage21 item5: inline popup and command palette are opaque, anchored, RTL-
   const phase3Tail = botCss.slice(botCss.indexOf('Stage 20 phase 3'));
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(phase3Tail), 'phase 3+ CSS remains literal-free');
 });
+
+/* --------------------------------------------------------------------- */
+/* Item 6 ? inline-mode composer send button                              */
+/* --------------------------------------------------------------------- */
+
+test('stage21 item6: inline-mode composer send button is a crisp accent disc with a readable arrow', () => {
+  const botCss = read('public/tg/bot-cards.css');
+  const inline = read('public/tg/bot-inline-mode.js');
+  assert.ok(inline.includes("comp.classList.add('vx-inline-open')"), 'inline popup adds composer state class');
+  assert.ok(inline.includes("comp.classList.remove('vx-inline-open')"), 'closing popup removes composer state class');
+  const block = blockBetween(botCss, '/* Stage 21 item 6:', '');
+  assert.ok(block.includes('#composer.vx-inline-open .composer-actions .send-btn'), 'inline selector targets send button');
+  assert.ok(block.includes('background: var(--tg-accent) !important;'), 'send button uses theme accent');
+  assert.ok(block.includes('background-image: none !important;'), 'send button drops pale bubble gradient');
+  assert.ok(block.includes('color: var(--tg-accent-text) !important;'), 'send button foreground uses accent contrast token');
+  assert.ok(block.includes('opacity: 1 !important;'), 'send button is fully opaque');
+  assert.ok(block.includes('stroke: currentColor !important;'), 'arrow icon inherits contrast colour');
+  assert.ok(block.includes('#composer.has-text .composer-actions .send-btn'), 'regular has-text composer matches');
+  const tail = botCss.slice(botCss.indexOf('Stage 20 phase 3'));
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(tail), 'phase 3+ CSS remains literal-free');
+});

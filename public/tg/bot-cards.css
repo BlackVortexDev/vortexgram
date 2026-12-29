@@ -1327,3 +1327,28 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
    queue while a popup is open and can never be displayed simultaneously. */
 #toast { z-index: var(--z-toast); }
 html[data-theme] body.vx-bot-pop-open #toast { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+
+/* Stage 21 item 6: the inline-mode send button stays a crisp accent disc
+   with a high-contrast arrow (never a faded or transparent circle). */
+html[data-theme][data-theme] body #conversation #composer.vx-inline-open .composer-actions,
+html[data-theme][data-theme] body #conversation #composer.has-text .composer-actions {
+  background: var(--tg-accent) !important;
+  border-color: transparent !important;
+}
+html[data-theme][data-theme] body #conversation #composer.vx-inline-open .composer-actions .send-btn,
+html[data-theme][data-theme] body #conversation #composer.has-text .composer-actions .send-btn {
+  background: var(--tg-accent) !important;
+  background-image: none !important;
+  color: var(--tg-accent-text) !important;
+  opacity: 1 !important;
+  transform: none !important;
+  pointer-events: auto !important;
+}
+html[data-theme][data-theme] body #conversation #composer.vx-inline-open .composer-actions .send-btn .icon,
+html[data-theme][data-theme] body #conversation #composer.vx-inline-open .composer-actions .send-btn svg,
+html[data-theme][data-theme] body #conversation #composer.has-text .composer-actions .send-btn .icon,
+html[data-theme][data-theme] body #conversation #composer.has-text .composer-actions .send-btn svg {
+  color: var(--tg-accent-text) !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+}
