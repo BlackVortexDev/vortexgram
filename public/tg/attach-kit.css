@@ -1,0 +1,244 @@
+/* Stage 23 · Phase 1 — attachment picker sheet, multi-select recents grid,
+   full-page drop overlay and clipboard paste affordances. Liquid Glass surfaces
+   built exclusively from theme tokens (day/night + RTL safe). */
+
+.attach-sheet-tabs {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+  scrollbar-width: none;
+}
+.attach-sheet-tabs::-webkit-scrollbar { display: none; }
+.attach-sheet-tab {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--tg-r-12) var(--tg-r-12) 0 0;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font: inherit;
+  font-size: var(--tg-fs-13);
+  font-weight: var(--tg-fw-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+  position: relative;
+  -webkit-tap-highlight-color: transparent;
+}
+.attach-sheet-tab-ic { display: inline-flex; }
+.attach-sheet-tab .icon { width: 18px; height: 18px; }
+.attach-sheet-tab.active { color: var(--primary); }
+.attach-sheet-tab.active::after {
+  content: '';
+  position: absolute;
+  inset-inline: 10px;
+  bottom: -1px;
+  height: 3px;
+  border-radius: var(--tg-r-3) var(--tg-r-3) 0 0;
+  background: var(--primary);
+}
+
+.attach-pane-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0 6px;
+}
+
+.attach-cam-row,
+.attach-pick-btn,
+.attach-med-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 54px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--tg-r-14);
+  background: var(--surface-container);
+  color: var(--on-surface);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 160ms ease, transform 160ms ease;
+}
+.attach-cam-row:active,
+.attach-pick-btn:active,
+.attach-med-action:active { background: var(--surface-container-high); transform: scale(0.985); }
+.attach-med-ic {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--primary) 13%, transparent);
+  color: var(--primary);
+}
+.attach-med-ic .icon { width: 20px; height: 20px; }
+.attach-med-tx { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.attach-med-tx b { font-size: var(--tg-fs-15); font-weight: var(--tg-fw-semibold); }
+.attach-med-tx small { font-size: var(--tg-fs-12); color: var(--on-surface-variant); }
+
+.attach-cam-row {
+  border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface-container));
+}
+
+.attach-recent-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
+  gap: 6px;
+}
+.attach-recent-tile {
+  position: relative;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--tg-r-12);
+  overflow: hidden;
+  background: var(--surface-container-highest);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.attach-recent-tile img,
+.attach-recent-tile video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+.attach-recent-tile.selected {
+  border-color: var(--primary);
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.attach-recent-badge {
+  position: absolute;
+  top: 5px;
+  inset-inline-end: 5px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: var(--tg-fs-12);
+  font-weight: var(--tg-fw-semibold);
+  box-shadow: var(--tg-glass-shadow);
+}
+
+.attach-recent-empty {
+  padding: 14px 12px;
+  border-radius: var(--tg-r-12);
+  background: var(--surface-container);
+  color: var(--on-surface-variant);
+  font-size: var(--tg-fs-13);
+  line-height: 1.8;
+  text-align: center;
+}
+
+.attach-sel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+.attach-sel-info {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--tg-fs-12);
+  color: var(--on-surface-variant);
+}
+.attach-sel-send {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font: inherit;
+  font-size: var(--tg-fs-13);
+  font-weight: var(--tg-fw-semibold);
+  cursor: pointer;
+  transition: transform 160ms ease, opacity 160ms ease;
+}
+.attach-sel-send:active { transform: scale(0.96); }
+.attach-sel-send:disabled { opacity: 0.45; cursor: default; transform: none; }
+.attach-sel-clear {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font: inherit;
+  font-size: var(--tg-fs-13);
+  cursor: pointer;
+}
+
+/* Full-page drag & drop overlay */
+.attach-drop-ov {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--surface-container) 62%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+.attach-drop-ov.open { opacity: 1; }
+.attach-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 320px;
+  padding: 28px 30px;
+  border: 2px solid var(--primary);
+  border-radius: var(--tg-r-24);
+  background: var(--surface-container);
+  color: var(--on-surface);
+  box-shadow: var(--tg-glass-shadow);
+  text-align: center;
+  transform: scale(0.94);
+  transition: transform 220ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
+}
+.attach-drop-ov.open .attach-drop-card { transform: scale(1); }
+.attach-drop-ic {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+}
+.attach-drop-ic .icon { width: 28px; height: 28px; }
+.attach-drop-card b { font-size: var(--tg-fs-15); font-weight: var(--tg-fw-semibold); }
+.attach-drop-card small { font-size: var(--tg-fs-12); color: var(--on-surface-variant); line-height: 1.7; }
+
+@media (prefers-reduced-motion: reduce) {
+  .attach-drop-ov,
+  .attach-drop-card,
+  .attach-cam-row,
+  .attach-pick-btn,
+  .attach-med-action,
+  .attach-sel-send { transition: none !important; }
+  .attach-drop-card, .attach-drop-ov.open .attach-drop-card { transform: none; }
+}

@@ -43,6 +43,8 @@
      phone got a full-width panel where the desktop got a menu pointing at the
      thing you pressed. The sheet is now opt-in and phone-only. */
   function isSheet() {
+    /* The attachment picker is a bottom sheet on tablets too (opt-in force). */
+    if (opts && opts.forceSheet) return true;
     if (window.innerWidth >= BREAKPOINT) return false;
     return !!(opts && opts.sheet);
   }

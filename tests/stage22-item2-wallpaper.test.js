@@ -81,7 +81,7 @@ function makeEnv(store) {
 }
 
 test('stage22 item 2: wallpaper stylesheet defines theme-token default, presets, solid, custom and subtle noise', () => {
-  assert.match(INDEX, /tg\/wallpaper\.css\?v=1/, 'index loads the wallpaper stylesheet');
+  assert.match(INDEX, /tg\/wallpaper\.css\?v=\d+/, 'index loads the wallpaper stylesheet');
   assert.match(CSS, /\[data-wallpaper="none"\]\s*\{[\s\S]*?--wall-image:[\s\S]*?radial-gradient/,
     'default wallpaper is a soft multicolour radial stack');
   for (const id of ['grad-ocean', 'grad-sunset', 'grad-aurora', 'grad-forest', 'pattern-dots', 'pattern-grid', 'pattern-bubbles']) {

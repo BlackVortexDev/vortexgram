@@ -58,9 +58,9 @@ test('stage16 reactions: long-press glass bar, action menu, multi-reactions, who
   // versions + CSP-safe asset wiring
   assert.ok(html.includes('tg/threads.css?v=2'), 'threads.css bumped');
   assert.ok(html.includes('threads.js?v=2'), 'threads.js bumped');
-  assert.ok(html.includes('tg/menu.js?v=8') && html.includes('tg/menu.css?v=8'), 'menu assets bumped');
+  assert.ok(html.includes('tg/menu.js?v=9') && html.includes('tg/menu.css?v=8'), 'menu assets bumped');
   assert.ok(sw.includes('/tg/threads.css?v=2') && sw.includes('/threads.js?v=2'), 'SW shell matches');
-  assert.ok(sw.includes('/tg/menu.js?v=8') && sw.includes('/tg/menu.css?v=8'), 'SW menu shell matches');
+  assert.ok(sw.includes('/tg/menu.js?v=9') && sw.includes('/tg/menu.css?v=8'), 'SW menu shell matches');
 
   // css constraints (token-only, no gradients/colour literals)
   assert.ok(!/linear-gradient|radial-gradient/.test(css), 'no gradients in threads.css');

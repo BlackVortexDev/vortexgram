@@ -6544,23 +6544,22 @@ function prepImage(f, done) {
 function uploadFileFromBlob(blob, name) { sendFileMessage(blob, name || 'paste.png'); }
 document.addEventListener('paste', (e) => {
   if (!state.room) return;
+  /* The preview dialog and the photo editor own paste while they are open. */
+  if (document.querySelector('.attach-preview-ov, .pe-ov')) return;
   const items = (e.clipboardData || e.originalEvent && e.originalEvent.clipboardData || {}).items;
   if (!items) return;
   for (const it of items) {
     if (it.kind === 'file') {
       e.preventDefault();
       const f = it.getAsFile();
-      if (f) sendFileMessage(f, f.name || 'paste.png');
+      if (f) {
+        const named = f.name ? f : new File([f], 'paste.' + ((f.type || 'image/png').split('/')[1] || 'png').split('+')[0].replace('jpeg', 'jpg'), { type: f.type || 'image/png' });
+        attachRouteFiles([named]);
+      }
       return;
     }
   }
 });
-const convEl = $('conversation');
-if (convEl) {
-  convEl.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); convEl.classList.add('drag-over'); });
-  convEl.addEventListener('dragleave', (e) => { e.preventDefault(); convEl.classList.remove('drag-over'); });
-  convEl.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); convEl.classList.remove('drag-over'); if (!state.room) return; const files = e.dataTransfer.files; if (files.length) { for (const f of files) sendFileMessage(f, f.name || 'file'); } });
-}
 
 /* ====== MEDIA TRANSFER — حلقه‌ی پیشرفت آپلود/دانلود داخل خود چت (مثل تلگرام) ====== */
 const __memCache = new Map();          // url -> blob URL (برای عدم دانلود دوباره در همان نشست)
@@ -7534,8 +7533,11 @@ function attachEmojiGridInput(grid) {
 }
 /* ATTACHMENT PICKER — Telegram-like menu + real flows */
 const ATTACH_MAX_FILES = 10;
-const ATTACH_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-const ATTACH_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime'];
+const ATTACH_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/heic', 'image/heif'];
+const ATTACH_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime', 'video/x-m4v'];
+const ATTACH_MEDIA_EXTS = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif', '.heic', '.heif', '.mp4', '.webm', '.ogv', '.mov', '.m4v'];
+const ATTACH_RECENT_MAX = 12;
+const ATTACH_RECENT_MAX_BYTES = 8 * 1024 * 1024;
 const ATTACH_AUDIO_TYPES = ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/mp4', 'audio/aac', 'audio/webm', 'audio/x-m4a', 'audio/flac', 'audio/aacp', 'audio/mp3'];
 const ATTACH_DOC_TYPES = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'text/plain', 'application/zip', 'application/x-zip-compressed', 'application/json', 'text/csv', 'application/rtf'];
 const ATTACH_DOC_EXTS = ['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.zip', '.rar', '.7z', '.csv', '.json', '.md', '.rtf'];
@@ -7576,8 +7578,9 @@ function openAttachPop() {
       ariaLabel: 'پیوست فایل',
       bodyNode: body,
       /* The gallery and the media tabs are a picker, not a menu of actions:
-         they need the full width of the phone. */
+         they need the full width of the phone (and tablet). */
       sheet: true,
+      forceSheet: true,
       onClose: function () { attachComposerLock(false); }
     });
     attachComposerLock(true);
@@ -7598,7 +7601,125 @@ function toggleAttachPop() {
   openAttachPop();
 }
 
-/* Mobile sheet body: recents/camera grid on top, one icon bar below. */
+/* Mobile bottom sheet: camera row + multi-select recents grid + tabs. */
+let _attachRecent = [];
+let _attachSheetTab = 'gallery';
+let _attachRecentLoaded = false;
+let _attachRecentLoading = null;
+
+function attachIdb(mode, fn) {
+  return new Promise((resolve) => {
+    try {
+      const r = indexedDB.open(VX_IDB, 1);
+      r.onupgradeneeded = () => { try { r.result.createObjectStore(VX_STORE); } catch (e) {} };
+      r.onerror = () => resolve(null);
+      r.onsuccess = () => {
+        try {
+          const tx = r.result.transaction(VX_STORE, mode);
+          const req = fn(tx.objectStore(VX_STORE));
+          tx.oncomplete = () => resolve(req && req.result !== undefined ? req.result : true);
+          tx.onerror = () => resolve(null);
+          tx.onabort = () => resolve(null);
+        } catch (e) { resolve(null); }
+      };
+    } catch (e) { resolve(null); }
+  });
+}
+
+function attachRecentUrl(rec) {
+  if (!rec.url && rec.blob) rec.url = URL.createObjectURL(rec.blob);
+  return rec.url;
+}
+
+function attachRecentLoad() {
+  if (_attachRecentLoaded) return Promise.resolve(true);
+  if (_attachRecentLoading) return _attachRecentLoading;
+  _attachRecentLoading = (async () => {
+    try {
+      const meta = await attachIdb('readonly', (s) => s.get('attach-recent-meta'));
+      const list = Array.isArray(meta) ? meta : [];
+      for (const m of list) {
+        if (!m || !m.id) continue;
+        const blob = await attachIdb('readonly', (s) => s.get('attach-recent:' + m.id));
+        if (blob instanceof Blob) {
+          _attachRecent.push({ id: m.id, name: m.name || 'media', type: m.type || blob.type || '', blob, url: URL.createObjectURL(blob) });
+        }
+      }
+    } catch (e) {}
+    _attachRecentLoaded = true;
+    _attachRecentLoading = null;
+    if (attachPopOpen()) attachSheetRefresh();
+    return true;
+  })();
+  return _attachRecentLoading;
+}
+
+async function attachRecentAdd(files) {
+  const added = [];
+  for (const f of Array.from(files || [])) {
+    if (!(f instanceof Blob)) continue;
+    if (f.size > ATTACH_RECENT_MAX_BYTES) continue;
+    const id = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const rec = { id, name: f.name || 'media', type: f.type || '', blob: f, url: URL.createObjectURL(f) };
+    _attachRecent.unshift(rec);
+    added.push(rec);
+  }
+  while (_attachRecent.length > ATTACH_RECENT_MAX) {
+    const old = _attachRecent.pop();
+    try { URL.revokeObjectURL(old.url); } catch (e) {}
+  }
+  const metas = _attachRecent.map((r) => ({ id: r.id, name: r.name, type: r.type }));
+  await attachIdb('readwrite', (s) => s.put(metas, 'attach-recent-meta'));
+  for (const r of _attachRecent) await attachIdb('readwrite', (s) => s.put(r.blob, 'attach-recent:' + r.id));
+  if (attachPopOpen()) attachSheetRefresh();
+  return added;
+}
+
+function attachRecentClear() {
+  _attachRecent.forEach((r) => { try { URL.revokeObjectURL(r.url); } catch (e) {} });
+  _attachRecent = [];
+  attachIdb('readwrite', (s) => s.put([], 'attach-recent-meta'));
+  if (attachPopOpen()) attachSheetRefresh();
+}
+
+function attachSheetRefresh() {
+  const pop = attachPopEl();
+  if (!pop) return;
+  const old = pop.querySelector('.vx-attach-body');
+  if (!old) return;
+  const fresh = buildAttachSheetBody();
+  old.replaceWith(fresh);
+}
+
+function attachToggleRecent(id) {
+  const i = attachSelection.indexOf(id);
+  if (i >= 0) attachSelection.splice(i, 1);
+  else {
+    if (attachSelection.length >= ATTACH_MAX_FILES) { toast('حداکثر ' + ATTACH_MAX_FILES + ' فایل در یک ارسال قابل انتخاب است.', 'error'); return; }
+    attachSelection.push(id);
+  }
+  attachSheetRefresh();
+}
+
+function attachSendSelection() {
+  const recs = attachSelection.map((id) => _attachRecent.find((r) => r.id === id)).filter(Boolean);
+  if (!recs.length) return;
+  const files = recs.map((r) => (r.blob instanceof File ? r.blob : new File([r.blob], r.name || 'media', { type: r.type || r.blob.type || 'application/octet-stream' })));
+  closeAttachPop({ keepSelection: false, noFocusReturn: true });
+  openAttachPreviewModal(files.slice(0, ATTACH_MAX_FILES), 'gallery');
+}
+
+function attachPaneAction(iconName, title, sub, type) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'attach-med-action';
+  b.dataset.type = type;
+  b.innerHTML = '<span class="attach-med-ic" aria-hidden="true">' + ic(iconName) + '</span>'
+    + '<span class="attach-med-tx"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></span>';
+  b.onclick = () => handleAttachOption(type);
+  return b;
+}
+
 function buildAttachSheetBody() {
   const barItems = [
     { label: 'گالری', type: 'gallery', icon: 'image' },
@@ -7607,37 +7728,129 @@ function buildAttachSheetBody() {
     { label: 'مخاطب', type: 'contact', icon: 'user' },
     { label: 'نظرسنجی', type: 'poll', icon: 'bar-chart-2' }
   ];
-  const thumbs = [];
-  try {
-    const room = state.rooms && state.rooms[state.room];
-    ((room && room.messages) || []).slice().reverse().some((m) => {
-      if ((m.kind === 'image' || m.kind === 'gif' || m.kind === 'video') && m.src) thumbs.push(m);
-      return thumbs.length >= 8;
-    });
-  } catch (e) {}
+  if (!_attachRecentLoaded) attachRecentLoad();
 
   const wrap = document.createElement('div');
   wrap.className = 'vx-menu-body vx-attach-body';
-  const grid = document.createElement('div');
-  grid.className = 'attach-gallery';
-  grid.setAttribute('role', 'group');
-  grid.setAttribute('aria-label', 'دوربین و رسانه‌های اخیر');
-  grid.innerHTML = '<button type="button" class="attach-gitem attach-gcam" data-type="camera" aria-label="دوربین">' + ic('camera') + '<span>دوربین</span></button>'
-    + thumbs.map((m) => '<button type="button" class="attach-gitem attach-gthumb" data-type="gallery" aria-label="ارسال رسانه">'
-      + '<img src="' + esc(m.src) + '" alt="" loading="lazy" decoding="async">'
-      + '</button>').join('');
-  const iconbar = document.createElement('div');
-  iconbar.className = 'attach-tabs attach-iconbar';
-  iconbar.setAttribute('role', 'group');
-  iconbar.setAttribute('aria-label', 'نوع پیوست');
-  iconbar.innerHTML = barItems.map((t) => '<button type="button" class="attach-tab" data-type="' + t.type + '">'
-    + '<span class="attach-tab-ic" aria-hidden="true">' + ic(t.icon) + '</span>'
-    + '<span class="attach-tab-lb">' + esc(t.label) + '</span></button>').join('');
-  wrap.appendChild(grid);
-  wrap.appendChild(iconbar);
-  wrap.querySelectorAll('[data-type]').forEach((btn) => {
-    btn.onclick = () => handleAttachOption(btn.dataset.type);
+
+  const tabs = document.createElement('div');
+  tabs.className = 'attach-sheet-tabs';
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', 'نوع پیوست');
+  tabs.innerHTML = barItems.map((t) => '<button type="button" role="tab" aria-selected="' + (t.type === _attachSheetTab ? 'true' : 'false') + '" class="attach-sheet-tab' + (t.type === _attachSheetTab ? ' active' : '') + '" data-tab="' + t.type + '">'
+    + '<span class="attach-sheet-tab-ic" aria-hidden="true">' + ic(t.icon) + '</span>'
+    + '<span>' + esc(t.label) + '</span></button>').join('');
+  tabs.querySelectorAll('[data-tab]').forEach((btn) => {
+    btn.onclick = () => { _attachSheetTab = btn.dataset.tab; attachSheetRefresh(); };
   });
+  wrap.appendChild(tabs);
+
+  const pane = document.createElement('div');
+  pane.className = 'attach-pane-body';
+  pane.setAttribute('role', 'tabpanel');
+
+  if (_attachSheetTab === 'gallery') {
+    const cam = document.createElement('button');
+    cam.type = 'button';
+    cam.className = 'attach-cam-row';
+    cam.dataset.type = 'camera';
+    cam.innerHTML = '<span class="attach-med-ic" aria-hidden="true">' + ic('camera') + '</span>'
+      + '<span class="attach-med-tx"><b>دوربین</b><small>گرفتن عکس یا ویدیو</small></span>';
+    cam.onclick = () => handleAttachOption('camera');
+    pane.appendChild(cam);
+
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.className = 'attach-pick-btn';
+    pick.id = 'attach-pick-device';
+    pick.innerHTML = '<span class="attach-med-ic" aria-hidden="true">' + ic('image') + '</span>'
+      + '<span class="attach-med-tx"><b>انتخاب از دستگاه</b><small>عکس یا ویدیو — حداکثر ' + ATTACH_MAX_FILES + ' مورد در یک آلبوم</small></span>';
+    pick.onclick = () => {
+      const inp = $('gallery-input');
+      if (inp) { inp.value = ''; inp.click(); }
+    };
+    pane.appendChild(pick);
+
+    if (_attachRecent.length) {
+      const grid = document.createElement('div');
+      grid.className = 'attach-recent-grid';
+      grid.id = 'attach-recent-grid';
+      grid.setAttribute('role', 'group');
+      grid.setAttribute('aria-label', 'رسانه‌های اخیر برای انتخاب چندتایی');
+      _attachRecent.forEach((rec) => {
+        const idx = attachSelection.indexOf(rec.id);
+        const tile = document.createElement('button');
+        tile.type = 'button';
+        tile.className = 'attach-recent-tile' + (idx >= 0 ? ' selected' : '');
+        tile.dataset.recentId = rec.id;
+        tile.setAttribute('aria-pressed', idx >= 0 ? 'true' : 'false');
+        tile.setAttribute('aria-label', (idx >= 0 ? 'رفع انتخاب ' : 'انتخاب ') + (rec.name || 'رسانه'));
+        const isVideo = /^video\//.test(rec.type || '');
+        if (isVideo) {
+          const v = document.createElement('video');
+          v.src = attachRecentUrl(rec);
+          v.muted = true; v.playsInline = true; v.preload = 'metadata';
+          tile.appendChild(v);
+        } else {
+          const img = document.createElement('img');
+          img.src = attachRecentUrl(rec);
+          img.alt = '';
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          tile.appendChild(img);
+        }
+        if (idx >= 0) {
+          const badge = document.createElement('span');
+          badge.className = 'attach-recent-badge';
+          badge.textContent = String(idx + 1);
+          tile.appendChild(badge);
+        }
+        tile.onclick = () => attachToggleRecent(rec.id);
+        grid.appendChild(tile);
+      });
+      pane.appendChild(grid);
+    } else {
+      const empty = document.createElement('div');
+      empty.className = 'attach-recent-empty';
+      empty.textContent = 'هنوز رسانه‌ای انتخاب نکرده‌اید. با «انتخاب از دستگاه» عکس یا ویدیو بردارید تا اینجا برای ارسال چندتایی بماند.';
+      pane.appendChild(empty);
+    }
+
+    const bar = document.createElement('div');
+    bar.className = 'attach-sel-bar';
+    const info = document.createElement('span');
+    info.className = 'attach-sel-info';
+    info.id = 'attach-sel-info';
+    const n = attachSelection.length;
+    info.textContent = n ? (n + ' از ' + ATTACH_MAX_FILES + ' مورد انتخاب شده') : 'برای ارسال، رسانه‌ها را انتخاب کنید';
+    bar.appendChild(info);
+    if (n) {
+      const clear = document.createElement('button');
+      clear.type = 'button';
+      clear.className = 'attach-sel-clear';
+      clear.textContent = 'پاک کردن';
+      clear.onclick = () => { attachSelection = []; attachSheetRefresh(); };
+      bar.appendChild(clear);
+    }
+    const send = document.createElement('button');
+    send.type = 'button';
+    send.className = 'attach-sel-send';
+    send.id = 'attach-sel-send';
+    send.disabled = !n;
+    send.textContent = n ? ('ارسال (' + n + ')') : 'ارسال';
+    send.onclick = attachSendSelection;
+    bar.appendChild(send);
+    pane.appendChild(bar);
+  } else if (_attachSheetTab === 'file') {
+    pane.appendChild(attachPaneAction('file', 'انتخاب فایل', 'اسناد، PDF، ZIP، متن و دیگر فایل‌ها', 'file'));
+  } else if (_attachSheetTab === 'location') {
+    pane.appendChild(attachPaneAction('map-pin', 'ارسال موقعیت مکانی', 'نقشه یا مختصات زنده', 'location'));
+  } else if (_attachSheetTab === 'contact') {
+    pane.appendChild(attachPaneAction('user', 'ارسال مخاطب', 'کارت تماس یکی از مخاطبان', 'contact'));
+  } else if (_attachSheetTab === 'poll') {
+    pane.appendChild(attachPaneAction('bar-chart-2', 'ساخت نظرسنجی', 'پرسش و چند گزینه برای رأی‌گیری', 'poll'));
+  }
+  wrap.appendChild(pane);
   applyIcons(wrap);
   return wrap;
 }
@@ -7677,13 +7890,56 @@ async function createPollComposer() {
   toast('نظرسنجی ارسال شد');
 }
 
-function validateAttachFile(f, type) {
+/* ---------- magic-byte validation, formats, HEIC, size cap ---------- */
+async function sniffMediaKind(file) {
+  try {
+    const buf = new Uint8Array(await file.slice(0, 32).arrayBuffer());
+    if (buf.length < 4) return null;
+    const ascii = (a, b) => { let s = ''; for (let i = a; i < b && i < buf.length; i++) s += String.fromCharCode(buf[i]); return s; };
+    if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return 'jpeg';
+    if (buf[0] === 0x89 && ascii(1, 4) === 'PNG') return 'png';
+    if (ascii(0, 4) === 'GIF8') return 'gif';
+    if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp';
+    if (ascii(4, 8) === 'ftyp') {
+      const brand = ascii(8, 12);
+      if (/^(avif|avis)$/.test(brand)) return 'avif';
+      if (/^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)$/.test(brand)) return 'heic';
+      if (brand === 'qt  ') return 'mov';
+      return 'mp4';
+    }
+    if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) return 'webm';
+    if (ascii(0, 4) === 'OggS') return 'ogg';
+  } catch (e) {}
+  return null;
+}
+
+const ATTACH_SNIFF_IMAGE = ['jpeg', 'png', 'gif', 'webp', 'avif', 'heic'];
+const ATTACH_SNIFF_VIDEO = ['mp4', 'mov', 'webm', 'ogg'];
+
+function attachExtOf(name) {
+  return ((String(name || '').toLowerCase().match(/\.[^.]+$/) || [''])[0]);
+}
+
+async function validateAttachFile(f, type) {
   const mime = (f.type || '').toLowerCase();
-  const ext = ((f.name || '').toLowerCase().match(/\.[^.]+$/) || [''])[0];
+  const name = f.name || 'بدون نام';
+  const ext = attachExtOf(name);
   const limit = attachUploadLimitBytes();
-  if (f.size > limit) return 'فایل «' + (f.name || 'بدون نام') + '» بیش از حد مجاز است (حداکثر ' + Math.round(limit / (1024 * 1024)) + ' مگابایت).';
+  if (f.size > limit) return 'فایل «' + name + '» بیش از حد مجاز است (حداکثر ' + Math.round(limit / (1024 * 1024)) + ' مگابایت).';
+  if (!f.size) return 'فایل «' + name + '» خالی است.';
   if (type === 'gallery') {
-    if (!ATTACH_IMAGE_TYPES.includes(mime) && !ATTACH_VIDEO_TYPES.includes(mime)) return 'نوع فایل برای گالری مجاز نیست: ' + (f.name || '');
+    const isImageMime = ATTACH_IMAGE_TYPES.includes(mime) || mime === 'image/jpg';
+    const isVideoMime = ATTACH_VIDEO_TYPES.includes(mime);
+    const mediaExt = ATTACH_MEDIA_EXTS.includes(ext);
+    if (!isImageMime && !isVideoMime && !mediaExt) return 'نوع فایل برای گالری مجاز نیست: ' + name;
+    const kind = await sniffMediaKind(f);
+    const okImage = ATTACH_SNIFF_IMAGE.includes(kind);
+    const okVideo = ATTACH_SNIFF_VIDEO.includes(kind);
+    if (!okImage && !okVideo) return 'فایل تصویر یا ویدیوی معتبر نیست: ' + name;
+    if (isImageMime && !okImage) return 'محتوای فایل با نوع تصویری که ادعا می‌کند هم‌خوانی ندارد: ' + name;
+    if (isVideoMime && !okVideo) return 'محتوای فایل با نوع ویدیویی که ادعا می‌کند هم‌خوانی ندارد: ' + name;
+    if ((kind === 'jpeg' || kind === 'png') && ext && !/\.(jpe?g|png)$/.test(ext) && !isImageMime) return 'پسوند فایل با محتوای آن هم‌خوانی ندارد: ' + name;
+    if ((kind === 'mp4' || kind === 'mov' || kind === 'webm' || kind === 'ogg') && ext && !/\.(mp4|m4v|mov|webm|ogv|ogg)$/.test(ext) && !isVideoMime) return 'پسوند فایل با محتوای ویدیو هم‌خوانی ندارد: ' + name;
   } else if (type === 'music') {
     if (!ATTACH_AUDIO_TYPES.includes(mime) && !mime.startsWith('audio/')) return 'نوع فایل صوتی مجاز نیست: ' + (f.name || '');
   } else if (type === 'file') {
@@ -7692,17 +7948,62 @@ function validateAttachFile(f, type) {
   return null;
 }
 
-function handleAttachFiles(files, type) {
-  if (!files || !files.length) return;
-  const valid = [];
-  for (const f of files) {
-    const err = validateAttachFile(f, type);
+/* Browsers without native HEIC decoding cannot display these; try decode once
+   and otherwise fall back to sending the untouched file as a document. */
+async function convertHeicToJpeg(file) {
+  let url = null;
+  try {
+    url = URL.createObjectURL(file);
+    const img = typeof Image !== 'undefined' ? new Image() : null;
+    if (img) {
+      await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('decode')); img.src = url; });
+      const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      if (w && h) {
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0);
+        const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.9));
+        if (blob) return new File([blob], String(file.name || 'image').replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+      }
+    }
+    if (typeof createImageBitmap === 'function') {
+      const bmp = await createImageBitmap(file);
+      const cv = document.createElement('canvas'); cv.width = bmp.width; cv.height = bmp.height;
+      cv.getContext('2d').drawImage(bmp, 0, 0);
+      try { bmp.close(); } catch (e) {}
+      const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.9));
+      if (blob) return new File([blob], String(file.name || 'image').replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+    }
+  } catch (e) {}
+  finally { if (url) { try { URL.revokeObjectURL(url); } catch (e) {} } }
+  return null;
+}
+
+async function handleAttachFiles(files, type) {
+  files = Array.from(files || []);
+  if (!files.length) return;
+  const valid = [], asFiles = [];
+  for (let f of files) {
+    const err = await validateAttachFile(f, type);
     if (err) { toast(err, 'error'); continue; }
+    if (type === 'gallery') {
+      const kind = await sniffMediaKind(f);
+      if (kind === 'heic') {
+        const conv = await convertHeicToJpeg(f);
+        if (conv) f = conv;
+        else {
+          asFiles.push(f);
+          toast('این مرورگر HEIC را رمزگشایی نمی‌کند؛ «' + (f.name || 'فایل') + '» به‌صورت فایل ارسال می‌شود.', 'info');
+          continue;
+        }
+      }
+    }
     valid.push(f);
   }
+  if (asFiles.length) asFiles.forEach((f) => sendFileMessage(f, f.name || 'file', { asFile: true }));
   if (!valid.length) return;
   if (type === 'gallery') {
-    openAttachPreviewModal(valid, 'gallery');
+    if (valid.length > ATTACH_MAX_FILES) toast('فقط ' + ATTACH_MAX_FILES + ' مورد اول برای آلبوم انتخاب شد.', 'info');
+    openAttachPreviewModal(valid.slice(0, ATTACH_MAX_FILES), 'gallery');
     return;
   }
   if (type === 'music') {
@@ -7713,6 +8014,135 @@ function handleAttachFiles(files, type) {
   if (valid.length === 1) sendFileMessage(valid[0], valid[0].name || 'file', { asFile: true });
   else valid.forEach((f) => sendFileMessage(f, f.name || 'file', { asFile: true }));
 }
+
+/* ---------- routing, full-page drag & drop, clipboard paste ---------- */
+function attachIsMediaNameOrType(f) {
+  const mime = (f.type || '').toLowerCase();
+  return ATTACH_IMAGE_TYPES.includes(mime) || ATTACH_VIDEO_TYPES.includes(mime) || mime === 'image/jpg' || ATTACH_MEDIA_EXTS.includes(attachExtOf(f.name));
+}
+
+async function attachRouteFiles(files) {
+  const list = Array.from(files || []).filter(Boolean);
+  if (!list.length) return;
+  const media = [], docs = [];
+  for (const f of list) {
+    const kind = await sniffMediaKind(f);
+    const mediaKind = ATTACH_SNIFF_IMAGE.includes(kind) || ATTACH_SNIFF_VIDEO.includes(kind);
+    if (mediaKind || attachIsMediaNameOrType(f)) media.push(f); else docs.push(f);
+  }
+  if (media.length) await handleAttachFiles(media.slice(0, ATTACH_MAX_FILES), 'gallery');
+  if (docs.length) await handleAttachFiles(docs, 'file');
+}
+
+let _attachDragDepth = 0;
+function attachDropOverlay() {
+  let ov = document.getElementById('attach-drop-ov');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'attach-drop-ov';
+    ov.className = 'attach-drop-ov';
+    ov.setAttribute('aria-hidden', 'true');
+    ov.innerHTML = '<div class="attach-drop-card"><span class="attach-drop-ic" aria-hidden="true">' + ic('upload') + '</span>'
+      + '<b>برای ارسال رها کنید</b><small>عکس، ویدیو یا فایل — حداکثر ' + ATTACH_MAX_FILES + ' رسانه در یک آلبوم</small></div>';
+    document.body.appendChild(ov);
+    applyIcons(ov);
+  }
+  return ov;
+}
+function attachDragShow(on) {
+  const ov = attachDropOverlay();
+  ov.classList.toggle('open', !!on);
+  ov.setAttribute('aria-hidden', on ? 'false' : 'true');
+}
+function attachHasFiles(e) {
+  const dt = e.dataTransfer;
+  if (!dt) return false;
+  const types = dt.types || [];
+  for (let i = 0; i < types.length; i++) if (types[i] === 'Files') return true;
+  return false;
+}
+
+window.addEventListener('dragenter', (e) => {
+  if (!attachHasFiles(e) || !state.room) return;
+  if (document.querySelector('.attach-preview-ov')) return;
+  _attachDragDepth++;
+  attachDragShow(true);
+});
+window.addEventListener('dragover', (e) => {
+  if (!attachHasFiles(e) || !state.room) return;
+  if (document.querySelector('.attach-preview-ov')) return;
+  e.preventDefault();
+  try { e.dataTransfer.dropEffect = 'copy'; } catch (err) {}
+});
+window.addEventListener('dragleave', (e) => {
+  if (!attachHasFiles(e)) return;
+  _attachDragDepth = Math.max(0, _attachDragDepth - 1);
+  if (!_attachDragDepth && !document.querySelector('.attach-preview-ov')) attachDragShow(false);
+});
+window.addEventListener('drop', (e) => {
+  _attachDragDepth = 0;
+  if (!document.querySelector('.attach-preview-ov')) attachDragShow(false);
+  if (e.defaultPrevented) return;
+  if (!attachHasFiles(e) || !state.room) return;
+  e.preventDefault();
+  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  if (files.length) attachRouteFiles(files);
+});
+
+async function vxPasteFromClipboard() {
+  if (!state.room) return;
+  if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+    toast('مرورگر شما اجازه خواندن تصویر از کلیپ‌بورد را نمی‌دهد؛ از Ctrl+V استفاده کنید.', 'info');
+    return;
+  }
+  try {
+    const items = await navigator.clipboard.read();
+    const files = [];
+    for (const it of items) {
+      for (const t of (it.types || [])) {
+        if (/^(image|video)\//.test(t)) {
+          const blob = await it.getType(t);
+          const ext = (t.split('/')[1] || 'bin').split('+')[0].replace('jpeg', 'jpg');
+          files.push(new File([blob], 'clipboard.' + ext, { type: t }));
+          break;
+        }
+      }
+    }
+    if (files.length) { await attachRouteFiles(files); return; }
+    if (navigator.clipboard.readText) {
+      const text = await navigator.clipboard.readText();
+      if (text && text.trim()) {
+        const ta = $('composer-input');
+        if (ta) { ta.value += text; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+        return;
+      }
+    }
+    toast('چیزی برای چسباندن در کلیپ‌بورد نیست', 'info');
+  } catch (e) {
+    toast('دسترسی به کلیپ‌بورد داده نشد', 'error');
+  }
+}
+
+(function initAttachLongPressPaste() {
+  const ta = $('composer-input');
+  if (!ta) return;
+  let lpTimer = null, lpStart = null, lpFired = false;
+  const cancelLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } lpStart = null; };
+  ta.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    if (ta.value.trim()) return;
+    lpStart = { x: e.clientX, y: e.clientY };
+    lpFired = false;
+    lpTimer = setTimeout(() => { lpTimer = null; lpFired = true; vxPasteFromClipboard(); }, 620);
+  });
+  ta.addEventListener('pointermove', (e) => {
+    if (!lpStart) return;
+    if (Math.abs(e.clientX - lpStart.x) > 8 || Math.abs(e.clientY - lpStart.y) > 8) cancelLp();
+  });
+  ta.addEventListener('pointerup', cancelLp);
+  ta.addEventListener('pointercancel', cancelLp);
+  ta.addEventListener('contextmenu', (e) => { if (lpFired) { e.preventDefault(); lpFired = false; } });
+})();
 
 /* -------- gallery preview modal (caption, remove, compress, progress, cancel) -------- */
 function openAttachPreviewModal(files, mode) {
@@ -8575,7 +9005,22 @@ document.addEventListener('click', (e) => {
   });
   if (!$('gallery-input')) {
     const gi = document.createElement('input'); gi.type='file'; gi.id='gallery-input'; gi.className='hidden'; gi.accept='image/*,video/*'; gi.multiple=true;
-    gi.onchange = (e) => { handleAttachFiles(e.target.files, 'gallery'); };
+    gi.onchange = (e) => {
+      const picked = Array.from(e.target.files || []);
+      e.target.value = '';
+      if (!picked.length) return;
+      if (attachPopOpen() && state.room) {
+        attachRecentAdd(picked).then((added) => {
+          for (const rec of added) {
+            if (attachSelection.length >= ATTACH_MAX_FILES) { toast('حداکثر ' + ATTACH_MAX_FILES + ' مورد قابل انتخاب است.', 'info'); break; }
+            if (!attachSelection.includes(rec.id)) attachSelection.push(rec.id);
+          }
+          if (attachPopOpen()) attachSheetRefresh();
+        });
+        return;
+      }
+      handleAttachFiles(picked, 'gallery');
+    };
     document.body.appendChild(gi);
   }
   if (!$('music-input')) {
