@@ -155,6 +155,34 @@
     while (el.firstChild) el.removeChild(el.firstChild);
   }
 
+  /* Stage 21 item 4: isolate LTR tokens inside RTL titles/descriptions. */
+  function appendBidiText(parent, text) {
+    var str = String(text == null ? '' : text);
+    if (!str) return;
+    var re = /(^|[\s([{"'\u00ab])(https?:\/\/[^\s<>"']+|\/(?:[A-Za-z][A-Za-z0-9_]{0,31})(?:@[A-Za-z0-9_]{3,32})?(?=$|[\s.,!?;:)\]}\u00bb"'])|@[A-Za-z][A-Za-z0-9_]{2,31})/g;
+    var last = 0;
+    var m;
+    while ((m = re.exec(str))) {
+      var tok = m[2];
+      var tokStart = m.index + m[1].length;
+      var tokEnd = m.index + m[0].length;
+      if (tok.charAt(0) === 'h') {
+        var trimmed = tok.replace(/[.,!?;:]+$/, '');
+        tokEnd -= tok.length - trimmed.length;
+        tok = trimmed;
+      }
+      if (!tok) continue;
+      if (tokStart > last) parent.appendChild(document.createTextNode(str.slice(last, tokStart)));
+      var bdi = document.createElement('bdi');
+      bdi.className = 'vxf-bidi';
+      bdi.setAttribute('dir', 'ltr');
+      bdi.textContent = tok;
+      parent.appendChild(bdi);
+      last = tokEnd;
+    }
+    if (last < str.length) parent.appendChild(document.createTextNode(str.slice(last)));
+  }
+
   function showPop() {
     if (!mount() || !popEl) return;
     headTitle();
@@ -243,12 +271,14 @@
       info.className = 'inline-info';
       var t = document.createElement('span');
       t.className = 'inline-title';
-      t.textContent = r.title || '';
+      t.setAttribute('dir', 'auto');
+      appendBidiText(t, r.title || '');
       info.appendChild(t);
       if (r.description) {
         var d = document.createElement('span');
         d.className = 'inline-desc';
-        d.textContent = r.description;
+        d.setAttribute('dir', 'auto');
+        appendBidiText(d, r.description);
         info.appendChild(d);
       }
       row.appendChild(thumb);

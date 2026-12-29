@@ -1300,3 +1300,13 @@ html[data-theme] .composer .composer-field #inline-pop.hidden,
 @media (prefers-reduced-motion: reduce) {
   .vxf-copy, .vxf-spoiler, .vxf-spoiler-body, .inline-item { transition: none !important; }
 }
+
+
+/* Stage 21 item 4: bidi isolation for LTR tokens inside RTL bubbles/palette. */
+.vxf-bidi, .vx-bidi { unicode-bidi: isolate; }
+.vxf-bidi[dir="ltr"], .vx-bidi[dir="ltr"] { direction: ltr; }
+.vxf-mention, .vx-bidi-mention { color: var(--tg-accent); font-weight: 600; }
+.vxf-cmd, .vx-bidi-cmd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.vxf-link > bdi { unicode-bidi: isolate; }
+#mention-pop .mention-sub bdi, #mention-pop .mention-name bdi { unicode-bidi: isolate; }
+.inline-title bdi, .inline-desc bdi { unicode-bidi: isolate; }

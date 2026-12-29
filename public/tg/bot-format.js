@@ -34,13 +34,43 @@
     return el;
   }
 
+  /* Stage 21 item 4: LTR tokens inside RTL bubbles (commands, @usernames,
+     URLs) are wrapped in <bdi dir="ltr"> so bidi ordering never flips them. */
+  function appendIsolatedText(parent, str) {
+    var text = String(str == null ? '' : str);
+    if (!text) return;
+    var re = /(^|[\s([{"'\u00ab])(https?:\/\/[^\s<>"']+|\/(?:[A-Za-z][A-Za-z0-9_]{0,31})(?:@[A-Za-z0-9_]{3,32})?(?=$|[\s.,!?;:)\]}\u00bb"'])|@[A-Za-z][A-Za-z0-9_]{2,31})/g;
+    var last = 0;
+    var m;
+    while ((m = re.exec(text))) {
+      var tok = m[2];
+      var tokStart = m.index + m[1].length;
+      var tokEnd = m.index + m[0].length;
+      if (tok.charAt(0) === 'h') {
+        var trimmed = tok.replace(/[.,!?;:]+$/, '');
+        tokEnd -= tok.length - trimmed.length;
+        tok = trimmed;
+      }
+      if (!tok) continue;
+      if (tokStart > last) parent.appendChild(document.createTextNode(text.slice(last, tokStart)));
+      var prefix = tok.charAt(0);
+      var cls = prefix === '@' ? 'vxf-bidi vxf-mention' : (prefix === '/' ? 'vxf-bidi vxf-cmd' : 'vxf-bidi vxf-url');
+      var bdi = makeEl('bdi', cls);
+      bdi.setAttribute('dir', 'ltr');
+      bdi.textContent = tok;
+      parent.appendChild(bdi);
+      last = tokEnd;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+
   function appendTextBreaks(parent, str) {
     var text = String(str == null ? '' : str);
     if (!text) return;
     var parts = text.split('\n');
     for (var i = 0; i < parts.length; i++) {
       if (i) parent.appendChild(document.createElement('br'));
-      if (parts[i]) parent.appendChild(document.createTextNode(parts[i]));
+      if (parts[i]) appendIsolatedText(parent, parts[i]);
     }
   }
 
@@ -167,7 +197,10 @@
     pre.setAttribute('dir', 'ltr');
     pre.setAttribute('tabindex', '0');
     var code = document.createElement('code');
-    code.textContent = codeText;
+    var preBdi = makeEl('bdi', 'vxf-bidi');
+    preBdi.setAttribute('dir', 'ltr');
+    preBdi.textContent = codeText;
+    code.appendChild(preBdi);
     pre.appendChild(code);
     wrap.appendChild(head);
     wrap.appendChild(pre);
@@ -198,7 +231,10 @@
     if (type === 'code') {
       var code = makeEl('code', 'vxf-code');
       code.setAttribute('dir', 'ltr');
-      code.textContent = rawText(text, start, end);
+      var codeBdi = makeEl('bdi', 'vxf-bidi');
+      codeBdi.setAttribute('dir', 'ltr');
+      codeBdi.textContent = rawText(text, start, end);
+      code.appendChild(codeBdi);
       parent.appendChild(code);
       return;
     }
@@ -222,7 +258,10 @@
         a.href = safe;
         a.target = '_blank';
         a.rel = 'noopener noreferrer nofollow';
-        renderSlice(a, text, nested, start, end);
+        var linkBdi = makeEl('bdi', 'vxf-bidi');
+        linkBdi.setAttribute('dir', 'auto');
+        renderSlice(linkBdi, text, nested, start, end);
+        a.appendChild(linkBdi);
         a.addEventListener('click', function (ev) { ev.stopPropagation(); });
         parent.appendChild(a);
         return;
@@ -290,6 +329,15 @@
     return el;
   }
 
+  function plain(el, text) {
+    if (!el) return el;
+    el.classList.add('vxf-root');
+    el.setAttribute('dir', 'auto');
+    while (el.firstChild) el.removeChild(el.firstChild);
+    appendTextBreaks(el, String(text == null ? '' : text));
+    return el;
+  }
+
   function apply(el, m) {
     if (!el || !m) return el;
     return render(el, m.content || '', Array.isArray(m.entities) ? m.entities : []);
@@ -302,6 +350,7 @@
   window.VXBotFormat = {
     render: render,
     fragment: fragment,
+    plain: plain,
     apply: apply,
     hasEntities: hasEntities,
     isSafeUrl: isSafeUrl

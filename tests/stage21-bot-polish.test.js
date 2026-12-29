@@ -175,3 +175,71 @@ test('stage21 item3: photos and albums auto-load with auth, Persian size, blur-u
   assert.ok(mediaCss.includes('@media (prefers-reduced-motion: reduce)'), 'reduced motion honoured');
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(mediaCss), 'new CSS is token-only');
 });
+
+/* --------------------------------------------------------------------- */
+/* Item 4 — bidi isolation for commands, usernames, links and code       */
+/* --------------------------------------------------------------------- */
+
+test('stage21 item4: commands, usernames, links and code are bidi-isolated in bubbles, composer and palette', () => {
+  const app = read('public/app.js');
+  const fmt = read('public/tg/bot-format.js');
+  const inline = read('public/tg/bot-inline-mode.js');
+  const html = read('public/index.html');
+  const css = read('public/style.css');
+  const botCss = read('public/tg/bot-cards.css');
+  const sanitize = require('../public/sanitize.js');
+
+  // app.js formatText isolates tokens in normal user bubbles.
+  assert.ok(/function bidiIsolateText\(/.test(app), 'bidi text helper exists');
+  assert.ok(/function bidiIsolateHtml\(/.test(app), 'bidi html helper exists');
+  const format = blockBetween(app, 'function formatText(t)', 'window.copyCodeBlock');
+  assert.ok(format.includes('return bidiIsolateHtml(html);'), 'formatText isolates rendered bubble HTML');
+  const bidiSrc = blockBetween(app, '/* Stage 21 item 4:', '/* MARKDOWN TEXT FORMATTING');
+  const bidi = new Function(bidiSrc + '\nreturn { bidiIsolateText, bidiIsolateHtml };')();
+  const out = bidi.bidiIsolateHtml(sanitize.formatText('سلام /start @demo_bot https://example.com/a?b=1 و `npm test`'));
+  assert.ok(out.includes('<bdi dir="ltr" class="vx-bidi">/start</bdi>'), 'command isolated LTR');
+  assert.ok(out.includes('<bdi dir="ltr" class="vx-bidi vx-bidi-mention">@demo_bot</bdi>'), 'username isolated LTR');
+  assert.ok(out.includes('<bdi dir="ltr" class="vx-bidi">https://example.com/a?b=1</bdi>'), 'URL isolated LTR');
+  assert.ok(out.includes('<code dir="ltr"><bdi dir="ltr">npm test</bdi></code>'), 'inline code isolated LTR');
+  const linked = bidi.bidiIsolateHtml(sanitize.formatText('[Example](https://example.com/x)'));
+  assert.ok(/<a\b[^>]*><bdi dir="auto">Example<\/bdi><\/a>/.test(linked), 'link label isolated with bdi dir=auto');
+  assert.ok(!bidi.bidiIsolateText('a/b').includes('<bdi'), 'slash inside words is not treated as a command');
+  const block = bidi.bidiIsolateHtml('<div class="code-block"><code>const x = 1;</code></div>');
+  assert.ok(block.includes('<code dir="ltr"><bdi dir="ltr">const x = 1;</bdi></code>'), 'code blocks stay LTR isolated');
+  assert.ok(block.includes('<div class="code-block">'), 'surrounding markup preserved');
+
+  // VXBotFormat DOM renderer isolates tokens without markup strings.
+  assert.ok(fmt.includes('function appendIsolatedText('), 'DOM token isolator exists');
+  assert.ok(fmt.includes("bdi.setAttribute('dir', 'ltr');"), 'tokens get dir=ltr');
+  assert.ok(fmt.includes("linkBdi.setAttribute('dir', 'auto')"), 'link labels get bdi dir=auto');
+  assert.ok(fmt.includes("codeBdi.setAttribute('dir', 'ltr')"), 'inline code gets bdi dir=ltr');
+  assert.ok(fmt.includes("preBdi.setAttribute('dir', 'ltr')"), 'code blocks get bdi dir=ltr');
+  assert.ok(fmt.includes('function plain(') && fmt.includes('plain: plain'), 'plain DOM renderer exported');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML/.test(fmt.replace(/\/\*[\s\S]*?\*\//g, '')), 'bot-format remains DOM-only');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML/.test(inline.replace(/\/\*[\s\S]*?\*\//g, '')), 'inline popup remains DOM-only');
+  assert.ok(inline.includes('function appendBidiText(') && inline.includes("bdi.setAttribute('dir', 'ltr')"), 'inline rows isolate tokens');
+
+  // Plain captions use the DOM isolator too.
+  const cap = blockBetween(app, 'function _renderCaptionNode(el, m)', 'function _captionAbove');
+  assert.ok(cap.includes('window.VXBotFormat.plain(el, txt)'), 'plain captions isolate tokens');
+
+  // Composer textarea uses auto base direction + plaintext bidi algorithm.
+  assert.ok(/<textarea id="composer-input"[^>]*\bdir="auto"/.test(html), 'composer textarea dir=auto');
+  assert.ok(/\.composer textarea\{[^}]*unicode-bidi:plaintext/.test(css), 'composer textarea uses plaintext bidi');
+
+  // Command palette + mention popover rows isolate tokens.
+  const cmdPop = blockBetween(app, 'function renderCommandPop(entries, isGroup)', 'function insertCommand(');
+  assert.ok(cmdPop.includes('<bdi dir="ltr">/${esc(e.name)}</bdi>'), 'command token isolated');
+  assert.ok(cmdPop.includes('<bdi dir="auto">${esc(e.desc)}</bdi>'), 'description isolated');
+  assert.ok(cmdPop.includes('<bdi dir="ltr">@${esc(e.username)}</bdi>'), 'group bot username isolated');
+  const mentionPop = blockBetween(app, 'function renderMentionPop(users)', 'function hideMentionPop(');
+  assert.ok(mentionPop.includes('<bdi dir="ltr">@${esc(u.username)}</bdi>'), 'mention username isolated');
+
+  // CSS isolation rules live after the phase 3 marker and stay literal-free.
+  const phase3Start = botCss.indexOf('Stage 20 phase 3');
+  assert.ok(phase3Start > 0, 'phase 3 marker present');
+  const tail = botCss.slice(phase3Start);
+  assert.ok(tail.includes('.vxf-bidi, .vx-bidi { unicode-bidi: isolate; }'), 'isolation CSS present');
+  assert.ok(tail.includes('.vxf-bidi[dir="ltr"]'), 'LTR direction CSS present');
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(tail), 'CSS after phase 3 marker remains token-only');
+});

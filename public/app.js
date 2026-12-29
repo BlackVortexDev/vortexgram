@@ -4961,7 +4961,11 @@ function _renderCaptionNode(el, m) {
     window.VXBotFormat.render(el, m.content || '', m.entities);
     return el;
   }
-  el.textContent = (m && m.content) || '';
+  const txt = (m && m.content) || '';
+  if (window.VXBotFormat && typeof window.VXBotFormat.plain === 'function') {
+    return window.VXBotFormat.plain(el, txt);
+  }
+  el.textContent = txt;
   return el;
 }
 function _captionAbove(b, m, el) {
@@ -4995,6 +4999,63 @@ function bodyEl(m) {
   if (m.edited || m.editedAt) { const t = document.createElement('span'); t.className = 'msg-edited'; t.textContent = ' (ویرایش شد)'; b.appendChild(t); }
   return b;
 }
+/* Stage 21 item 4: isolate LTR tokens (commands, @usernames, URLs, links,
+   code) inside RTL bubbles so mixed Persian/English text never reverses them. */
+function bidiIsolateText(text) {
+  if (!text) return '';
+  const re = /(^|[\s([{"'«])(\/[A-Za-z][A-Za-z0-9_]{0,31}(?:@[A-Za-z0-9_]{3,32})?(?=$|[\s.,!?;:)\]}»"'<])|@[A-Za-z][A-Za-z0-9_]{2,31}|https?:\/\/[^\s<]+)/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(text))) {
+    let tok = m[2];
+    const tokStart = m.index + m[1].length;
+    let tokEnd = m.index + m[0].length;
+    if (tok.indexOf('http') === 0) {
+      const trimmed = tok.replace(/[.,!?;:]+$/, '');
+      tokEnd -= tok.length - trimmed.length;
+      tok = trimmed;
+    }
+    if (!tok) continue;
+    out += text.slice(last, tokStart);
+    const cls = tok.charAt(0) === '@' ? 'vx-bidi vx-bidi-mention' : 'vx-bidi';
+    out += '<bdi dir="ltr" class="' + cls + '">' + tok + '</bdi>';
+    last = tokEnd;
+  }
+  out += text.slice(last);
+  return out;
+}
+function bidiIsolateHtml(html) {
+  if (!html) return '';
+  const keep = [];
+  const ph = (s) => { keep.push(s); return '\u0001VXB' + (keep.length - 1) + '\u0002'; };
+  let out = String(html);
+  // Links: isolate the link label from the RTL sentence around it.
+  out = out.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, (m) => {
+    if (/<bdi\b/i.test(m)) return ph(m);
+    const openEnd = m.indexOf('>') + 1;
+    const closeAt = m.lastIndexOf('</a>');
+    if (openEnd <= 0 || closeAt < openEnd) return ph(m);
+    return ph(m.slice(0, openEnd) + '<bdi dir="auto">' + m.slice(openEnd, closeAt) + '</bdi>' + m.slice(closeAt));
+  });
+  // Code: always LTR, isolated.
+  out = out.replace(/<code\b([^>]*)>([\s\S]*?)<\/code>/gi, (m, attrs, inner) => {
+    if (/<bdi\b/i.test(inner)) return ph(m);
+    const a = /\bdir\s*=/i.test(attrs) ? attrs : attrs + ' dir="ltr"';
+    return ph('<code' + a + '><bdi dir="ltr">' + inner + '</bdi></code>');
+  });
+  out = out.replace(/<pre\b([^>]*)>([\s\S]*?)<\/pre>/gi, (m, attrs, inner) => {
+    if (/\bdir\s*=/i.test(attrs)) return ph(m);
+    return ph('<pre' + attrs + ' dir="ltr">' + inner + '</pre>');
+  });
+  // Remaining plain text segments: wrap URLs, /commands and @usernames.
+  const parts = out.split(/(<[^>]+>)/g);
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 2 === 1 || !parts[i]) continue;
+    parts[i] = bidiIsolateText(parts[i]);
+  }
+  out = parts.join('');
+  out = out.replace(/\u0001VXB(\d+)\u0002/g, (m, i) => keep[Number(i)] || '');
+  return out;
+}
 /* MARKDOWN TEXT FORMATTING (inline: bold, italic, code, strikethrough, links, mentions) */
 function formatText(t) {
   if (!t) return '';
@@ -5016,7 +5077,7 @@ function formatText(t) {
       if (typeof lucide !== 'undefined') lucide.createIcons({ nodes: [i] });
     });
   }, 0);
-  return html;
+  return bidiIsolateHtml(html);
 }
 
 window.copyCodeBlock = function(btn) {
@@ -6298,8 +6359,8 @@ function renderMentionPop(users) {
   pop.innerHTML = users.slice(0, 10).map((u, i) => `
     <div class="mention-item" data-idx="${i}" data-user="${esc(u.username)}">
       ${avatarEl(u, 'xs').outerHTML}
-      <div class="mention-name">${esc(u.displayName || u.username)}</div>
-      <div class="mention-sub">@${esc(u.username)}</div>
+      <div class="mention-name"><bdi dir="auto">${esc(u.displayName || u.username)}</bdi></div>
+      <div class="mention-sub" dir="ltr"><bdi dir="ltr">@${esc(u.username)}</bdi></div>
     </div>
   `).join('');
   pop.querySelectorAll('.mention-item').forEach(el => {
@@ -6331,10 +6392,13 @@ function renderCommandPop(entries, isGroup) {
   const pop = $('mention-pop');
   pop.innerHTML = entries.slice(0, 12).map((e, i) => {
     const ins = '/' + e.name + (isGroup && e.username ? '@' + e.username : '');
+    const sub = e.desc
+      ? `<bdi dir="auto">${esc(e.desc)}</bdi>`
+      : (isGroup && e.username ? `<bdi dir="ltr">@${esc(e.username)}</bdi>` : '');
     return `<div class="mention-item vx-cmd-item" role="button" data-idx="${i}" data-cmd="${esc(e.name)}" data-ins="${esc(ins)}" data-bot="${esc(e.username)}">
       <div class="mention-av vx-cmd-av" aria-hidden="true">/</div>
-      <div class="mention-name" dir="ltr">/${esc(e.name)}</div>
-      <div class="mention-sub">${esc(e.desc || (isGroup && e.username ? '@' + e.username : ''))}</div>
+      <div class="mention-name" dir="ltr"><bdi dir="ltr">/${esc(e.name)}</bdi></div>
+      <div class="mention-sub">${sub}</div>
     </div>`;
   }).join('');
   pop.querySelectorAll('.mention-item').forEach((el) => {
