@@ -5223,9 +5223,7 @@ function albumEl(m) {
       item.appendChild(im);
     } else {
       const im = document.createElement('img'); im.loading = 'lazy'; im.alt = '';
-      attachImageTransfer(item, im, url);
-      warmMedia(url);
-      im.onclick = () => { if (im.src) openViewer(im.src, 'image', url); };
+      attachImageTransfer(item, im, url, { size: Number(item.dataset.size || 0) });
       item.appendChild(im);
     }
     d.appendChild(item);
@@ -6475,9 +6473,9 @@ async function vxIdbGet(url){
 // دانلود و ذخیره‌ی مستقیم از آپلود (برای پیش‌بارگذاری عکس‌ها در پس‌زمینه)
 async function vxIdbPutFromUrl(url){
   try{
-    const res = await fetch(url, { cache: 'force-cache' });
+    const res = await mediaFetch(url, { cache: 'force-cache' });
     if (!res.ok) return;
-    const blob = await res.blob();
+    const blob = mediaBlobWithType(await res.blob(), url);
     const db = await vxIdb(); const tx = db.transaction(VX_STORE, 'readwrite'); tx.objectStore(VX_STORE).put(blob, url);
     await new Promise((r) => { tx.oncomplete = r; tx.onerror = r; tx.onabort = r; });
   }catch(e){}
@@ -6725,12 +6723,55 @@ function fmtBytes(n) {
   if (x < 1024 * 1024) return faNum((x / 1024).toFixed(1)) + ' مگابایت';
   return faNum((x / 1024 / 1024).toFixed(1)) + ' گیگابایت';
 }
+/* ---- authenticated media fetch ------------------------------------------------
+   `/uploads/*` is auth-gated (Bearer or ft_sess cookie). Plain fetch()/img src
+   only worked while a valid session cookie happened to be present, so bot
+   photos/albums stalled after token-only restores or in the packaged app.
+   Every same-origin upload request now carries the current Bearer token and
+   keeps the response Content-Type when the blob is cached. */
+function isUploadUrl(url) {
+  const s = String(url || '');
+  if (s.indexOf('/uploads/') === 0) return true;
+  try {
+    const u = new URL(s, location.href);
+    return u.origin === location.origin && u.pathname.indexOf('/uploads/') === 0;
+  } catch (e) { return false; }
+}
+function mediaAuthToken() {
+  try { if (typeof state !== 'undefined' && state && state.token) return state.token; } catch (e) {}
+  try { return localStorage.getItem('ft_token') || ''; } catch (e) { return ''; }
+}
+function mediaFetch(url, opts) {
+  opts = opts || {};
+  const headers = Object.assign({}, opts.headers || {});
+  if (isUploadUrl(url)) {
+    const tok = mediaAuthToken();
+    if (tok) headers.Authorization = 'Bearer ' + tok;
+  }
+  return fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
+}
+function mediaMimeFromUrl(url) {
+  const m = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(String(url || ''));
+  const map = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', ogg: 'audio/ogg', mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', pdf: 'application/pdf', zip: 'application/zip', txt: 'text/plain' };
+  return (m && map[m[1].toLowerCase()]) || '';
+}
+function mediaCleanType(ctype, url) {
+  const raw = String(ctype || '').split(';')[0].trim().toLowerCase();
+  if (raw && raw !== 'application/octet-stream' && raw !== 'binary/octet-stream') return raw;
+  return mediaMimeFromUrl(url) || raw || 'application/octet-stream';
+}
+function mediaBlobWithType(blob, url) {
+  if (!blob) return blob;
+  const want = mediaCleanType(blob.type, url);
+  if (want && blob.type !== want) { try { return new Blob([blob], { type: want }); } catch (e) {} }
+  return blob;
+}
 function fetchMediaStream(url, onPct, onDone, onErr) {
   const ctl = new AbortController();
-  fetch(url, { signal: ctl.signal }).then(async (res) => {
+  mediaFetch(url, { signal: ctl.signal }).then(async (res) => {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const total = Number(res.headers.get('Content-Length')) || 0;
-    const ctype = res.headers.get('Content-Type') || '';
+    const ctype = mediaCleanType(res.headers.get('Content-Type'), url);
     const reader = res.body.getReader();
     const chunks = []; let rcvd = 0;
     while (true) {
@@ -6744,58 +6785,113 @@ function fetchMediaStream(url, onPct, onDone, onErr) {
   return ctl;
 }
 
-// دانلود دستی عکس: دکمه «دانلود» → حلقه → نمایش؛ لغو → دکمه دوباره (بدون دانلود خودکار)
-function attachImageTransfer(holder, im, src) {
-  const cached = __memCache.get(src);
-  if (cached) { im.src = cached; im.onclick = () => openViewer(cached, 'image', src); return; }
-  // try IDB persistent cache
-  vxIdbGet(src).then(b=>{
-    if(b){ const u=URL.createObjectURL(b); memCacheSet(src,u,b); im.src=u; holder.classList.remove('dl-loading'); const ov2=holder.querySelector('.dl-overlay'); if(ov2) ov2.remove(); im.style.visibility=''; im.onclick=()=>openViewer(u,'image',src); im.classList.add('loaded'); }
-  });
-  holder.classList.add('dl-loading');
-  const ov = document.createElement('div'); ov.className = 'dl-overlay';
-  const ring = dlRing(holder.closest('.album-item') ? 46 : 64);
-  holder.appendChild(ov);
-  let ctl = null, started = false;
-  const showManual = () => {
-    const sz = Number(holder.dataset.size || 0);
-    const im0 = holder.querySelector('img'); if (im0) im0.style.visibility = 'hidden';
-    ov.innerHTML = '<div class="dl-ph" aria-hidden="true">' + ic(holder.querySelector('video') ? 'video' : 'image') + '</div>'
-      + (sz ? '<span class="dl-size">' + fmtBytes(sz) + '</span>' : '')
-      + '<button class="dl-manual" aria-label="دانلود">' + ic('download') + '</button>';
-    applyIcons(ov);
+/* Photo loading: authenticated + lazy, blur-up reveal, real Persian file size
+   badge and tap opens the fullscreen viewer. Large videos keep the progressive
+   manual player below. */
+function attachImageTransfer(holder, im, src, opts) {
+  opts = opts || {};
+  const sz = Number((opts && opts.size) || holder.dataset.size || 0);
+  const openView = (e) => {
+    if (e && e.stopPropagation) { try { e.stopPropagation(); } catch (er) {} }
+    openViewer(src, 'image', src);
   };
-  showManual();
-  const begin = () => {
-    if (started && ctl && !ctl.signal.aborted && !ring.classList.contains('err')) return;
-    started = true;
-    dlOk(ring);
-    ov.innerHTML = '';
-    ov.appendChild(ring);
-    ctl = fetchMediaStream(src, (p) => dlSet(ring, p), (blb) => {
-      const burl = URL.createObjectURL(blb);
-      memCacheSet(src, burl, blb);
-      im.src = burl;
+  im.onclick = openView;
+  im.style.cursor = 'zoom-in';
+  holder.classList.add('vx-photo');
+  let sizeEl = holder.querySelector('.dl-size');
+  if (sz > 0 && !sizeEl) {
+    sizeEl = document.createElement('span');
+    sizeEl.className = 'dl-size media-size';
+    sizeEl.textContent = fmtBytes(sz);
+    sizeEl.setAttribute('dir', 'rtl');
+    sizeEl.setAttribute('aria-label', 'حجم فایل ' + fmtBytes(sz));
+    holder.appendChild(sizeEl);
+  }
+  const reveal = (burl, blob, alreadyLoaded) => {
+    const show = () => {
       im.style.visibility = '';
       holder.classList.remove('dl-loading');
-      ov.remove();
-      im.onclick = () => openViewer(src, 'image');
+      holder.classList.add('dl-ready');
+      const ov0 = holder.querySelector('.dl-overlay'); if (ov0) ov0.remove();
       im.classList.add('loaded');
-    }, () => {
-      dlErr(ring);
-      const host = ov || d;
-      host.innerHTML = '<div class="dl-ph" aria-hidden="true">' + ic('image') + '</div><span class="dl-size">فایل دیگر در دسترس نیست</span>';
-      im.style.visibility = 'hidden';
-    });
-    ring._x.onclick = (e) => {
-      e.stopPropagation();
-      try { if (ctl) ctl.abort(); } catch (e2) {}
-      started = false;
-      showManual();
+      requestAnimationFrame(() => im.classList.remove('vx-blur-up'));
     };
+    im.classList.add('vx-blur-up');
+    im.src = burl;
+    if (alreadyLoaded || (im.complete && im.naturalWidth)) { setTimeout(show, 0); return; }
+    im.addEventListener('load', show, { once: true });
+    im.addEventListener('error', () => { holder.classList.remove('dl-loading'); holder.classList.add('dl-error'); }, { once: true });
   };
-  ov.onclick = (e) => { e.stopPropagation(); if (!started || ring.classList.contains('err')) begin(); };
-  ring._refill.onclick = (e) => { e.stopPropagation(); begin(); };
+  const cached = __memCache.get(src);
+  if (cached) {
+    im.style.visibility = '';
+    im.src = cached;
+    im.classList.add('loaded');
+    holder.classList.add('dl-ready');
+    holder.classList.remove('dl-loading');
+    const ov0 = holder.querySelector('.dl-overlay'); if (ov0) ov0.remove();
+    return;
+  }
+  holder.classList.add('dl-loading');
+  const ov = document.createElement('div');
+  ov.className = 'dl-overlay vx-blur-ph';
+  ov.setAttribute('role', 'button');
+  ov.setAttribute('tabindex', '0');
+  ov.setAttribute('aria-label', 'نمایش تصویر');
+  const ph = document.createElement('div');
+  ph.className = 'dl-ph';
+  ph.setAttribute('aria-hidden', 'true');
+  ph.innerHTML = ic('image');
+  const ring = dlRing(holder.closest('.album-item') ? 38 : 46);
+  if (ring._x) ring._x.style.display = 'none';
+  ov.appendChild(ph);
+  ov.appendChild(ring);
+  holder.appendChild(ov);
+  applyIcons(ov);
+  let started = false, done = false, ctl = null;
+  const openFromOverlay = (e) => {
+    if (e && e.target && e.target.closest && e.target.closest('button')) return;
+    if (e && e.type === 'keydown') {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+    }
+    openView(e);
+  };
+  ov.onclick = openFromOverlay;
+  ov.onkeydown = openFromOverlay;
+  const begin = () => {
+    if (done) return;
+    if (started && ctl && !ctl.signal.aborted && !ring.classList.contains('err')) return;
+    started = true;
+    holder.classList.remove('dl-error');
+    dlOk(ring);
+    ctl = fetchMediaStream(src, (p) => dlSet(ring, p), (blb) => {
+      const typed = mediaBlobWithType(blb, src);
+      const burl = URL.createObjectURL(typed);
+      memCacheSet(src, burl, typed);
+      done = true;
+      reveal(burl, typed, false);
+    }, () => {
+      started = false;
+      dlErr(ring);
+      holder.classList.remove('dl-loading');
+      holder.classList.add('dl-error');
+      holder.dataset.mediaError = '1';
+      if (ph) ph.classList.add('is-error');
+    });
+    if (ring._refill) ring._refill.onclick = (e) => { e.stopPropagation(); begin(); };
+    if (ring._x) ring._x.onclick = (e) => { e.stopPropagation(); try { if (ctl) ctl.abort(); } catch (e2) {} };
+  };
+  // Persistent IDB cache first, then auto-fetch lazily when near the viewport.
+  vxIdbGet(src).then((b) => {
+    if (!b || done) return;
+    done = true;
+    const typed = mediaBlobWithType(b, src);
+    const u = URL.createObjectURL(typed);
+    memCacheSet(src, u, typed);
+    reveal(u, typed, false);
+  }).catch(() => {});
+  dlLazy(holder, () => { if (!done) begin(); });
 }
 
 // دانلود دستی فیلم: دکمه «دانلود» → حلقه → پخش؛ بدون دانلود خودکار
@@ -6839,10 +6935,10 @@ function attachVideoTransfer(holder, v, src) {
     ov.appendChild(ring);
     ov.appendChild(hint);
     st.ctl = new AbortController();
-    fetch(src, { signal: st.ctl.signal }).then(async (res) => {
+    mediaFetch(src, { signal: st.ctl.signal }).then(async (res) => {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       st.total = Number(res.headers.get('Content-Length')) || 0;
-      const ct = res.headers.get('Content-Type') || '';
+      const ct = mediaCleanType(res.headers.get('Content-Type'), src);
       const reader = res.body.getReader();
       while (true) {
         const { done, value } = await reader.read();
@@ -6855,7 +6951,7 @@ function attachVideoTransfer(holder, v, src) {
         }
       }
       st.done = true;
-      const finalBlob = new Blob(st.chunks, { type: ct });
+      const finalBlob = mediaBlobWithType(new Blob(st.chunks, { type: ct }), src);
       const nu = URL.createObjectURL(finalBlob);
       v.src = nu;
       memCacheSet(src, nu, finalBlob);
@@ -16786,8 +16882,29 @@ function openLightbox(items, startIndex, opts) {
     if (!u) return Promise.resolve('');
     const cached = __memCache.get(u);
     if (cached) return Promise.resolve(cached);
-    if (u.indexOf('/uploads/') === 0) {
-      return vxIdbGet(u).then((b) => { try { return b ? URL.createObjectURL(b) : u; } catch (e) { return u; } }).catch(() => u);
+    if (u.indexOf('/uploads/') === 0 || isUploadUrl(u)) {
+      return vxIdbGet(u).then((b) => {
+        if (b) {
+          try {
+            const typed = mediaBlobWithType(b, u);
+            const burl = URL.createObjectURL(typed);
+            memCacheSet(u, burl, typed);
+            return burl;
+          } catch (e) { return u; }
+        }
+        /* Cache miss: fetch with the same Bearer/cookie auth the bubble uses,
+           cache, and hand the viewer a local blob URL so it never depends on a
+           cookie being present. */
+        return mediaFetch(u).then((res) => {
+          if (!res.ok) return u;
+          return res.blob().then((raw) => {
+            const typed = mediaBlobWithType(raw, u);
+            const burl = URL.createObjectURL(typed);
+            memCacheSet(u, burl, typed);
+            return burl;
+          });
+        }).catch(() => u);
+      }).catch(() => u);
     }
     return Promise.resolve(u);
   }

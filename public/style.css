@@ -3262,3 +3262,18 @@ body .call-overlay .call-card .call-btn span { color: var(--vx-p-d7d5e6) !import
 @media (prefers-reduced-motion: reduce) {
   .tg-sheet-scrim, .tg-sheet-scrim .tg-sheet { transition: none !important; }
 }
+
+/* ---- Blur-up photos + size badge (stage 21 item 3) ---- */
+.vx-photo { cursor: pointer; }
+.vx-photo img { transition: filter .32s var(--ease), transform .32s var(--ease), opacity .32s var(--ease); }
+.vx-photo img.vx-blur-up { filter: blur(14px); transform: scale(1.04); opacity: .85; }
+.vx-photo .dl-overlay.vx-blur-ph { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.vx-photo .dl-overlay.vx-blur-ph .dl-ph { background: var(--surface-container-high); }
+.vx-photo .dl-overlay:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.vx-photo .dl-size.media-size { pointer-events: none; line-height: 1.45; }
+.album-item .dl-size.media-size { inset-inline-start: 4px; bottom: 4px; padding: 1px 5px; font-size: 10px; }
+.vx-photo.dl-error .dl-ph .icon { color: var(--danger); }
+@media (prefers-reduced-motion: reduce) {
+  .vx-photo img { transition: none; }
+  .vx-photo img.vx-blur-up { filter: none; transform: none; opacity: 1; }
+}
