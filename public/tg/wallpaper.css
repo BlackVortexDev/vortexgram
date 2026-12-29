@@ -1,0 +1,461 @@
+/* ==========================================================================
+   Stage 22 item 2 — Chat wallpapers, glass chrome and adaptive blur.
+
+   Every painted surface is generated from theme tokens through custom
+   properties.  The actual selectors below only reference var(...) so the
+   theme linter stays clean (gradients live in custom-property declarations).
+   The wallpaper layer is #conversation::after so it sits above the flat
+   conversation background (still forced by older parity rules) and below
+   #conv-main / #messages (z-index 1).
+   ========================================================================== */
+
+:root {
+  --wall-blur: 0px;
+  --wall-bright: 1;
+  --wall-glass-blur: 24px;
+  --wall-solid: transparent;
+  --chat-solid: transparent;
+  --wall-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.22'/%3E%3C/svg%3E");
+}
+
+/* ---------- Default: soft multicolour mesh (day and night via tokens) ---------- */
+[data-wallpaper="none"] {
+  --wall-solid: transparent;
+  --wall-image:
+    radial-gradient(56% 52% at 10% 8%, color-mix(in srgb, var(--primary) 38%, transparent) 0%, transparent 68%),
+    radial-gradient(50% 48% at 92% 14%, color-mix(in srgb, var(--tertiary) 32%, transparent) 0%, transparent 66%),
+    radial-gradient(58% 55% at 82% 92%, color-mix(in srgb, var(--secondary) 36%, transparent) 0%, transparent 68%),
+    radial-gradient(46% 44% at 24% 86%, color-mix(in srgb, var(--success) 28%, transparent) 0%, transparent 70%),
+    linear-gradient(150deg,
+      color-mix(in srgb, var(--primary) 14%, var(--surface-container-lowest)) 0%,
+      var(--surface-container-lowest) 46%,
+      color-mix(in srgb, var(--secondary) 12%, var(--surface-container-lowest)) 100%);
+  --chat-gradient: none;
+}
+
+/* ---------- Presets ---------- */
+[data-wallpaper="grad-ocean"] {
+  --wall-solid: transparent;
+  --wall-image:
+    radial-gradient(60% 55% at 12% 14%, color-mix(in srgb, var(--primary) 46%, transparent) 0%, transparent 68%),
+    radial-gradient(55% 50% at 86% 20%, color-mix(in srgb, var(--info) 40%, transparent) 0%, transparent 68%),
+    radial-gradient(60% 58% at 72% 92%, color-mix(in srgb, var(--secondary) 42%, transparent) 0%, transparent 70%),
+    linear-gradient(155deg,
+      color-mix(in srgb, var(--primary) 18%, var(--surface-container-lowest)) 0%,
+      var(--surface-container-lowest) 52%,
+      color-mix(in srgb, var(--info) 14%, var(--surface-container-lowest)) 100%);
+  --chat-gradient: none;
+}
+
+[data-wallpaper="grad-sunset"] {
+  --wall-solid: transparent;
+  --wall-image:
+    radial-gradient(60% 55% at 14% 16%, color-mix(in srgb, var(--tertiary) 48%, transparent) 0%, transparent 68%),
+    radial-gradient(55% 50% at 88% 24%, color-mix(in srgb, var(--danger) 36%, transparent) 0%, transparent 68%),
+    radial-gradient(60% 58% at 70% 92%, color-mix(in srgb, var(--primary) 40%, transparent) 0%, transparent 70%),
+    linear-gradient(155deg,
+      color-mix(in srgb, var(--tertiary) 16%, var(--surface-container-lowest)) 0%,
+      var(--surface-container-lowest) 50%,
+      color-mix(in srgb, var(--danger) 12%, var(--surface-container-lowest)) 100%);
+  --chat-gradient: none;
+}
+
+[data-wallpaper="grad-aurora"] {
+  --wall-solid: transparent;
+  --wall-image:
+    radial-gradient(58% 54% at 14% 12%, color-mix(in srgb, var(--secondary) 44%, transparent) 0%, transparent 68%),
+    radial-gradient(54% 50% at 86% 22%, color-mix(in srgb, var(--primary) 42%, transparent) 0%, transparent 68%),
+    radial-gradient(58% 56% at 62% 92%, color-mix(in srgb, var(--success) 38%, transparent) 0%, transparent 70%),
+    linear-gradient(140deg,
+      color-mix(in srgb, var(--secondary) 14%, var(--surface-container-lowest)) 0%,
+      var(--surface-container-lowest) 48%,
+      color-mix(in srgb, var(--primary) 16%, var(--surface-container-lowest)) 100%);
+  --chat-gradient: none;
+}
+
+[data-wallpaper="grad-forest"] {
+  --wall-solid: transparent;
+  --wall-image:
+    radial-gradient(58% 54% at 14% 14%, color-mix(in srgb, var(--success) 44%, transparent) 0%, transparent 68%),
+    radial-gradient(54% 50% at 88% 20%, color-mix(in srgb, var(--secondary) 38%, transparent) 0%, transparent 68%),
+    radial-gradient(58% 56% at 72% 92%, color-mix(in srgb, var(--tertiary) 28%, transparent) 0%, transparent 70%),
+    linear-gradient(160deg,
+      color-mix(in srgb, var(--success) 16%, var(--surface-container-lowest)) 0%,
+      var(--surface-container-lowest) 54%,
+      color-mix(in srgb, var(--secondary) 14%, var(--surface-container-lowest)) 100%);
+  --chat-gradient: none;
+}
+
+[data-wallpaper="pattern-dots"] {
+  --wall-solid: transparent;
+  --wall-image:
+    radial-gradient(circle at 10px 10px, color-mix(in srgb, var(--on-surface) 9%, transparent) 0 1.4px, transparent 1.8px),
+    radial-gradient(58% 54% at 14% 10%, color-mix(in srgb, var(--primary) 30%, transparent) 0%, transparent 68%),
+    radial-gradient(54% 50% at 86% 88%, color-mix(in srgb, var(--tertiary) 26%, transparent) 0%, transparent 70%),
+    linear-gradient(150deg, var(--surface-container-lowest) 0%, color-mix(in srgb, var(--surface-container-lowest) 92%, var(--primary)) 100%);
+  --chat-gradient: none;
+}
+
+[data-wallpaper="pattern-grid"] {
+  --wall-solid: transparent;
+  --wall-image:
+    repeating-linear-gradient(0deg, color-mix(in srgb, var(--on-surface) 7%, transparent) 0 1px, transparent 1px 28px),
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--on-surface) 7%, transparent) 0 1px, transparent 1px 28px),
+    radial-gradient(58% 54% at 16% 12%, color-mix(in srgb, var(--secondary) 30%, transparent) 0%, transparent 68%),
+    radial-gradient(54% 50% at 88% 88%, color-mix(in srgb, var(--primary) 28%, transparent) 0%, transparent 70%),
+    linear-gradient(150deg, var(--surface-container-lowest) 0%, color-mix(in srgb, var(--surface-container-lowest) 92%, var(--secondary)) 100%);
+  --chat-gradient: none;
+}
+
+[data-wallpaper="pattern-bubbles"] {
+  --wall-solid: transparent;
+  --wall-image:
+    radial-gradient(circle at 18% 24%, color-mix(in srgb, var(--primary) 16%, transparent) 0 42px, transparent 43px),
+    radial-gradient(circle at 74% 68%, color-mix(in srgb, var(--secondary) 14%, transparent) 0 64px, transparent 65px),
+    radial-gradient(circle at 46% 92%, color-mix(in srgb, var(--tertiary) 13%, transparent) 0 30px, transparent 31px),
+    radial-gradient(58% 54% at 88% 12%, color-mix(in srgb, var(--primary) 28%, transparent) 0%, transparent 68%),
+    linear-gradient(150deg, color-mix(in srgb, var(--primary) 10%, var(--surface-container-lowest)) 0%, var(--surface-container-lowest) 56%, color-mix(in srgb, var(--secondary) 10%, var(--surface-container-lowest)) 100%);
+  --chat-gradient: none;
+}
+
+/* ---------- Solid colour and user image ---------- */
+[data-wallpaper="solid"] {
+  --wall-solid: var(--chat-solid, var(--surface-container-lowest));
+  --wall-image: none;
+  --chat-gradient: none;
+}
+
+[data-wallpaper="custom"] {
+  --wall-solid: transparent;
+  --wall-image: var(--chat-bg-img, none);
+  --chat-gradient: none;
+}
+
+/* ---------- Shared painted wallpaper layer ---------- */
+#conversation::after,
+html[data-wallpaper] #conversation::after,
+.wp-preview::before,
+.wp-swatch::before {
+  content: "" !important;
+  display: block !important;
+  position: absolute;
+  inset: calc(var(--wall-blur, 0px) * -2);
+  z-index: 0;
+  pointer-events: none;
+  background-color: var(--wall-solid, transparent);
+  background-image: var(--wall-noise, none), var(--wall-image, none);
+  background-repeat: repeat, no-repeat;
+  background-size: 180px 180px, cover;
+  background-position: center;
+  filter: blur(var(--wall-blur, 0px)) brightness(var(--wall-bright, 1));
+  transform: translateZ(0);
+  transition: filter .25s var(--ease, ease), background-color .25s var(--ease, ease);
+}
+
+html[data-wallpaper="solid"] #conversation::after,
+.wp-preview[data-wallpaper="solid"]::before,
+.wp-swatch[data-wallpaper="solid"]::before {
+  background-image: none;
+  background-color: var(--wall-solid, var(--surface-container-lowest));
+}
+
+.wp-preview::before,
+.wp-swatch::before {
+  inset: calc(var(--wall-blur, 0px) * -2);
+}
+.wp-swatch::before {
+  inset: 0;
+  filter: none;
+  background-size: 180px 180px, cover;
+}
+
+/* ---------- Glassy chrome over the wallpaper (day + night) ---------- */
+html[data-wallpaper] .conv-head,
+html[data-wallpaper] .composer {
+  background: color-mix(in srgb, var(--surface-solid) 58%, transparent) !important;
+  -webkit-backdrop-filter: blur(var(--wall-glass-blur, 24px)) saturate(180%) !important;
+  backdrop-filter: blur(var(--wall-glass-blur, 24px)) saturate(180%) !important;
+  border-color: color-mix(in srgb, var(--on-surface) 12%, transparent) !important;
+}
+
+/* The visible header is built from independent glass pills (title + actions),
+   while .conv-head itself is a transparent layout container.  These selectors
+   deliberately out-rank liquid-glass.css so the pills stay translucent over
+   the painted wallpaper in both day and night. */
+html[data-wallpaper][data-wallpaper] body #conversation #conv-main .conv-head.glass-header .conv-title-pill,
+html[data-wallpaper][data-wallpaper] body #conversation #conv-main .conv-head.glass-header .head-actions,
+html[data-wallpaper][data-wallpaper] body #conversation #conv-main .conv-head.glass-header #conv-back.back-btn {
+  background: color-mix(in srgb, var(--surface-solid) 52%, transparent) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: blur(var(--wall-glass-blur, 24px)) saturate(180%) !important;
+  backdrop-filter: blur(var(--wall-glass-blur, 24px)) saturate(180%) !important;
+  border-color: color-mix(in srgb, var(--on-surface) 12%, transparent) !important;
+}
+html[data-wallpaper][data-wallpaper] body #conversation .composer,
+html[data-wallpaper][data-wallpaper] body #conversation #composer {
+  background: color-mix(in srgb, var(--surface-solid) 52%, transparent) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: blur(var(--wall-glass-blur, 24px)) saturate(180%) !important;
+  backdrop-filter: blur(var(--wall-glass-blur, 24px)) saturate(180%) !important;
+}
+
+html[data-wallpaper] .tg-panel-new,
+html[data-wallpaper] .vx-panel,
+html[data-wallpaper] .modal-box,
+html[data-wallpaper] .u-pop-box,
+html[data-wallpaper] .ai-sheet-box,
+html[data-wallpaper] .settings-modal,
+html[data-wallpaper] .dialog,
+html[data-wallpaper] .sheet,
+html[data-wallpaper] .vx-tg-dialog {
+  background: color-mix(in srgb, var(--surface-solid) 70%, transparent) !important;
+  -webkit-backdrop-filter: blur(var(--wall-glass-blur, 24px)) saturate(170%) !important;
+  backdrop-filter: blur(var(--wall-glass-blur, 24px)) saturate(170%) !important;
+  border-color: color-mix(in srgb, var(--on-surface) 12%, transparent) !important;
+}
+
+/* Low-FPS adaptation: drop the noise layer and soften every heavy blur. */
+html[data-wall-perf="low"] #conversation::after {
+  background-image: var(--wall-image, none);
+}
+html[data-wall-perf="low"] .vx-ikb-btn {
+  -webkit-backdrop-filter: blur(8px) saturate(140%) !important;
+  backdrop-filter: blur(8px) saturate(140%) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  #conversation::after,
+  .wp-preview::before,
+  .wp-swatch::before { transition: none; }
+}
+
+/* ==========================================================================
+   Wallpaper settings page (renderWallpaperPage in public/app.js)
+   ========================================================================== */
+.wp-settings { display: flex; flex-direction: column; gap: 12px; }
+.wp-preview {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  height: 176px;
+  border-radius: var(--tg-r-16, 16px);
+  border: 1px solid var(--border-soft, var(--border));
+  background: var(--surface-container-lowest);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--on-surface) 6%, transparent);
+}
+.wp-preview > * { position: relative; z-index: 1; }
+.wp-pv-chrome {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-solid) 58%, transparent);
+  border: 1px solid color-mix(in srgb, var(--on-surface) 12%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  backdrop-filter: blur(16px) saturate(170%);
+  color: var(--on-surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+.wp-pv-dot {
+  width: 24px; height: 24px; border-radius: 50%;
+  background: color-mix(in srgb, var(--primary) 70%, var(--surface-solid));
+  flex: none;
+}
+.wp-pv-lines { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.wp-pv-line { height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--on-surface) 24%, transparent); }
+.wp-pv-line.short { width: 64px; }
+.wp-pv-line.long { width: 108px; max-width: 100%; }
+.wp-pv-msgs { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.wp-pv-bubble {
+  max-width: 76%;
+  padding: 6px 10px;
+  border-radius: 12px 12px 12px 4px;
+  background: color-mix(in srgb, var(--surface-solid) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--on-surface) 10%, transparent);
+  color: var(--on-surface);
+  font-size: 11px;
+  line-height: 1.5;
+  -webkit-backdrop-filter: blur(10px) saturate(150%);
+  backdrop-filter: blur(10px) saturate(150%);
+}
+.wp-pv-bubble.mine {
+  align-self: flex-end;
+  border-radius: 12px 12px 4px 12px;
+  background: color-mix(in srgb, var(--primary) 78%, transparent);
+  color: var(--on-primary);
+  border-color: transparent;
+}
+.wp-pv-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-solid) 58%, transparent);
+  border: 1px solid color-mix(in srgb, var(--on-surface) 12%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  backdrop-filter: blur(16px) saturate(170%);
+  color: var(--on-surface-variant);
+  font-size: 11px;
+}
+
+.wp-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+.wp-preset {
+  appearance: none;
+  -webkit-appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: stretch;
+  min-height: 44px;
+  padding: 5px;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  background: color-mix(in srgb, var(--surface-container) 65%, transparent);
+  color: var(--on-surface);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color .16s var(--ease, ease), transform .12s var(--ease, ease);
+}
+.wp-preset:hover { border-color: color-mix(in srgb, var(--primary) 45%, transparent); }
+.wp-preset:active { transform: scale(.97); }
+.wp-preset:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.wp-preset.is-on { border-color: var(--primary); }
+.wp-preset .wp-swatch {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: block;
+  height: 56px;
+  border-radius: 10px;
+  background-color: var(--surface-container-lowest);
+  pointer-events: none;
+}
+.wp-preset .wp-preset-name {
+  display: block;
+  padding: 0 2px 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wp-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.wp-btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border-soft, var(--border));
+  background: color-mix(in srgb, var(--surface-container) 65%, transparent);
+  color: var(--on-surface);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color .16s var(--ease, ease), transform .12s var(--ease, ease);
+}
+.wp-btn:hover { background: color-mix(in srgb, var(--surface-container-high) 80%, transparent); }
+.wp-btn:active { transform: scale(.97); }
+.wp-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.wp-btn[disabled] { opacity: .45; cursor: default; pointer-events: none; }
+.wp-btn.is-primary { background: var(--primary); color: var(--on-primary); border-color: transparent; }
+.wp-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.wp-color-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.wp-color-input {
+  width: 52px;
+  height: 44px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--border-soft, var(--border));
+  background: var(--surface-container);
+  cursor: pointer;
+}
+.wp-color-input::-webkit-color-swatch-wrapper { padding: 0; }
+.wp-color-input::-webkit-color-swatch { border: none; border-radius: 8px; }
+.wp-color-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.wp-range-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.wp-range-row label { flex: 1; min-width: 0; }
+.wp-range-row input[type="range"] { flex: 1 1 140px; min-height: 44px; accent-color: var(--primary); }
+.wp-range-val { min-width: 44px; text-align: end; font-variant-numeric: tabular-nums; color: var(--on-surface-variant); font-size: 12px; }
+.wp-perf-note {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-container) 60%, transparent);
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.wp-perf-note.is-low { color: var(--on-surface); }
+.wp-image-preview {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  margin-top: 8px;
+  height: 96px;
+  border-radius: 12px;
+  border: 1px solid var(--border-soft, var(--border));
+  background-color: var(--surface-container-lowest);
+  display: none;
+}
+.wp-image-preview.has-image { display: block; }
+.wp-image-preview::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--wp-preview-image, none);
+  background-size: cover;
+  background-position: center;
+  filter: blur(var(--wall-blur, 0px)) brightness(var(--wall-bright, 1));
+  z-index: 0;
+}
+.wp-image-preview > span {
+  position: absolute;
+  inset-inline-end: 8px;
+  bottom: 8px;
+  z-index: 1;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-solid) 70%, transparent);
+  color: var(--on-surface);
+  font-size: 11px;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+@media (max-width: 420px) {
+  .wp-preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wp-preview { height: 158px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-preset,
+  .wp-btn,
+  .wp-preview::before { transition: none; }
+  .wp-preset:active,
+  .wp-btn:active { transform: none; }
+}

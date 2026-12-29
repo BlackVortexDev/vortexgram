@@ -53,7 +53,7 @@
   var FONTS = ['default', 'mono', 'round', 'vazir'];
   var UI_RADII = ['sharp', 'compact', 'round'];
   var BUBBLE_STYLES = ['classic', 'accent', 'glass'];
-  var WALLPAPERS = ['none', 'grad-ocean', 'grad-sunset', 'grad-aurora', 'grad-forest', 'pattern-dots', 'pattern-grid', 'pattern-bubbles'];
+  var WALLPAPERS = ['none', 'grad-ocean', 'grad-sunset', 'grad-aurora', 'grad-forest', 'pattern-dots', 'pattern-grid', 'pattern-bubbles', 'solid', 'custom'];
 
   var root = document.documentElement;
   var body = null;
@@ -180,7 +180,19 @@
     lowEnd: false,
     reasons: [],
     reducedMotion: false,
+    wallPerf: { fps: null, reduced: false, lowEnd: false },
   };
+
+  // Below this measured frame rate the wallpaper/glass blur is reduced so
+  // low-end mobile GPUs keep scrolling smoothly. Exposed for tests.
+  var WALL_FPS_MIN = 42;
+  function wallPerfReduced() {
+    return !!(state.wallPerf && (state.wallPerf.reduced || state.wallPerf.lowEnd)) || state.power === 'saver';
+  }
+  function effectiveWallBlur() {
+    if (wallPerfReduced()) return Math.min(state.wallBlur, 2);
+    return state.wallBlur;
+  }
 
   function resolvedMode() {
     if (state.pref === 'light') return 'light';
@@ -271,12 +283,19 @@
     for (var i = 0; i < 3; i++) layer.appendChild(document.createElement('i'));
     document.body.insertBefore(layer, document.body.firstChild);
   }
-  function legacyWallpaper() {
-    try { return !!(localStorage.getItem('vx_bgimg') || localStorage.getItem('vx_bg')); } catch (e) { return false; }
+  function hasWallpaperImage() {
+    try { return !!localStorage.getItem('vx_bgimg'); } catch (e) { return false; }
+  }
+  function hasSolidWallpaper() {
+    try { return !!localStorage.getItem('vx_bg'); } catch (e) { return false; }
   }
   function wallpaperName() {
+    if (state.wallpaper === 'custom') return hasWallpaperImage() ? 'custom' : 'none';
+    if (state.wallpaper === 'solid') return 'solid';
     if (state.wallpaper && state.wallpaper !== 'none') return state.wallpaper;
-    return legacyWallpaper() ? 'custom' : 'none';
+    if (hasWallpaperImage()) return 'custom';
+    if (hasSolidWallpaper()) return 'solid';
+    return 'none';
   }
   function syncWallpaper() {
     var name = wallpaperName();
@@ -310,9 +329,12 @@
     root.setAttribute('data-animations', state.animations ? 'on' : 'off');
     root.setAttribute('data-wall-motion', state.wallMotion ? 'on' : 'off');
     root.setAttribute('data-wallpaper', wallpaperName());
+    var perfLow = wallPerfReduced();
+    root.setAttribute('data-wall-perf', perfLow ? 'low' : 'high');
     try {
-      root.style.setProperty('--wall-blur', state.wallBlur + 'px');
+      root.style.setProperty('--wall-blur', effectiveWallBlur() + 'px');
       root.style.setProperty('--wall-bright', String(state.wallBright));
+      root.style.setProperty('--wall-glass-blur', perfLow ? '10px' : '24px');
       if (state.bubbleRadiusPx != null) {
         var rpx = Math.max(0, Math.min(30, Number(state.bubbleRadiusPx) || 0));
         root.style.setProperty('--vx-r-bubble', rpx + 'px');
@@ -356,7 +378,7 @@
 
     // First paint: set up and apply without any visual transition
     if (firstPaint || opts.noTransition) {
-      if (firstPaint) root.classList.add('vx-no-theme-transition');
+      if (firstPaint) { try { root.classList.add('vx-no-theme-transition'); } catch (e) {} }
       applyCore(opts);
       return;
     }
@@ -576,6 +598,53 @@
     try { window.addEventListener('storage', onStorage); storageListenerBound = true; } catch(e){}
   }
 
+  function applyPerfSample(fps) {
+    var n = Number(fps);
+    if (!isFinite(n) || n <= 0) return { fps: state.wallPerf.fps, reduced: wallPerfReduced() };
+    var rounded = Math.round(n);
+    var reduced = n < WALL_FPS_MIN;
+    var changed = reduced !== !!state.wallPerf.reduced || state.wallPerf.fps !== rounded;
+    state.wallPerf.fps = rounded;
+    state.wallPerf.reduced = reduced;
+    // A genuinely slow probe (<30 fps) steps into the low-power wallpaper
+    // profile too; a later healthy sample restores full quality.
+    if (reduced && n < 30 && state.power === 'auto') {
+      if (!state.wallPerf.lowEnd) { state.wallPerf.lowEnd = true; changed = true; }
+    } else if (!reduced && state.wallPerf.lowEnd) {
+      state.wallPerf.lowEnd = false; changed = true;
+    }
+    if (changed) { apply(); api._emit('wallPerf', { fps: rounded, reduced: reduced, low: wallPerfReduced() }); }
+    return { fps: rounded, reduced: wallPerfReduced() };
+  }
+
+  function measurePerformance(opts) {
+    opts = opts || {};
+    if (opts.sampleFps !== undefined) {
+      return Promise.resolve(applyPerfSample(opts.sampleFps));
+    }
+    if (state.reducedMotion || typeof window.requestAnimationFrame !== 'function' || (document && document.hidden)) {
+      return Promise.resolve({ fps: state.wallPerf.fps, reduced: wallPerfReduced() });
+    }
+    var duration = Math.max(400, Math.min(4000, Number(opts.durationMs) || 1200));
+    return new Promise(function (resolve) {
+      var start = null, last = null, dts = [];
+      function finish() {
+        var avg = 0;
+        if (dts.length) { for (var i = 0; i < dts.length; i++) avg += dts[i]; avg /= dts.length; }
+        var fps = avg > 0 ? 1000 / avg : 0;
+        resolve(applyPerfSample(fps));
+      }
+      function step(ts) {
+        if (start === null) { start = ts; last = ts; try { window.requestAnimationFrame(step); } catch (e) { finish(); } return; }
+        var dt = ts - last; last = ts;
+        if (dt > 0 && dt < 500) dts.push(dt);
+        if (ts - start >= duration) { finish(); return; }
+        try { window.requestAnimationFrame(step); } catch (e) { finish(); }
+      }
+      try { window.requestAnimationFrame(step); } catch (e) { resolve({ fps: state.wallPerf.fps, reduced: wallPerfReduced() }); }
+    });
+  }
+
   var api = {
     get theme() { return concreteTheme(); },
     get pref() { return state.pref; },
@@ -598,7 +667,15 @@
     get wallBlur() { return state.wallBlur; },
     get wallBright() { return state.wallBright; },
     get wallMotion() { return state.wallMotion; },
+    get wallPerf() { return { fps: state.wallPerf.fps, reduced: !!state.wallPerf.reduced, low: wallPerfReduced() }; },
+    get effectiveWallBlur() { return effectiveWallBlur(); },
     get animations() { return state.animations; },
+    get settings() {
+      var s = api.snapshot();
+      var pct = { small: 90, normal: 100, large: 108, xlarge: 116 };
+      s.textScale = state.textScalePx != null ? Math.round((state.textScalePx / 15) * 100) : (pct[state.textScale] || 100);
+      return s;
+    },
     themes: THEMES.slice(),
     accents: ACCENTS.slice(),
     radii: RADII.slice(),
@@ -655,12 +732,33 @@
     setFont: function(name){ if(FONTS.indexOf(name)<0) return state.font; state.font=name; write(LS_FONT,name); apply(); api._emit('font',name); return name; },
     setUiRadius: function(name){ if(UI_RADII.indexOf(name)<0) return state.uiRadius; state.uiRadius=name; write(LS_UI_RADIUS,name); apply(); api._emit('uiRadius',name); return name; },
     setBubbleStyle: function(name){ if(BUBBLE_STYLES.indexOf(name)<0) return state.bubbleStyle; state.bubbleStyle=name; write(LS_BUBBLE_STYLE,name); apply(); api._emit('bubbleStyle',name); return name; },
-    setWallpaper: function(name){ if(WALLPAPERS.indexOf(name)<0) return state.wallpaper; state.wallpaper=name; write(LS_WALLPAPER,name); apply(); api._emit('wallpaper',name); return name; },
+    setWallpaper: function(name){ if(WALLPAPERS.indexOf(name)<0) return wallpaperName(); state.wallpaper=name; write(LS_WALLPAPER,name); apply(); api._emit('wallpaper',wallpaperName()); return wallpaperName(); },
+    set: function(key, value){
+      if (key === 'wallpaper') return api.setWallpaper(value);
+      if (key === 'wallBlur') return api.setWallBlur(value);
+      if (key === 'wallBright') return api.setWallBright(value);
+      if (key === 'wallMotion') return api.setWallMotion(value);
+      if (key === 'animations') return api.setAnimations(value);
+      if (key === 'accent') return api.setAccent(value, state.accentCustom || '');
+      if (key === 'bubbleRadius') return api.setBubbleRadius(value);
+      if (key === 'reduceGlass') return api.setReduceGlass(value);
+      if (key === 'density') return api.setDensity(value);
+      if (key === 'power') return api.setPower(value);
+      if (key === 'glass') return api.setGlass(value);
+      if (key === 'aurora') return api.setAurora(value);
+      if (key === 'textScale') {
+        var n = Number(value);
+        if (Number.isFinite(n)) return api.setTextScalePx(Math.round((Math.max(80, Math.min(140, n)) / 100) * 15));
+      }
+      return undefined;
+    },
     setWallBlur: function(px){ var n=Number(px); if(!Number.isFinite(n)) return state.wallBlur; state.wallBlur=Math.max(0,Math.min(40,Math.round(n))); write(LS_WALL_BLUR,String(state.wallBlur)); apply(); api._emit('wallBlur',state.wallBlur); return state.wallBlur; },
     setWallBright: function(v){ var n=Number(v); if(!Number.isFinite(n)) return state.wallBright; state.wallBright=Math.max(0.2,Math.min(1.5,Math.round(n*100)/100)); write(LS_WALL_BRIGHT,String(state.wallBright)); apply(); api._emit('wallBright',state.wallBright); return state.wallBright; },
     setWallMotion: function(on){ state.wallMotion=!!on; write(LS_WALL_MOTION,state.wallMotion?'1':'0'); apply(); api._emit('wallMotion',state.wallMotion); return state.wallMotion; },
     setAnimations: function(on){ state.animations=!!on; write(LS_ANIM,state.animations?'1':'0'); apply(); api._emit('animations',state.animations); return state.animations; },
     syncWallpaper: syncWallpaper,
+    applyPerfSample: applyPerfSample,
+    measurePerformance: measurePerformance,
 
     _autoDowngradeIfSlow: function(){ if(state.power!=='auto') return; if(effectivePower()==='saver') return; state.lowEnd=true; state.reasons.push('frame-time'); apply(); api._emit('power',state.power); },
     reevaluate: function(){ detectLowEnd(); apply(); api._emit('power',state.power); return effectivePower(); },
@@ -719,6 +817,7 @@
       state.uiRadius='round'; state.bubbleStyle='classic'; state.wallpaper='none';
       state.wallBlur=0; state.wallBright=1; state.wallMotion=true; state.animations=true;
       state.bubbleRadiusPx=null; state.textScalePx=null;
+      state.wallPerf={ fps:null, reduced:false, lowEnd:false };
       persist(); bindSystemListener(); api.reevaluate();
     }
   };
@@ -772,11 +871,12 @@
   bindSystemListener();
   bindStorageListener();
 
-  function probe(){ setTimeout(function(){ /* frame probe */ 
+  function probe(){ setTimeout(function(){
     try {
-      var start = performance.now(), frames = 0;
-      function step(){ frames++; if(frames < 20) requestAnimationFrame(step); else { var dur = performance.now()-start; if(dur/frames > 28) api._autoDowngradeIfSlow(); } }
-      requestAnimationFrame(step);
+      if (typeof api.measurePerformance === 'function') {
+        // Measure real frame pacing after first paint; low FPS lowers blur.
+        api.measurePerformance({ durationMs: 1200 });
+      }
     } catch(e){}
   }, 1200); }
   if (document.readyState === 'complete') probe(); else window.addEventListener('load', probe);

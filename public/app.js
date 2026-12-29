@@ -12495,7 +12495,18 @@ function renderCalendar(wrap) {
   h += '</div>';
   wrap.innerHTML = h; luc();
 }
-function applyBackground() { var _bg='', _bgimg=''; try { _bg = localStorage.getItem('vx_bg') || ''; } catch(e){} try { _bgimg = localStorage.getItem('vx_bgimg') || ''; } catch(e){} document.documentElement.style.setProperty('--chat-bg', _bg); if (_bgimg) document.documentElement.style.setProperty('--chat-bg-img', "url('" + _bgimg + "')"); else document.documentElement.style.removeProperty('--chat-bg-img'); try { if (window.VXDesign && window.VXDesign.syncWallpaper) window.VXDesign.syncWallpaper(); } catch(e){} }
+function applyBackground() {
+  let _bg = '', _bgimg = '';
+  try { _bg = localStorage.getItem('vx_bg') || ''; } catch (e) {}
+  try { _bgimg = localStorage.getItem('vx_bgimg') || ''; } catch (e) {}
+  const rs = document.documentElement.style;
+  if (_bg) rs.setProperty('--chat-solid', _bg); else rs.removeProperty('--chat-solid');
+  if (_bgimg) rs.setProperty('--chat-bg-img', 'url("' + _bgimg.replace(/"/g, '%22') + '")');
+  else rs.removeProperty('--chat-bg-img');
+  try { rs.removeProperty('--chat-bg'); } catch (e) {}
+  try { if (window.VXDesign && window.VXDesign.syncWallpaper) window.VXDesign.syncWallpaper(); } catch (e) {}
+  try { if (typeof window.VXRefreshWallpaperPreview === 'function') window.VXRefreshWallpaperPreview(); } catch (e) {}
+}
 function persistActiveSkin() {
   let th = 'night', ac = 'blue';
   try { th = localStorage.getItem('vx_theme') || 'night'; } catch(e){}
@@ -14003,36 +14014,272 @@ function renderGeneralPage(body) {
   luc(body);
 }
 
+const WP_PRESETS = [
+  { id: 'none', label: 'پیش‌فرض' },
+  { id: 'grad-ocean', label: 'اقیانوس' },
+  { id: 'grad-sunset', label: 'غروب' },
+  { id: 'grad-aurora', label: 'شفق' },
+  { id: 'grad-forest', label: 'جنگل' },
+  { id: 'pattern-dots', label: 'نقطه‌ای' },
+  { id: 'pattern-grid', label: 'شبکه‌ای' },
+  { id: 'pattern-bubbles', label: 'حبابی' }
+];
 function getWallpaperLabel(v) {
-  const map = { none: 'پیش‌فرض', 'grad-ocean': 'اقیانوس', 'grad-sunset': 'غروب', 'grad-aurora': 'شفق', 'grad-forest': 'جنگل', 'pattern-dots': 'نقطه‌ای', 'pattern-grid': 'شبکه‌ای', 'pattern-bubbles': 'حبابی' };
+  const map = { none: 'پیش‌فرض', 'grad-ocean': 'اقیانوس', 'grad-sunset': 'غروب', 'grad-aurora': 'شفق', 'grad-forest': 'جنگل', 'pattern-dots': 'نقطه‌ای', 'pattern-grid': 'شبکه‌ای', 'pattern-bubbles': 'حبابی', solid: 'رنگ ساده', custom: 'تصویر من' };
   return map[v] || v || 'پیش‌فرض';
 }
 
-function renderWallpaperPage(body) {
-  const D = (window.VXDesign && VXDesign.settings) ? VXDesign.settings : {};
-  const opts = ['none','grad-ocean','grad-sunset','grad-aurora','grad-forest','pattern-dots','pattern-grid','pattern-bubbles'];
-  let h = '<div class="settings-sec"><h3>پس‌زمینه چت</h3>';
-  h += '<div class="chip-row" id="wp-chips" role="radiogroup">';
-  opts.forEach(o => { h += '<button type="button" class="chip' + ((D.wallpaper||'none')===o?' on':'') + '" data-wp="' + escAttr(o) + '">' + esc(getWallpaperLabel(o)) + '</button>'; });
-  h += '</div></div>';
-  h += '<div class="settings-sec"><h3>تنظیمات پس‌زمینه</h3>';
-  h += '<div class="settings-row"><span>تاری پس‌زمینه</span><input type="range" id="wp-blur" min="0" max="40" step="1" value="' + (D.wallBlur||0) + '"></div>';
-  h += '<div class="settings-row"><span>روشنایی پس‌زمینه</span><input type="range" id="wp-bright" min="0.2" max="1.5" step="0.05" value="' + (D.wallBright==null?1:D.wallBright) + '"></div>';
-  h += setSwitchRow('wp-motion', 'حرکت پس‌زمینه', D.wallMotion !== false);
-  h += '</div>';
-  body.innerHTML = h;
-  body.querySelectorAll('[data-wp]').forEach(ch => ch.onclick = () => {
-    body.querySelectorAll('[data-wp]').forEach(x => x.classList.remove('on'));
-    ch.classList.add('on');
-    if (window.VXDesign && VXDesign.set) VXDesign.set('wallpaper', ch.dataset.wp);
-    VXSettings.set('appearance.wallpaper', ch.dataset.wp);
+/* Resize/compress a user-picked image so the data URL fits comfortably in
+   localStorage and never blocks the main thread on a 12MP photo. */
+function wpReadImageFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\//.test(file.type || '')) { reject(new Error('type')); return; }
+    if (file.size > 15 * 1024 * 1024) { reject(new Error('size')); return; }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('read'));
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      if (/^data:image\/gif/i.test(raw) && raw.length < 2500000) { resolve(raw); return; }
+      const img = new Image();
+      img.onerror = () => reject(new Error('decode'));
+      img.onload = () => {
+        try {
+          const maxDim = 1600;
+          const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+          const cw = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+          const ch = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+          const cv = document.createElement('canvas');
+          cv.width = cw; cv.height = ch;
+          const cx = cv.getContext('2d');
+          if (!cx) { resolve(raw); return; }
+          cx.drawImage(img, 0, 0, cw, ch);
+          let out = cv.toDataURL('image/jpeg', 0.82);
+          if (out.length > 2600000) out = cv.toDataURL('image/jpeg', 0.68);
+          if (out.length > 3200000) out = cv.toDataURL('image/jpeg', 0.55);
+          resolve(out.length < raw.length ? out : raw);
+        } catch (e) { reject(e); }
+      };
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
   });
-  const blur = body.querySelector('#wp-blur');
-  if (blur) blur.oninput = () => { if (window.VXDesign && VXDesign.set) VXDesign.set('wallBlur', Number(blur.value)); VXSettings.set('appearance.wallBlur', Number(blur.value)); };
-  const bright = body.querySelector('#wp-bright');
-  if (bright) bright.oninput = () => { if (window.VXDesign && VXDesign.set) VXDesign.set('wallBright', Number(bright.value)); VXSettings.set('appearance.wallBright', Number(bright.value)); };
-  const motion = body.querySelector('#wp-motion');
-  if (motion) motion.onchange = () => { if (window.VXDesign && VXDesign.set) VXDesign.set('wallMotion', motion.checked); VXSettings.set('appearance.wallMotion', motion.checked); };
+}
+
+function wpWallpaperMode() {
+  const D = window.VXDesign;
+  let mode = (D && D.wallpaper) || 'none';
+  try {
+    if (mode === 'custom' && !localStorage.getItem('vx_bgimg')) mode = 'none';
+    if (mode === 'solid' && !localStorage.getItem('vx_bg')) mode = 'none';
+  } catch (e) {}
+  return mode;
+}
+
+function wpUpdatePreview() {
+  const pv = document.getElementById('wp-preview');
+  if (!pv) return;
+  const mode = wpWallpaperMode();
+  pv.dataset.wallpaper = mode;
+  document.querySelectorAll('#wp-presets .wp-preset').forEach(btn => {
+    const on = btn.dataset.wp === mode;
+    btn.classList.toggle('is-on', on);
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  let img = '';
+  try { img = localStorage.getItem('vx_bgimg') || ''; } catch (e) {}
+  const imgPrev = document.getElementById('wp-image-preview');
+  if (imgPrev) {
+    imgPrev.classList.toggle('has-image', !!img);
+    if (img) imgPrev.style.setProperty('--wp-preview-image', 'url("' + img.replace(/"/g, '%22') + '")');
+    else imgPrev.style.removeProperty('--wp-preview-image');
+  }
+  const rm = document.getElementById('wp-image-remove');
+  if (rm) rm.disabled = !img;
+  const perf = document.getElementById('wp-perf-note');
+  const D = window.VXDesign;
+  if (perf && D) {
+    const p = D.wallPerf || {};
+    perf.classList.toggle('is-low', !!p.low);
+    if (p.fps != null) {
+      perf.textContent = p.low
+        ? 'FPS اندازه‌گیری‌شده: ' + faNum(p.fps) + ' — افت عملکرد تشخیص داده شد؛ تاری پس‌زمینه و شیشه‌ها به‌طور خودکار کاهش یافت (تاری مؤثر: ' + faNum(D.effectiveWallBlur != null ? D.effectiveWallBlur : 0) + 'px).'
+        : 'FPS اندازه‌گیری‌شده: ' + faNum(p.fps) + ' — کیفیت شیشه و تاری کامل است.';
+    } else {
+      perf.textContent = 'هنوز FPS اندازه‌گیری نشده است. با دکمهٔ زیر نرخ فریم را بسنج؛ در صورت افت، تاری به‌طور خودکار کم می‌شود.';
+    }
+  }
+}
+
+function wpApplyWallpaperMode(mode) {
+  const D = window.VXDesign;
+  if (!D) return;
+  if (mode === 'none') {
+    try { localStorage.removeItem('vx_bgimg'); localStorage.removeItem('vx_bg'); } catch (e) {}
+    if (typeof D.setWallpaper === 'function') D.setWallpaper('none');
+  } else if (mode === 'solid') {
+    const col = document.getElementById('wp-solid-color');
+    let hex = col && col.value ? col.value : '';
+    if (!/^#[0-9a-fA-F]{6}$/.test(hex)) { try { hex = localStorage.getItem('vx_bg') || '#3390ec'; } catch (e) { hex = '#3390ec'; } }
+    try { localStorage.setItem('vx_bg', hex); } catch (e) {}
+    if (typeof D.setWallpaper === 'function') D.setWallpaper('solid');
+  } else if (mode === 'custom') {
+    let has = false; try { has = !!localStorage.getItem('vx_bgimg'); } catch (e) {}
+    if (!has) { toast('اول یک تصویر انتخاب کن', 'error'); return; }
+    if (typeof D.setWallpaper === 'function') D.setWallpaper('custom');
+  } else if (typeof D.setWallpaper === 'function') {
+    D.setWallpaper(mode);
+  }
+  try { VXSettings.set('appearance.wallpaper', wpWallpaperMode()); } catch (e) {}
+  applyBackground();
+  wpUpdatePreview();
+}
+
+function renderWallpaperPage(body) {
+  const D = window.VXDesign || {};
+  const mode = wpWallpaperMode();
+  const blur = Number(D.wallBlur || 0);
+  const bright = D.wallBright == null ? 1 : Number(D.wallBright);
+  const motion = D.wallMotion !== false;
+  let solid = '#3390ec';
+  try { const s = localStorage.getItem('vx_bg') || ''; if (/^#[0-9a-fA-F]{6}$/.test(s)) solid = s; } catch (e) {}
+  let h = '<div class="wp-settings">';
+  h += '<div class="wp-preview" id="wp-preview" data-wallpaper="' + escAttr(mode) + '" role="img" aria-label="پیش‌نمایش پس‌زمینه چت">';
+  h += '<div class="wp-pv-chrome"><span class="wp-pv-dot" aria-hidden="true"></span><span class="wp-pv-lines"><span class="wp-pv-line long"></span><span class="wp-pv-line short"></span></span></div>';
+  h += '<div class="wp-pv-msgs"><div class="wp-pv-bubble">سلام! این پیش‌نمایش پس‌زمینه است.</div><div class="wp-pv-bubble mine">چقدر شیشه‌ای و نرم!</div></div>';
+  h += '<div class="wp-pv-composer"><span>پیام…</span></div>';
+  h += '</div>';
+
+  h += '<div class="settings-sec"><h3>پس‌زمینه‌های آماده</h3>';
+  h += '<div class="wp-preset-grid" id="wp-presets" role="radiogroup" aria-label="پس‌زمینه‌های آماده">';
+  WP_PRESETS.forEach(o => {
+    const on = mode === o.id;
+    h += '<button type="button" class="wp-preset' + (on ? ' is-on' : '') + '" role="radio" aria-checked="' + (on ? 'true' : 'false') + '" data-wp="' + escAttr(o.id) + '">';
+    h += '<span class="wp-swatch" data-wallpaper="' + escAttr(o.id) + '" aria-hidden="true"></span>';
+    h += '<span class="wp-preset-name">' + esc(o.label) + '</span></button>';
+  });
+  h += '</div></div>';
+
+  h += '<div class="settings-sec"><h3>رنگ ساده</h3>';
+  h += '<div class="settings-row wp-color-row"><label for="wp-solid-color">انتخاب رنگ</label>';
+  h += '<input type="color" id="wp-solid-color" class="wp-color-input" value="' + escAttr(solid) + '" aria-label="رنگ پس‌زمینه ساده">';
+  h += '<button type="button" class="wp-btn" id="wp-solid-apply">استفاده از رنگ ساده</button></div></div>';
+
+  h += '<div class="settings-sec"><h3>تصویر شخصی</h3>';
+  h += '<input type="file" id="wp-image-input" class="wp-file-input" accept="image/jpeg,image/png,image/webp,image/gif" aria-label="انتخاب تصویر پس‌زمینه">';
+  h += '<div class="wp-actions"><button type="button" class="wp-btn" id="wp-image-pick">انتخاب تصویر</button><button type="button" class="wp-btn" id="wp-image-remove">حذف تصویر</button></div>';
+  h += '<div class="wp-image-preview" id="wp-image-preview" aria-hidden="true"><span>پیش‌نمایش تصویر</span></div>';
+  h += setHint('تصویر فقط روی همین دستگاه ذخیره می‌شود و پیش از ذخیره به‌صورت فشرده در حافظه مرورگر نگه داشته می‌شود.');
+  h += '</div>';
+
+  h += '<div class="settings-sec"><h3>تنظیمات پس‌زمینه</h3>';
+  h += '<div class="wp-range-row"><label for="wp-blur">تاری پس‌زمینه</label><input type="range" id="wp-blur" min="0" max="40" step="1" value="' + blur + '" aria-label="تاری پس‌زمینه"><output class="wp-range-val" id="wp-blur-val">' + blur + 'px</output></div>';
+  h += '<div class="wp-range-row"><label for="wp-bright">روشنایی پس‌زمینه</label><input type="range" id="wp-bright" min="0.2" max="1.5" step="0.05" value="' + bright + '" aria-label="روشنایی پس‌زمینه"><output class="wp-range-val" id="wp-bright-val">' + Math.round(bright * 100) + '%</output></div>';
+  h += setSwitchRow('wp-motion', 'حرکت پس‌زمینه', motion);
+  h += '<div class="wp-actions"><button type="button" class="wp-btn" id="wp-measure">سنجش FPS و تنظیم خودکار تاری</button></div>';
+  h += '<div class="wp-perf-note" id="wp-perf-note" aria-live="polite"></div>';
+  h += '</div></div>';
+
+  body.innerHTML = h;
+  window.VXRefreshWallpaperPreview = wpUpdatePreview;
+
+  body.querySelectorAll('#wp-presets [data-wp]').forEach(btn => {
+    btn.onclick = () => wpApplyWallpaperMode(btn.dataset.wp);
+  });
+
+  const color = body.querySelector('#wp-solid-color');
+  if (color) {
+    color.oninput = () => {
+      if (wpWallpaperMode() === 'solid') {
+        try { localStorage.setItem('vx_bg', color.value); } catch (e) {}
+        applyBackground();
+        wpUpdatePreview();
+      }
+    };
+    color.onchange = () => wpApplyWallpaperMode('solid');
+  }
+  const solidApply = body.querySelector('#wp-solid-apply');
+  if (solidApply) solidApply.onclick = () => wpApplyWallpaperMode('solid');
+
+  const fileInput = body.querySelector('#wp-image-input');
+  const pick = body.querySelector('#wp-image-pick');
+  if (pick && fileInput) pick.onclick = () => { try { fileInput.click(); } catch (e) {} };
+  if (fileInput) fileInput.onchange = () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    wpReadImageFile(file).then((dataUrl) => {
+      try {
+        localStorage.setItem('vx_bgimg', dataUrl);
+      } catch (err) {
+        try { localStorage.removeItem('vx_bgimg'); } catch (e) {}
+        toast('حافظهٔ مرورگر برای ذخیرهٔ این تصویر کافی نیست', 'error');
+        return;
+      }
+      const D2 = window.VXDesign;
+      if (D2 && typeof D2.setWallpaper === 'function') D2.setWallpaper('custom');
+      try { VXSettings.set('appearance.wallpaper', 'custom'); } catch (e) {}
+      applyBackground();
+      wpUpdatePreview();
+      toast('تصویر پس‌زمینه ذخیره شد');
+    }).catch(() => toast('خواندن تصویر ناموفق بود', 'error'));
+  };
+  const removeImg = body.querySelector('#wp-image-remove');
+  if (removeImg) removeImg.onclick = () => {
+    try { localStorage.removeItem('vx_bgimg'); } catch (e) {}
+    if (fileInput) fileInput.value = '';
+    const D2 = window.VXDesign;
+    let solidLeft = false; try { solidLeft = !!localStorage.getItem('vx_bg'); } catch (e) {}
+    if (D2 && D2.wallpaper === 'custom' && typeof D2.setWallpaper === 'function') {
+      D2.setWallpaper(solidLeft ? 'solid' : 'none');
+      try { VXSettings.set('appearance.wallpaper', solidLeft ? 'solid' : 'none'); } catch (e) {}
+    }
+    applyBackground();
+    wpUpdatePreview();
+    toast('تصویر پس‌زمینه حذف شد');
+  };
+
+  const blurEl = body.querySelector('#wp-blur');
+  if (blurEl) blurEl.oninput = () => {
+    const v = Number(blurEl.value);
+    const out = body.querySelector('#wp-blur-val'); if (out) out.textContent = v + 'px';
+    const D2 = window.VXDesign;
+    if (D2 && typeof D2.setWallBlur === 'function') D2.setWallBlur(v);
+    try { VXSettings.set('appearance.wallBlur', v); } catch (e) {}
+    wpUpdatePreview();
+  };
+  const brightEl = body.querySelector('#wp-bright');
+  if (brightEl) brightEl.oninput = () => {
+    const v = Number(brightEl.value);
+    const out = body.querySelector('#wp-bright-val'); if (out) out.textContent = Math.round(v * 100) + '%';
+    const D2 = window.VXDesign;
+    if (D2 && typeof D2.setWallBright === 'function') D2.setWallBright(v);
+    try { VXSettings.set('appearance.wallBright', v); } catch (e) {}
+  };
+  const motionEl = body.querySelector('#wp-motion');
+  if (motionEl) motionEl.onchange = () => {
+    const D2 = window.VXDesign;
+    if (D2 && typeof D2.setWallMotion === 'function') D2.setWallMotion(motionEl.checked);
+    try { VXSettings.set('appearance.wallMotion', motionEl.checked); } catch (e) {}
+  };
+  const measure = body.querySelector('#wp-measure');
+  if (measure) measure.onclick = () => {
+    const D2 = window.VXDesign;
+    const note = body.querySelector('#wp-perf-note');
+    if (!D2 || typeof D2.measurePerformance !== 'function') { toast('سنجش عملکرد در این مرورگر پشتیبانی نمی‌شود', 'error'); return; }
+    measure.disabled = true;
+    if (note) note.textContent = 'در حال سنجش نرخ فریم…';
+    D2.measurePerformance({ durationMs: 900 }).then((res) => {
+      measure.disabled = false;
+      wpUpdatePreview();
+      if (res && res.reduced) toast('افت FPS تشخیص داده شد — تاری کاهش یافت');
+      else toast('نرخ فریم مناسب است');
+    }).catch(() => {
+      measure.disabled = false;
+      wpUpdatePreview();
+      toast('سنجش عملکرد ناموفق بود', 'error');
+    });
+  };
+
+  wpUpdatePreview();
   luc(body);
 }
 
