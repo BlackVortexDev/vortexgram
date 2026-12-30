@@ -1347,27 +1347,32 @@ html[data-theme] #messages .reaction-chip {
 #scroll-fab.hidden { display: none !important; }
 #scroll-fab:active { transform: scale(.94); }
 #scroll-fab .icon { width: 19px; height: 19px; }
+html[data-theme="night"] #scroll-fab .sf-badge,
 html[data-theme] #scroll-fab .sf-badge,
 #scroll-fab .sf-badge {
+  position: absolute !important;
+  inset-inline-start: auto !important;
+  inset-inline-end: auto !important;
+  left: -6px !important;
+  right: auto !important;
+  top: -8px !important;
+  bottom: auto !important;
+  min-width: 20px !important;
+  width: auto !important;
+  height: 20px !important;
+  padding: 0 5px !important;
+  box-sizing: border-box !important;
+  border-radius: var(--s24-r-pill) !important;
+  display: inline-grid !important;
+  place-items: center;
   background: var(--s24-accent) !important;
   color: var(--tg-accent-text) !important;
+  font-size: var(--s24-fs-11) !important;
+  font-weight: 800 !important;
+  line-height: 16px !important;
   border: 2px solid var(--tg-bg) !important;
-  position: absolute;
-  top: -6px;
-  inset-inline-start: -6px;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: var(--s24-r-pill);
-  display: inline-grid;
-  place-items: center;
-  background: var(--s24-accent);
-  color: var(--tg-accent-text);
-  font-size: var(--s24-fs-11);
-  font-weight: 800;
-  line-height: 1;
-  border: 2px solid var(--tg-bg);
-  box-shadow: none;
+  box-shadow: none !important;
+  overflow: visible !important;
 }
 
 /* Long-press chat menu preview card. */
