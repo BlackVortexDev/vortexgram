@@ -1149,6 +1149,8 @@ html[data-theme] #messages .s24-link-body { display: flex; flex-direction: colum
 html[data-theme] #messages .s24-link-domain { font-size: var(--s24-fs-11); font-weight: 700; color: var(--s24-accent); direction: ltr; text-align: right; }
 html[data-theme] #messages .msg.mine .s24-link-domain { color: inherit; opacity: .85; }
 html[data-theme] #messages .s24-link-title { font-size: var(--s24-fs-13); font-weight: 800; line-height: 1.55; color: inherit; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+html[data-theme] #messages .s24-link-title.is-domain { color: var(--s24-accent); direction: ltr; text-align: right; }
+html[data-theme] #messages .msg.mine .s24-link-title.is-domain { color: inherit; }
 html[data-theme] #messages .s24-link-desc { font-size: var(--s24-fs-11); line-height: 1.55; color: color-mix(in srgb, currentColor 75%, transparent); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* Voice message: waveform + time + speed in one calm glass tile. */

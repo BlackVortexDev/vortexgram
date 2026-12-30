@@ -434,14 +434,22 @@
   }
   function buildLinkPreview(bubble, url) {
     var host = ''; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return; }
+    function norm(s) { return String(s || '').trim().toLowerCase().replace(/^www\./, '').replace(/\/+$/, ''); }
     function paint(data) {
       if (!bubble.isConnected) return;
       var old = bubble.querySelector('.s24-link-card'); if (old) old.remove();
       var card = document.createElement('a');
       card.className = 's24-link-card'; card.href = url; card.target = '_blank'; card.rel = 'noopener noreferrer nofollow';
       card.setAttribute('dir', 'auto');
-      var title = (data && (data.title || data.description)) || host;
-      var desc = data && data.title && data.description ? data.description : '';
+      var shownHost = String((data && data.domain) || host || '').trim().replace(/^www\./, '');
+      var rawTitle = String((data && data.title) || '').trim();
+      var rawDesc = String((data && data.description) || '').trim();
+      var title = rawTitle || rawDesc || shownHost || host;
+      var desc = (rawTitle && rawDesc && norm(rawDesc) !== norm(rawTitle)) ? rawDesc : '';
+      /* Stage 25: never show the site name twice. When the page title is just
+         the domain, render one line; only keep the small domain chip when it
+         adds information beyond the title. */
+      var sameAsHost = !norm(title) || norm(title) === norm(shownHost) || norm(title) === norm(host);
       if (data && data.image) {
         var im = document.createElement('img'); im.className = 's24-link-img'; im.loading = 'lazy'; im.alt = ''; im.decoding = 'async';
         /* Only show the cover once it really decoded: a pending/blocked remote
@@ -451,9 +459,12 @@
         im.src = data.image;
       }
       var meta = document.createElement('div'); meta.className = 's24-link-body';
-      var dom = document.createElement('div'); dom.className = 's24-link-domain'; dom.textContent = host;
-      var tt = document.createElement('div'); tt.className = 's24-link-title'; tt.textContent = title;
-      meta.appendChild(dom); meta.appendChild(tt);
+      if (shownHost && !sameAsHost) {
+        var dom = document.createElement('div'); dom.className = 's24-link-domain'; dom.textContent = shownHost;
+        meta.appendChild(dom);
+      }
+      var tt = document.createElement('div'); tt.className = 's24-link-title' + (sameAsHost ? ' is-domain' : ''); tt.textContent = title;
+      meta.appendChild(tt);
       if (desc) { var dd = document.createElement('div'); dd.className = 's24-link-desc'; dd.textContent = desc; meta.appendChild(dd); }
       card.appendChild(meta);
       var metaRow = bubble.querySelector('.msg-meta');
