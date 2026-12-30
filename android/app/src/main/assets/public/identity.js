@@ -318,7 +318,7 @@
     var head = E('div', 'vx-id-card-head');
     var brand = E('span', 'vx-id-brand');
     brand.appendChild(IC('sparkles'));
-    brand.appendChild(E('span', '', 'URIDOX'));
+    brand.appendChild(E('span', '', (window.VX_BRAND_NAME || 'VortexGram')));
     var tagTxt = (o && o.self && !d.enabled) ? 'پیش‌نمایش · خصوصی' : 'کارت هویت';
     head.appendChild(brand);
     head.appendChild(E('span', 'vx-id-tag', tagTxt));
@@ -370,7 +370,7 @@
     if (meta.childNodes.length) card.appendChild(meta);
 
     var foot = E('div', 'vx-id-card-foot');
-    foot.appendChild(E('span', 'vx-id-foot-brand', 'URIDOX ID'));
+    foot.appendChild(E('span', 'vx-id-foot-brand', ((window.VX_BRAND_NAME || 'VortexGram') + ' ID')));
     foot.appendChild(E('span', 'vx-id-foot-handle', '@' + (d.username || '')));
     card.appendChild(foot);
     return card;
@@ -728,7 +728,7 @@
     accentField.appendChild(customRow);
     sec.appendChild(accentField);
 
-    var sinceSw = switchRow('نمایش تاریخ عضویت', 'تاریخ پیوستن به URIDOX روی کارت نمایش داده می‌شود.', d.showSince !== false, function (v) {
+    var sinceSw = switchRow('نمایش تاریخ عضویت', 'تاریخ پیوستن به VortexGram روی کارت نمایش داده می‌شود.', d.showSince !== false, function (v) {
       o.draft.showSince = v;
       renderCardPreview(o);
     }, 'since');
@@ -950,12 +950,12 @@
       ctx.direction = 'rtl';
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '700 26px Vazirmatn, system-ui, sans-serif';
-      ctx.fillText('URIDOX', W / 2 - 72, 118);
+      ctx.fillText('VortexGram', W / 2 - 46, 118);
       ctx.font = '500 20px Vazirmatn, system-ui, sans-serif';
       ctx.fillStyle = 'rgba(255,255,255,0.6)';
       ctx.fillText(!d.enabled ? 'کارت خصوصی' : 'کارت هویت', W / 2 + 86, 119);
       ctx.fillStyle = rgbStr(ac, 0.85);
-      ctx.beginPath(); ctx.arc(W / 2 - 142, 118, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(W / 2 - 160, 118, 7, 0, Math.PI * 2); ctx.fill();
 
       /* avatar */
       var avX = W / 2, avY = 292, avR = 96;
@@ -1042,7 +1042,7 @@
       ctx.fillText('اسکن کن تا کارت را ببینی', W / 2, 1110);
       ctx.fillStyle = rgbStr(ac, 0.85);
       ctx.font = '600 19px Vazirmatn, system-ui, sans-serif';
-      ctx.fillText('URIDOX ID  ·  /id/' + String(d.username || ''), W / 2, 1152);
+      ctx.fillText('VortexGram ID  ·  /id/' + String(d.username || ''), W / 2, 1152);
       return canvas;
     });
   }

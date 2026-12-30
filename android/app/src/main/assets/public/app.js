@@ -26,7 +26,7 @@ function vxPublicUrl(path) {
 window.vxPublicBase = vxPublicBase;
 window.vxPublicUrl = vxPublicUrl;
 const BOT_USERNAME = 'vortex_bot';
-const BOT_NAME = 'URIDOX AI';
+const BOT_NAME = 'VortexGram AI';
 const BOT_UID = 100000;
 let REACTIONS = ['👍', '❤️', '😂', '🥰', '😡', '👎', '🔥'];
 const REACTION_LABELS = { '👍': 'thumbs up', '❤️': 'heart', '😂': 'laughing face', '🥰': 'smiling face with hearts', '😡': 'angry face', '👎': 'thumbs down', '🔥': 'fire' };
@@ -658,6 +658,23 @@ function fmt(t) {
   const y = new Date(now); y.setDate(now.getDate() - 1);
   if (d.toDateString() === y.toDateString()) return 'دیروز ' + hh + ':' + mm;
   return d.toLocaleDateString('fa-IR') + ' ' + hh + ':' + mm;
+}
+/* Smart chat-list timestamp: clock for today, «دیروز» for yesterday, and a
+   compact date for older chats (no noisy clock in the row). */
+function fmtChatTime(t) {
+  if (!t) return '';
+  const d = new Date(t); const now = new Date();
+  if (isNaN(d.getTime())) return '';
+  const hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0');
+  if (d.toDateString() === now.toDateString()) return hh + ':' + mm;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return 'دیروز';
+  try {
+    if (d.getFullYear() === now.getFullYear()) {
+      return d.toLocaleDateString('fa-IR', { month: 'short', day: 'numeric' });
+    }
+  } catch (e) {}
+  return d.toLocaleDateString('fa-IR');
 }
 /* تاریخ کامل برای هدر نمایشگر رسانه — مثل تلگرام: «۶ آذر ۱۴۰۵، ۱۴:۳۰» */
 function fmtViewerDate(t) {
@@ -1685,7 +1702,7 @@ function pinCreateScreen() {
   pin.innerHTML = '<div class="pin-backdrop"></div>' +
     '<div class="pin-card">' +
     '<div class="pin-title" id="pin-title">یک PIN وارد کنید</div>' +
-    '<div class="pin-sub">برای ورود به URIDOX Messenger</div>' +
+    '<div class="pin-sub">برای ورود به VortexGram</div>' +
     '<div class="pin-dots"></div>' +
     '<div class="pin-err" id="pin-err"></div>' +
     '<div class="pin-keypad"></div>' +
@@ -1716,7 +1733,7 @@ function pinShow(mode) {
   const title = $('pin-title');
   if (mode === 'set') { title.textContent = 'تنظیم PIN'; $('pin-sub').textContent = 'یک PIN ۶ رقمی انتخاب کنید'; }
   else if (mode === 'change') { title.textContent = 'تغییر PIN'; $('pin-sub').textContent = 'PIN جدید را وارد کنید'; }
-  else { title.textContent = 'PIN وارد کنید'; $('pin-sub').textContent = 'برای ورود به URIDOX Messenger'; }
+  else { title.textContent = 'PIN وارد کنید'; $('pin-sub').textContent = 'برای ورود به VortexGram'; }
   $('pin-screen').classList.remove('hidden');
 }
 function pinHide() { const s = $('pin-screen'); if (s) s.classList.add('hidden'); }
@@ -1784,7 +1801,7 @@ function renderConvEmpty() {
   const wrap = document.createElement('div'); wrap.className = 'ce-wrap';
   const mark = document.createElement('div'); mark.className = 'ce-mark';
   mark.setAttribute('aria-hidden', 'true'); mark.textContent = 'U';
-  const h = document.createElement('h2'); h.textContent = 'به URIDOX Messenger خوش آمدید';
+  const h = document.createElement('h2'); h.textContent = 'به VortexGram خوش آمدید';
   const p = document.createElement('p'); p.textContent = 'پیام‌رسان سریع و امن — گفت‌وگو، فایل، ویس و ری‌اکشن، همه در یک‌جا. برای شروع یک گفت‌وگو را انتخاب کنید.';
   const cta = document.createElement('div'); cta.className = 'ce-cta';
   const b1 = document.createElement('button'); b1.className = 'btn primary'; b1.type = 'button';
@@ -2387,7 +2404,7 @@ function handleWS(d) {
       try { if (window.VXDocCollab && window.VXDocCollab.onSocketOpen) window.VXDocCollab.onSocketOpen(); } catch (e) {}
       try { if (window.VXSpaces && window.VXSpaces.onSocketOpen) window.VXSpaces.onSocketOpen(); } catch (e) {}
       break;
-    case 'users': state.users = d.users || []; scheduleChatListRefresh(); break;
+    case 'users': state.users = d.users || []; if (state.room) { try { renderRoomHeader(); } catch (e) {} } scheduleChatListRefresh(); break;
     case 'pong': wsPongAt = Date.now(); break;
     case 'profile-updated': applyProfileUpdate(d); break;
     case 'groups': state.groups = d.groups || []; scheduleChatListRefresh(); break;
@@ -2637,8 +2654,8 @@ function buildChatListRaw() {
   wrap.innerHTML = '';
   let rooms = allRoomIds().map((rid) => {
     const r = state.rooms[rid] || { messages: [], last: null, unread: 0 }; const last = r.last;
-    let title = rid, sub = '', isGroup = rid.startsWith('group:'), isBot = false, online = false, botAvatar = null;
-    if (isGroup) { const g = state.groups.find((x) => 'group:' + x.id === rid); title = g ? g.name : rid; sub = (g ? g.members.length : 0) + ' عضو'; }
+    let title = rid, sub = '', isGroup = rid.startsWith('group:'), isBot = false, online = false, botAvatar = null, avatar = null;
+    if (isGroup) { const g = state.groups.find((x) => 'group:' + x.id === rid); title = g ? g.name : rid; sub = (g ? g.members.length : 0) + ' عضو'; if (g && g.avatar) avatar = g.avatar; }
     else {
       const other = rid.slice(3).split('|').find((p) => p !== state.me.username);
       const cachedBot = (window.VXBotReply && window.VXBotReply.cachedUser) ? window.VXBotReply.cachedUser(other) : null;
@@ -2647,11 +2664,12 @@ function buildChatListRaw() {
       title = (other === BOT_USERNAME) ? BOT_NAME : (u.displayName || other);
       if (state.me.isAdmin) { const fu = state.users.find((x) => x.username === other); online = fu ? !!fu.online && !fu.banned : false; }
       if (isBot) { online = true; if (u.avatar) botAvatar = u.avatar; }
+      else if (u && u.avatar) avatar = u.avatar;
       if (window.VXBotReply && window.VXBotReply.ensureForRoom) { try { window.VXBotReply.ensureForRoom(rid); } catch (e) {} }
     }
     const flags = chatFlags(rid); const unread = computeUnread(rid, r);
     const lastMsg = last ? (last.from === state.me.username ? 'شما: ' : '') + previewText(last) : 'چت را شروع کنید';
-    return { rid, title, sub, lastMsg, lastTime: last ? last.time : 0, unread, online, pinned: flags.pinned === true, archived: !!flags.archived, muted: !!flags.muted, isBot, isGroup, botAvatar };
+    return { rid, title, sub, lastMsg, lastTime: last ? last.time : 0, unread, online, pinned: flags.pinned === true, archived: !!flags.archived, muted: !!flags.muted, isBot, isGroup, botAvatar, avatar };
   });
   const f = state.chatFilter || 'all';
   rooms = rooms.filter((r) => roomMatchesFolder(r.rid, r, f));
@@ -2752,11 +2770,13 @@ function chatItemEl(r) {
   } else if (r.isBot) {
     kindIcon = 'bot';
     if (r.botAvatar) avSrc = r.botAvatar;
+  } else if (r.avatar) {
+    avSrc = r.avatar;
   }
   const av = avatarEl(avSrc ? { avatar: avSrc, displayName: r.title } : { displayName: r.title }, 'md');
 
   const tag = r.isBot ? ' <span class="ci-tag bot">BOT</span>' : '';
-  const time = r.lastTime ? fmt(r.lastTime) : '';
+  const time = r.lastTime ? fmtChatTime(r.lastTime) : '';
   const flags = (r.pinned ? '<span class="ci-flag pin" title="سنجاق‌شده">' + ic('pin') + '</span>' : '')
     + (r.muted ? '<span class="ci-flag mute" title="بی‌صدا">' + ic('volume-x') + '</span>' : '');
   /* Telegram shows a draft or a live typing state in place of the preview. */
@@ -3704,10 +3724,14 @@ function renderRoomHeader() {
   }
   let avSrc = null;
   if (state.room && state.room.startsWith('group:')) { const g = state.groups.find((x) => 'group:' + x.id === state.room); if (g && g.avatar) avSrc = g.avatar; }
-  else if (state.room && state.room.startsWith('dm:') && window.VXBotReply && window.VXBotReply.cachedUser) {
+  else if (state.room && state.room.startsWith('dm:')) {
     const o = state.room.slice(3).split('|').find((p) => p !== state.me.username);
-    const bu = o ? window.VXBotReply.cachedUser(o) : null;
-    if (bu && bu.isBot && bu.avatar) avSrc = bu.avatar;
+    const su = o ? (state.users || []).find((x) => x.username === o) : null;
+    if (su && su.avatar) avSrc = su.avatar;
+    else if (o && window.VXBotReply && window.VXBotReply.cachedUser) {
+      const bu = window.VXBotReply.cachedUser(o);
+      if (bu && bu.avatar) avSrc = bu.avatar;
+    }
   }
   const av = avatarEl(avSrc ? { avatar: avSrc, displayName: roomTitle(state.room) } : { displayName: roomTitle(state.room) }, 'sm');
   av.id = 'conv-av'; const old = $('conv-av'); if (old) old.replaceWith(av);
@@ -13870,7 +13894,7 @@ const SETCATS = {
   'appearance':      { title: 'ظاهر گفتگو',       icon: 'palette',    desc: 'رنگ تأکید، حباب، شیشه و چگالی', grp: 'تنظیمات' },
   'theme-builder':   { title: 'تم‌ساز',            icon: 'palette',    desc: 'ساخت و ذخیرهٔ تم سفارشی با پیش‌نمایش زنده', grp: 'تنظیمات' },
   /* AI */
-  'ai':              { title: 'URIDOX AI',        icon: 'sparkles',   desc: 'دستیار هوشمند', grp: 'VortexGram Plus' },
+  'ai':              { title: 'VortexGram AI',        icon: 'sparkles',   desc: 'دستیار هوشمند', grp: 'VortexGram Plus' },
   /* ربات‌های سازنده */
   'my-bots':         { title: 'ربات‌های من',       icon: 'robot',      desc: 'ساخت ربات، کلید API، دستورها و وب‌هوک', grp: 'تنظیمات' },
   /* کمک */
@@ -14072,7 +14096,7 @@ function buildSetSearchIndex() {
     { cat: 'appearance', title: 'گردی حباب', sub2: 'ظاهر', kw: 'bubble radius حباب گردی' },
     { cat: 'appearance', title: 'کیفیت شیشه', sub2: 'ظاهر', kw: 'glass شیشه' },
     { cat: 'appearance', title: 'چگالی لیست', sub2: 'ظاهر', kw: 'density چگالی' },
-    { cat: 'ai', title: 'URIDOX AI', sub2: 'هوش مصنوعی', kw: 'ai هوش مصنوعی' },
+    { cat: 'ai', title: 'VortexGram AI', sub2: 'هوش مصنوعی', kw: 'ai هوش مصنوعی' },
     { cat: 'help', title: 'پرسش‌های رایج', sub2: 'کمک', kw: 'faq سوال' },
     { cat: 'help', title: 'حریم خصوصی', sub2: 'کمک', kw: 'privacy حریم خصوصی' },
     { cat: 'help', title: 'شرایط استفاده', sub2: 'کمک', kw: 'terms شرایط' },
@@ -15822,7 +15846,7 @@ function renderAppearancePage(body) {
 
 function renderAiPage(body) {
   const S = VXSettings;
-  let h = '<div class="settings-sec"><h3>' + ic('sparkles') + ' URIDOX AI</h3>';
+  let h = '<div class="settings-sec"><h3>' + ic('sparkles') + ' VortexGram AI</h3>';
   h += setSwitchRow('ai-enabled', 'فعال‌سازی دستیار هوشمند', S.get('ai.enabled') !== false, 'امکان استفاده از ویژگی‌های هوشمند در گفتگوها');
   h += '</div>';
   /* Stage 13 — on-device AI toggle (default off) + device/model card. */
@@ -15873,7 +15897,7 @@ function renderAiPage(body) {
 }
 
 function renderHelpPage(body) {
-  let h = '<div class="settings-sec"><h3>درباره URIDOX Messenger</h3>';
+  let h = '<div class="settings-sec"><h3>درباره VortexGram</h3>';
   h += '<div class="settings-row"><span>نسخه</span><b id="help-version">…</b></div>';
   h += '<div class="settings-row"><span>کامیت سرور</span><b id="help-commit" dir="ltr">…</b></div>';
   h += '<div class="settings-row"><span>زمان ساخت</span><b id="help-built">…</b></div>';
@@ -18393,7 +18417,7 @@ function vxInitPalette() {
     window.addEventListener('click', requestNotifOnce, true);
   } catch (e) {
     console.error('init crashed:', e);
-    try { showAuth(); } catch (e2) { alert('URIDOX: خطا هنگام راه‌اندازی — ' + e.message); }
+    try { showAuth(); } catch (e2) { alert('VortexGram: خطا هنگام راه‌اندازی — ' + e.message); }
   }
 })();
 /* Minimal ID3v2 tag parser ? reads title/artist/cover from an ArrayBuffer.
