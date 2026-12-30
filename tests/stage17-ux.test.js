@@ -133,7 +133,7 @@ test('stage17 item 3: reply quote summarises 2 lines or a media label, jumping h
   const html = read('public/index.html');
   const sw = read('public/sw.js');
   assert.ok(html.includes('app.js?v=353') && html.includes('style.css?v=240'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=353') && sw.includes('/style.css?v=240') && sw.includes('vortex-v526'), 'SW shell matches');
+  assert.ok(sw.includes('/app.js?v=353') && sw.includes('/style.css?v=240') && sw.includes('vortex-v527'), 'SW shell matches');
 });
 
 test('stage17 item 4: long-press lifts the message, dims/blurs the background, reaction bar above and action menu below with edge detection', () => {
@@ -176,7 +176,7 @@ test('stage17 item 4: long-press lifts the message, dims/blurs the background, r
   const html = read('public/index.html');
   const sw = read('public/sw.js');
   assert.ok(html.includes('app.js?v=353') && html.includes('style.css?v=240'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=353') && sw.includes('/style.css?v=240') && sw.includes('vortex-v526'), 'SW bumped');
+  assert.ok(sw.includes('/app.js?v=353') && sw.includes('/style.css?v=240') && sw.includes('vortex-v527'), 'SW bumped');
 });
 
 test('stage17 item 5: mobile search hides keyboard hints, opens preview via long-press or «پیش‌نمایش», and gives results full height', () => {
@@ -212,7 +212,7 @@ test('stage17 item 5: mobile search hides keyboard hints, opens preview via long
   assert.ok(/\.vx-palette-pvbtn\s*\{\s*display:\s*inline-flex;\s*\}/.test(css), 'preview button shown on mobile');
 
   assert.ok(html.includes('app.js?v=353') && html.includes('shell.css?v=36'), 'assets bumped');
-  assert.ok(sw.includes('/app.js?v=353') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v526'), 'SW bumped');
+  assert.ok(sw.includes('/app.js?v=353') && sw.includes('/shell.css?v=36') && sw.includes('vortex-v527'), 'SW bumped');
 });
 
 test('stage17 item 6: reaction chips wrap inside the message without overlapping the next bubble; group avatars fit their gutter and stay inside the viewport', () => {
@@ -248,7 +248,7 @@ test('stage17 item 6: reaction chips wrap inside the message without overlapping
   assert.ok(app.includes("wrap.appendChild(reactionsEl(m));") && app.includes("if (hasReactions) wrap.appendChild(reactionsEl(m));"), 'reaction row lives in normal flow after the bubble, before the next message');
 
   assert.ok(html.includes('style.css?v=240') && html.includes('tg/telegram-parity.css?v=35'), 'assets bumped');
-  assert.ok(sw.includes('/style.css?v=240') && sw.includes('/tg/telegram-parity.css?v=35') && sw.includes('vortex-v526'), 'SW bumped');
+  assert.ok(sw.includes('/style.css?v=240') && sw.includes('/tg/telegram-parity.css?v=35') && sw.includes('vortex-v527'), 'SW bumped');
 });
 
 test('stage17 item 7: bot card renderer, mini-apps and creator page are wired in the shell with bumped cache versions', () => {
@@ -260,7 +260,7 @@ test('stage17 item 7: bot card renderer, mini-apps and creator page are wired in
   assert.ok(html.includes('bot-cards.js?v=6'), 'bot card renderer included');
   assert.ok(html.includes('app.js?v=353'), 'app.js version bumped');
   assert.ok(sw.includes('/tg/bot-cards.css?v=9') && sw.includes('/bot-cards.js?v=6'), 'SW shell includes card assets');
-  assert.ok(sw.includes('/app.js?v=353') && sw.includes('vortex-v526'), 'SW cache bumped');
+  assert.ok(sw.includes('/app.js?v=353') && sw.includes('vortex-v527'), 'SW cache bumped');
   for (const f of ['mini-app.css', 'mini-app.js', 'poll.html', 'poll.js', 'expense.html', 'expense.js', 'calendar.html', 'calendar.js']) {
     assert.ok(fs.existsSync(path.join(ROOT, 'public', 'mini-apps', f)), 'mini-app asset exists: ' + f);
     if (f.endsWith('.css') || f.endsWith('.js')) assert.ok(sw.includes('/mini-apps/' + f), 'SW shell includes /mini-apps/' + f);

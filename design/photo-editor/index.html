@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phase 2 photo editor — static design boards</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="head">
+  <h1>ویرایشگر عکس — طراحی مرحله ۲</h1>
+  <span>شیشه‌ای، تک‌اکسنت، نوار پایین اختصاصی هر ابزار · ۳۹۰×۸۴۴ · روز/شب</span>
+</div>
+<div class="boards">
+
+  <!-- 1. crop + rotate, day -->
+  <div class="board">
+    <label>برش · روز · گوشه‌ها + نسبت‌ها + چرخش</label>
+    <div class="phone day">
+      <div class="bgwall"></div>
+      <div class="top">
+        <button class="ib">✕</button>
+        <div class="title">ویرایش عکس<small>۱۶۰۰ × ۱۰۶۷</small></div>
+        <button class="ib">↶</button>
+        <button class="ib">↷</button>
+        <button class="ib accent">✓</button>
+      </div>
+      <div class="stage">
+        <div class="photo a">
+          <img src="../../tests/fixtures/stage23/02-portrait-person.jpg" alt="">
+          <div class="exifchip">EXIF/GPS حذف می‌شود</div>
+          <div class="cropbox"><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+      <div class="dock">
+        <div class="rail">
+          <button class="on"><span class="ic">⌗</span>برش</button>
+          <button><span class="ic">✦</span>فیلتر</button>
+          <button><span class="ic">☼</span>تنظیم</button>
+          <button><span class="ic">✎</span>قلم</button>
+          <button><span class="ic">T</span>متن</button>
+        </div>
+        <div class="panel">
+          <div class="chips">
+            <button class="on">آزاد</button><button>۱:۱</button><button>۴:۵</button><button>۱۶:۹</button><button>۳:۴</button>
+          </div>
+          <div class="slider"><span>زاویه</span><div class="track"><b></b></div><output>۰°</output></div>
+          <div class="colors" style="justify-content:space-between">
+            <span style="font-size:11px;opacity:.7">چرخش</span>
+            <span style="display:flex;gap:10px">
+              <button class="ib" style="width:40px;height:40px;background:rgba(255,255,255,.14)">↺</button>
+              <button class="ib" style="width:40px;height:40px;background:rgba(255,255,255,.14)">↻</button>
+              <button class="ib" style="width:40px;height:40px;background:rgba(255,255,255,.14)">⇋</button>
+              <button class="ib" style="width:40px;height:40px;background:rgba(255,255,255,.14)">⇵</button>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. filters + adjustments, night -->
+  <div class="board">
+    <label>فیلتر زنده ≥۸ + شدت + تنظیم‌ها · شب</label>
+    <div class="phone night">
+      <div class="bgwall"></div>
+      <div class="top">
+        <button class="ib">✕</button>
+        <div class="title">ویرایش عکس<small>فیلتر: سینمایی</small></div>
+        <button class="ib">↶</button>
+        <button class="ib">↷</button>
+        <button class="ib accent">✓</button>
+      </div>
+      <div class="stage">
+        <div class="photo b">
+          <img src="../../tests/fixtures/stage23/03-night-city.jpg" alt="" style="filter:contrast(1.12) saturate(1.15) sepia(.12)">
+          <span class="filter-name">سینمایی · ۷۵٪</span>
+        </div>
+      </div>
+      <div class="dock">
+        <div class="rail">
+          <button><span class="ic">⌗</span>برش</button>
+          <button class="on"><span class="ic">✦</span>فیلتر</button>
+          <button><span class="ic">☼</span>تنظیم</button>
+          <button><span class="ic">✎</span>قلم</button>
+          <button><span class="ic">T</span>متن</button>
+        </div>
+        <div class="panel">
+          <div class="panel-title"><b>فیلترهای زنده</b><span>۱۰ فیلتر</span></div>
+          <div class="filters">
+            <figure><img src="../../tests/fixtures/stage23/03-night-city.jpg" alt=""><figcaption>اصلی</figcaption></figure>
+            <figure><img class="f1" src="../../tests/fixtures/stage23/03-night-city.jpg" alt=""><figcaption>وویید</figcaption></figure>
+            <figure><img class="f2" src="../../tests/fixtures/stage23/03-night-city.jpg" alt=""><figcaption>گرم</figcaption></figure>
+            <figure><img class="f3" src="../../tests/fixtures/stage23/03-night-city.jpg" alt=""><figcaption>مونو</figcaption></figure>
+            <figure><img class="f4" src="../../tests/fixtures/stage23/03-night-city.jpg" alt=""><figcaption>سینمایی</figcaption></figure>
+          </div>
+          <div class="slider"><span>شدت</span><div class="track"><b style="inset-inline-start:72%"></b></div><output>۷۵٪</output></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. text + sticker, day -->
+  <div class="board">
+    <label>متن (فونت/رنگ/جابه‌جایی/چرخش) + ایموجی · روز</label>
+    <div class="phone day">
+      <div class="bgwall"></div>
+      <div class="top">
+        <button class="ib">✕</button>
+        <div class="title">ویرایش عکس<small>۱۶۰۰ × ۱۰۶۷</small></div>
+        <button class="ib">↶</button>
+        <button class="ib">↷</button>
+        <button class="ib accent">✓</button>
+      </div>
+      <div class="stage">
+        <div class="photo c">
+          <img src="../../tests/fixtures/stage23/05-horizontal-wide.jpg" alt="">
+          <span class="emojibadge">🔥</span>
+          <div class="textbox">تعطیلات!</div>
+        </div>
+      </div>
+      <div class="dock">
+        <div class="rail">
+          <button><span class="ic">⌗</span>برش</button>
+          <button><span class="ic">✦</span>فیلتر</button>
+          <button><span class="ic">☼</span>تنظیم</button>
+          <button><span class="ic">✎</span>قلم</button>
+          <button class="on"><span class="ic">T</span>متن</button>
+        </div>
+        <div class="panel">
+          <div class="field">تعطیلات!<span>↻ ۶°−</span></div>
+          <div class="fonts">
+            <button class="on">وزیرمتن</button><button style="font-family:serif">سریف</button><button style="font-family:monospace">مونو</button>
+          </div>
+          <div class="colors">
+            <i class="on" style="background:#fff"></i><i style="background:#111"></i><i style="background:#e53935"></i><i style="background:#3e88f7"></i><i style="background:#fdd835"></i><i style="background:#43a047"></i>
+            <span style="margin-inline-start:auto;font-size:11px;opacity:.75">دسته: قرمز</span>
+          </div>
+          <div class="slider"><span>اندازه</span><div class="track"><b style="inset-inline-start:46%"></b></div><output>۳۰</output></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. export sheet, night -->
+  <div class="board">
+    <label>خروجی: خودکار/HD/اصلی با حجم واقعی + ارسال به‌صورت فایل · شب</label>
+    <div class="phone night">
+      <div class="bgwall"></div>
+      <div class="top">
+        <button class="ib">✕</button>
+        <div class="title">ویرایش عکس<small>۱۶۰۰ × ۱۰۶۷</small></div>
+        <button class="ib">↶</button>
+        <button class="ib">↷</button>
+        <button class="ib accent">✓</button>
+      </div>
+      <div class="stage">
+        <div class="photo c">
+          <img src="../../tests/fixtures/stage23/01-landscape-day.jpg" alt="" style="filter:saturate(1.2) contrast(1.05)">
+        </div>
+      </div>
+      <div class="scrim"></div>
+      <div class="sheet">
+        <div class="grab"></div>
+        <h3>خروجی و ارسال</h3>
+        <div class="qual">
+          <button class="on">
+            <span class="dot"></span>
+            <span class="meta"><b>خودکار</b><small>حداکثر ۱۶۰۰px · کیفیت ۸۶٪</small></span>
+            <span class="size">۳۸۴ KB</span>
+          </button>
+          <button>
+            <span class="dot"></span>
+            <span class="meta"><b>HD</b><small>حداکثر ۲۰۴۸px · کیفیت ۹۲٪</small></span>
+            <span class="size">۶۱۲ KB</span>
+          </button>
+          <button>
+            <span class="dot"></span>
+            <span class="meta"><b>اصلی</b><small>اندازه کامل ۱۶۰۰×۱۰۶۷ · کیفیت ۹۶٪</small></span>
+            <span class="size">۹۴۸ KB</span>
+          </button>
+        </div>
+        <div class="note"><span>🛡</span><span>فراداده EXIF و موقعیت GPS هنگام خروجی حذف می‌شود؛ چرخش دستگاه اصلاح شده است.</span></div>
+        <div class="toggle"><span>ارسال به‌صورت فایل (بدون فشرده‌سازی بیشتر)</span><span class="switch"></span></div>
+        <button class="bigbtn">ارسال عکس</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

@@ -713,7 +713,7 @@ test('stage19 ph2 static: client files are DOM-built, assets bumped, CSS token-o
   assert.ok(html.includes('tg/bot-reply.js?v=3'), 'bot-reply script included');
   assert.ok(html.includes('tg/bot-cards.css?v=9') && html.includes('bot-cards.js?v=6'), 'bot assets bumped');
   assert.ok(html.includes('app.js?v=353') && html.includes('tg/bot-info.js?v=22') && html.includes('icons.js?v=105'), 'client assets bumped');
-  assert.ok(sw.includes("vortex-v526"), 'SW cache bumped');
+  assert.ok(sw.includes("vortex-v527"), 'SW cache bumped');
   for (const asset of ['/tg/bot-reply.js?v=3', '/tg/bot-cards.css?v=9', '/bot-cards.js?v=6', '/tg/bot-info.js?v=22', '/app.js?v=353', '/icons.js?v=105']) {
     assert.ok(sw.includes(asset), 'SW shell includes ' + asset);
   }

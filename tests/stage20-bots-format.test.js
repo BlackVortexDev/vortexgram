@@ -428,7 +428,7 @@ test('stage20 ph3 static: DOM-only client assets, versions, SW cache, CSS tokens
   assert.ok(html.indexOf('tg/bot-format.js?v=2') < html.indexOf('app.js?v=353'), 'bot-format loads before app.js');
   assert.ok(html.indexOf('tg/bot-reply.js?v=3') < html.indexOf('tg/bot-inline-mode.js?v=2'), 'bot-inline-mode loads after bot-reply');
   assert.ok(html.includes('tg/bot-cards.css?v=9') && html.includes('app.js?v=353'), 'asset versions bumped');
-  assert.ok(sw.includes("var CACHE = 'vortex-v526'"), 'SW cache bumped');
+  assert.ok(sw.includes("var CACHE = 'vortex-v527'"), 'SW cache bumped');
   for (const asset of ['/tg/bot-format.js?v=2', '/tg/bot-inline-mode.js?v=2', '/tg/bot-cards.css?v=9', '/app.js?v=353']) {
     assert.ok(sw.includes('"' + asset + '"'), 'SW shell includes ' + asset);
   }
