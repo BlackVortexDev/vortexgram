@@ -1,3 +1,4 @@
+const BRAND_NAME = 'VortexGram';
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -1849,7 +1850,7 @@ app.use(express.static(path.join(__dirname, 'public'), { etag: false, lastModifi
 function invitePage(refName, ref) {
   const e = String(refName == null ? '' : refName).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   const href = ref ? '/app?invite=' + encodeURIComponent(ref) : '/app';
-  return '<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>دعوت به VORTEXGRAM</title><style>body{margin:0;font-family:Vazirmatn,Tahoma,sans-serif;background:#0a0e1a;color:#e8ecf6;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:16px}*{box-sizing:border-box}.card{background:#12182a;border:1px solid #1f2a44;border-radius:20px;padding:42px 32px;max-width:400px;width:100%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}.mark{font-size:44px;font-weight:800}.mark b{color:#6ea8fe}h1{font-size:20px;margin:14px 0 6px}p{color:#9aa8c7;font-size:14px;line-height:1.9;margin:0 0 24px;direction:rtl}a.btn{display:inline-block;background:#6ea8fe;color:#002e5c;padding:13px 30px;border-radius:12px;font-weight:800;text-decoration:none;font-size:15px}.sub{font-size:11px;color:#5b6b8f;margin-top:18px}</style></head><body><div class="card"><div class="mark">V<b>ORTEX</b></div><h1>فقط ' + e + ' مونده!</h1><p>' + e + ' شما را به <b>VORTEXGRAM</b> دعوت کرده تا باهم چت کنید. با یک کلیک وارد شو و گفتگو رو شروع کن.</p><a class="btn" href="' + href + '">ورود به VORTEXGRAM</a><div class="sub">پیام‌رسان گیمینگ — سریع، امن و رایگان</div></div></body></html>';
+  return '<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>دعوت به VortexGram</title><style>body{margin:0;font-family:Vazirmatn,Tahoma,sans-serif;background:#0a0e1a;color:#e8ecf6;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:16px}*{box-sizing:border-box}.card{background:#12182a;border:1px solid #1f2a44;border-radius:20px;padding:42px 32px;max-width:400px;width:100%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}.mark{font-size:44px;font-weight:800}.mark b{color:#6ea8fe}h1{font-size:20px;margin:14px 0 6px}p{color:#9aa8c7;font-size:14px;line-height:1.9;margin:0 0 24px;direction:rtl}a.btn{display:inline-block;background:#6ea8fe;color:#002e5c;padding:13px 30px;border-radius:12px;font-weight:800;text-decoration:none;font-size:15px}.sub{font-size:11px;color:#5b6b8f;margin-top:18px}</style></head><body><div class="card"><div class="mark">V<b>ORTEX</b></div><h1>فقط ' + e + ' مونده!</h1><p>' + e + ' شما را به <b>VortexGram</b> دعوت کرده تا باهم چت کنید. با یک کلیک وارد شو و گفتگو رو شروع کن.</p><a class="btn" href="' + href + '">ورود به VortexGram</a><div class="sub">پیام‌رسان گیمینگ — سریع، امن و رایگان</div></div></body></html>';
 }
 app.get('/invite', (req, res) => {
   const ref = String(req.query.ref || '').slice(0, 50).replace('@', '').toLowerCase();
@@ -1934,7 +1935,7 @@ app.post('/api/send-code', async (req, res) => {
     }
     return res.json({ ok: true, needsName: true });
   }
-  const sms = await sendSMS(phone, `کد ورود VORTEXGRAM: ${code}`);
+  const sms = await sendSMS(phone, `کد ورود ${BRAND_NAME}: ${code}`);
   const out = { ok: true };
   const devCode = devCodeFor(code);
   if (devCode) out.devCode = devCode;
@@ -2663,7 +2664,7 @@ function identityPublicPage(req, target, ident) {
     '<span class="vx-pub-orb o2" aria-hidden="true"></span>' +
     '<span class="vx-pub-sheen" aria-hidden="true"></span>' +
     '<header class="vx-pub-card-head">' +
-    '<span class="vx-pub-brand">URIDOX <span>· کارت هویت</span></span>' +
+    '<span class="vx-pub-brand">' + BRAND_NAME + ' <span>· کارت هویت</span></span>' +
     '<span class="vx-pub-tag">عمومی</span>' +
     '</header>' +
     '<div class="vx-pub-avatar" aria-hidden="true"><span>' + e(identityInitialOf(name)) + '</span></div>' +
@@ -2671,8 +2672,8 @@ function identityPublicPage(req, target, ident) {
     '<p class="vx-pub-username" dir="ltr">@' + e(target.username) + '</p>' +
     (headline ? '<p class="vx-pub-headline">' + e(headline) + '</p>' : '') +
     '<div class="vx-pub-qr">' + qr + '</div>' +
-    '<a class="vx-pub-btn" href="' + e(appUrl) + '">باز کردن در Vortexgram</a>' +
-    '<p class="vx-pub-foot">URIDOX ID <span>· کارت هویت عمومی</span></p>' +
+    '<a class="vx-pub-btn" href="' + e(appUrl) + '">باز کردن در VortexGram</a>' +
+    '<p class="vx-pub-foot">' + BRAND_NAME + ' ID <span>· کارت هویت عمومی</span></p>' +
     '</article>' +
     '</main></body></html>';
 }
@@ -2694,7 +2695,7 @@ function identityMissingPage(req, username) {
     '<span class="vx-pub-orb o1" aria-hidden="true"></span>' +
     '<span class="vx-pub-sheen" aria-hidden="true"></span>' +
     '<header class="vx-pub-card-head">' +
-    '<span class="vx-pub-brand">URIDOX <span>· کارت هویت</span></span>' +
+    '<span class="vx-pub-brand">' + BRAND_NAME + ' <span>· کارت هویت</span></span>' +
     '<span class="vx-pub-tag">خصوصی</span>' +
     '</header>' +
     '<div class="vx-pub-lock" aria-hidden="true">' +
@@ -2703,8 +2704,8 @@ function identityMissingPage(req, username) {
     '<h1 class="vx-pub-name">کارت هویت پیدا نشد</h1>' +
     '<p class="vx-pub-headline">این کارت هویت عمومی نیست یا وجود ندارد.</p>' +
     '<div class="vx-pub-qr">' + qr + '</div>' +
-    '<a class="vx-pub-btn" href="/app">باز کردن در Vortexgram</a>' +
-    '<p class="vx-pub-foot">URIDOX ID <span>· کارت هویت عمومی</span></p>' +
+    '<a class="vx-pub-btn" href="/app">باز کردن در VortexGram</a>' +
+    '<p class="vx-pub-foot">' + BRAND_NAME + ' ID <span>· کارت هویت عمومی</span></p>' +
     '</article>' +
     '</main></body></html>';
 }
@@ -2854,7 +2855,7 @@ function identityOgFrame(ctx, accent, mode, name, headline, username, url) {
   ctx.direction = 'ltr';
   ctx.font = '800 26px ' + family;
   ctx.fillStyle = accentRgba(0.98);
-  ctx.fillText('URIDOX', 956, 118);
+  ctx.fillText(BRAND_NAME, 956, 118);
   ctx.fillStyle = 'rgba(255,255,255,0.55)';
   ctx.beginPath();
   ctx.arc(944, 118, 4, 0, Math.PI * 2);
@@ -3411,7 +3412,7 @@ app.post('/api/profile/phone/send-code', auth, async (req, res) => {
   if (db.users.some((u) => u !== req.user && u.phone === phone)) return res.status(409).json({ error: 'این شماره قبلاً برای حساب دیگری ثبت شده است' });
   const code = genCode();
   pendingPhoneCodes.set(req.user.username, { phone, code, exp: Date.now() + 5 * 60 * 1000 });
-  const sms = await sendSMS(phone, `کد تغییر شماره VORTEXGRAM: ${code}`);
+  const sms = await sendSMS(phone, `کد تغییر شماره ${BRAND_NAME}: ${code}`);
   const out = { ok: true };
   const devCode = devCodeFor(code);
   if (devCode) out.devCode = devCode;
@@ -3451,7 +3452,7 @@ app.post('/api/profile/delete-account/send-code', auth, async (req, res) => {
   if (!req.user.phone) return res.status(400).json({ error: 'برای این حساب شماره‌ای ثبت نشده است — با رمز عبور تأیید کن', needPassword: true });
   const code = genCode();
   pendingDeleteCodes.set(req.user.username, { code, exp: Date.now() + 5 * 60 * 1000 });
-  const sms = await sendSMS(req.user.phone, `کد حذف حساب VORTEXGRAM: ${code}`);
+  const sms = await sendSMS(req.user.phone, `کد حذف حساب ${BRAND_NAME}: ${code}`);
   const out = { ok: true };
   const devCode = devCodeFor(code);
   if (devCode) out.devCode = devCode;

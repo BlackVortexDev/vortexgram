@@ -1,6 +1,6 @@
 {
   "appId": "ir.vortexgram.app",
-  "appName": "VORTEXGRAM",
+  "appName": "VortexGram",
   "webDir": "public",
   "server": {
     "url": "https://vortexgram.onrender.com",

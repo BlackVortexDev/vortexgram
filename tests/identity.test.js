@@ -305,7 +305,7 @@ test('identity REST: private default, validation, unicode sanitization, unified 
     assert.ok(rr.text.includes('عنوان کارت عمومی'), 'headline rendered');
     assert.ok(rr.text.includes('--vx-pub-accent:#EC4899'), 'accent rendered');
     assert.ok(rr.text.includes('vx-pub-qr-svg') && rr.text.includes('<svg'), 'server-side QR rendered');
-    assert.ok(rr.text.includes('باز کردن در Vortexgram'), 'open-in-app button rendered');
+    assert.ok(rr.text.includes('باز کردن در VortexGram'), 'open-in-app button rendered');
     assert.ok(rr.text.includes('/app?identity=bob'), 'button links to app card deep link');
     assert.ok(rr.text.includes('og:title') && rr.text.includes('og:description') && rr.text.includes('og:type') && rr.text.includes('og:url'), 'OpenGraph meta tags');
     assert.ok(rr.text.includes('og:image') && rr.text.includes('twitter:card') && rr.text.includes('twitter:title') && rr.text.includes('twitter:description') && rr.text.includes('twitter:image'), 'Twitter meta tags');

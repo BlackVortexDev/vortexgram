@@ -36,15 +36,46 @@ if ('serviceWorker' in navigator) {
     history.replaceState(null, '', '/app');
   }
 
+  /* ── Install suggestion (Stage 24, Section 1) ────────────────────────────
+     Rules:
+       · shown only after the app has been opened on SEVERAL separate visits
+         (VISIT_THRESHOLD different days/opens), never on the first run;
+       · it is an in-flow glass chip at the end of the chat-list header, so it
+         can never cover a chat row or the conversation;
+       · "later" hides it for 30 days (not forever), installing hides it for
+         good. A single visit counter keeps this cheap and privacy-friendly. */
+  var VISIT_KEY = 'vx_pwa_visits';
+  var DISMISS_KEY = 'vx_pwa_dismissed_until';
+  var INSTALLED_KEY = 'vx_pwa_installed';
+  var VISIT_THRESHOLD = 5;
+  var DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
   var def = null;
   var banner = null;
-  var DISMISS_KEY = 'vx_pwa_dismissed';
 
-  function dismissed() {
-    try { return localStorage.getItem(DISMISS_KEY) === '1'; } catch (err) { return false; }
+  function brand() { return window.VX_BRAND_NAME || 'VortexGram'; }
+  function readNum(key) { try { return Number(localStorage.getItem(key) || 0) || 0; } catch (err) { return 0; } }
+  function write(key, val) { try { localStorage.setItem(key, String(val)); } catch (err) {} }
+  function isStandalone() {
+    try {
+      return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+    } catch (err) { return false; }
+  }
+  function countVisit() {
+    if (isStandalone()) return;
+    // One increment per browser session; a reload in the same session is not a new use.
+    try {
+      if (sessionStorage.getItem('vx_pwa_counted')) return;
+      sessionStorage.setItem('vx_pwa_counted', '1');
+    } catch (err) {}
+    write(VISIT_KEY, readNum(VISIT_KEY) + 1);
+  }
+  function suppressed() {
+    if (readNum(INSTALLED_KEY) === 1) return true;
+    var until = readNum(DISMISS_KEY);
+    return until > Date.now();
   }
   function dismiss() {
-    try { localStorage.setItem(DISMISS_KEY, '1'); } catch (err) {}
+    write(DISMISS_KEY, Date.now() + DISMISS_MS);
     if (banner && banner.isConnected) banner.remove();
     banner = null;
   }
@@ -59,28 +90,47 @@ if ('serviceWorker' in navigator) {
     } catch (e) {}
   }
 
+  function host() {
+    // Prefer the chat-list header's flow (chips after the folder strip).
+    var top = document.querySelector('#chat-list-column .cl-top');
+    return top && top.isConnected ? top : null;
+  }
+
   function build() {
     if (banner && banner.isConnected) return banner;
+    var h = host();
+    if (!h) return null;
     var el = document.createElement('div');
     el.id = 'pwa-banner';
+    el.className = 'pwa-chip';
     el.setAttribute('role', 'region');
-    el.setAttribute('aria-label', 'نصب اپ URIDOX Messenger');
-    el.innerHTML = '<span class="pwa-banner-text">URIDOX Messenger را نصب کنید</span>' +
-      '<button type="button" class="pwa-banner-install">نصب</button>' +
-      '<button type="button" class="pwa-banner-close" aria-label="بستن پیشنهاد نصب">\u00d7</button>';
-    document.body.appendChild(el);
+    el.setAttribute('aria-label', 'نصب اپ ' + brand());
+    var text = document.createElement('span');
+    text.className = 'pwa-banner-text';
+    text.textContent = brand() + ' را نصب کن';
+    var install = document.createElement('button');
+    install.type = 'button';
+    install.className = 'pwa-banner-install';
+    install.textContent = 'نصب';
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'pwa-banner-close';
+    close.setAttribute('aria-label', 'بستن پیشنهاد نصب برای ۳۰ روز');
+    close.textContent = '×';
+    el.appendChild(text); el.appendChild(install); el.appendChild(close);
+    h.appendChild(el);
     banner = el;
-    el.querySelector('.pwa-banner-install').addEventListener('click', function () {
+    install.addEventListener('click', function () {
       if (def) { try { def.prompt(); } catch (err) {} def = null; }
       else installFallback();
     });
-    el.querySelector('.pwa-banner-close').addEventListener('click', dismiss);
+    close.addEventListener('click', dismiss);
     return el;
   }
 
   function show() {
-    if (dismissed()) return;
-    if (window.matchMedia('(display-mode: standalone)').matches) return;
+    if (isStandalone() || suppressed()) return;
+    if (readNum(VISIT_KEY) < VISIT_THRESHOLD) return;
     build();
   }
 
@@ -90,11 +140,15 @@ if ('serviceWorker' in navigator) {
     show();
   });
 
-  if (!window.matchMedia('(display-mode: standalone)').matches) {
-    setTimeout(show, 1500);
+  countVisit();
+  if (!isStandalone()) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(show, 1800); });
+    else setTimeout(show, 1800);
   }
 
   window.addEventListener('appinstalled', function () {
-    dismiss();
+    write(INSTALLED_KEY, 1);
+    if (banner && banner.isConnected) banner.remove();
+    banner = null;
   });
 })();
