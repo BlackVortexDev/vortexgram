@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VortexGram — Chat refresh design board (Stage 24)</title>
+<style>
+:root{
+  --bg:#eef2fa;--surface:#ffffff;--surface2:#f1f3f8;--text:#0f172a;--text2:#64748b;
+  --accent:#0a84ff;--accent-soft:#e3f0ff;--accent-ink:#ffffff;
+  --glass:rgba(255,255,255,.62);--edge:rgba(255,255,255,.7);--hair:rgba(15,23,42,.08);
+  --out:#d8f7c9;--in:#ffffff;--ok:#22c55e;--danger:#ef4444;--purple:#8b5cf6;
+  --r-sheet:28px;--r-tile:12px;--r-pill:999px;
+  --fs-11:11px;--fs-13:13px;--fs-17:17px;
+  --ease:cubic-bezier(.2,.8,.2,1);
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:Vazirmatn,"Segoe UI",Tahoma,sans-serif;color:var(--text);
+  background:
+    radial-gradient(900px 600px at 85% -10%,#b9d5ff 0,transparent 60%),
+    radial-gradient(700px 500px at 5% 30%,#d9c8ff 0,transparent 55%),
+    radial-gradient(700px 500px at 70% 110%,#b7f0cf 0,transparent 55%),
+    var(--bg);
+  min-height:100vh;padding:32px 20px 64px}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:24px}
+header h1{margin:0 0 6px;font-size:28px;letter-spacing:-.02em}
+header p{margin:0;color:var(--text2);font-size:14px;line-height:1.9}
+.badge{display:inline-block;padding:3px 10px;border-radius:var(--r-pill);background:var(--accent);color:#fff;font-size:11px;font-weight:700;vertical-align:middle;margin-inline-start:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{background:var(--glass);border:1px solid var(--edge);border-radius:var(--r-sheet);
+  padding:16px 18px;backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%);
+  box-shadow:0 8px 30px rgba(15,23,42,.08)}
+.card h2{margin:0 0 12px;font-size:15px}
+.card small{color:var(--text2);font-size:11px;line-height:1.8}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.swatch{width:48px;height:48px;border-radius:var(--r-tile);border:1px solid var(--hair);display:grid;place-items:end center;font-size:9px;color:var(--text2);padding-bottom:3px}
+.tok{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font-size:12px}
+.tok b{display:block;font-size:13px}
+.tok span{color:var(--text2);font-size:11px}
+.type-demo{display:flex;align-items:baseline;gap:12px;padding:6px 0;border-bottom:1px solid var(--hair)}
+.type-demo:last-child{border:0}
+.type-demo em{color:var(--text2);font-size:11px;font-style:normal;min-width:92px}
+/* chat list mock */
+.phone{width:340px;max-width:100%;margin:0 auto;border-radius:var(--r-sheet);padding:10px;
+  background:linear-gradient(160deg,rgba(255,255,255,.55),rgba(255,255,255,.28));border:1px solid var(--edge);
+  backdrop-filter:blur(18px);box-shadow:0 12px 36px rgba(15,23,42,.14)}
+.hdr{height:44px;border-radius:var(--r-pill);background:var(--glass);border:1px solid var(--edge);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:15px;margin-bottom:8px}
+.search{height:40px;border-radius:var(--r-pill);background:rgba(255,255,255,.7);border:1px solid var(--edge);display:flex;align-items:center;padding:0 14px;color:var(--text2);font-size:12px;margin-bottom:8px}
+.tabs{display:flex;gap:6px;margin-bottom:8px;overflow:hidden}
+.tab{flex:none;height:34px;padding:0 12px;border-radius:var(--r-pill);background:rgba(255,255,255,.55);border:1px solid var(--edge);display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600}
+.tab.on{background:var(--accent);color:#fff;border-color:transparent;font-weight:800}
+.tab i{min-width:18px;height:18px;border-radius:var(--r-pill);background:rgba(15,23,42,.08);display:inline-grid;place-items:center;font-style:normal;font-size:10px}
+.tab.on i{background:rgba(255,255,255,.24)}
+.install{height:44px;border-radius:var(--r-pill);background:rgba(255,255,255,.62);border:1px solid var(--edge);display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;font-size:12px;margin-bottom:8px}
+.install b{margin-inline-start:auto;font-weight:700}
+.install .go{height:30px;padding:0 14px;border-radius:var(--r-pill);background:var(--accent);color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center}
+.chat{background:rgba(255,255,255,.66);border:1px solid rgba(255,255,255,.7);border-radius:16px;padding:10px 12px;display:flex;align-items:center;gap:10px;margin-bottom:6px;box-shadow:0 2px 10px rgba(15,23,42,.05)}
+.av{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:800;font-size:17px;flex:none;position:relative}
+.av.g1{background:linear-gradient(135deg,#12b981,#059669)}
+.av.g2{background:linear-gradient(135deg,#818cf8,#6d28d9)}
+.av.g3{background:linear-gradient(135deg,#3b82f6,#1d4ed8)}
+.dot{position:absolute;inset-block-end:-1px;inset-inline-end:-1px;width:14px;height:14px;border-radius:50%;background:var(--ok);border:2.5px solid #fff}
+.cbody{min-width:0;flex:1}
+.crow{display:flex;align-items:center;gap:6px}
+.name{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.time{margin-inline-start:auto;font-size:11px;color:var(--text2);font-variant-numeric:tabular-nums;flex:none}
+.last{font-size:13px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.last.typing{color:var(--accent)}
+.badge2{min-width:24px;height:22px;padding:0 6px;border-radius:var(--r-pill);background:var(--accent);color:#fff;font-size:11px;font-weight:800;display:inline-grid;place-items:center;flex:none}
+.badge2.muted{background:#94a3b8}
+.pin{width:14px;height:14px;border-radius:50%;border:2px solid var(--accent);flex:none}
+/* bubbles */
+.thread{border-radius:20px;padding:12px;background:linear-gradient(160deg,rgba(255,255,255,.35),rgba(255,255,255,.15));border:1px solid var(--edge)}
+.day{align-self:center;width:max-content;margin:2px auto 8px;padding:4px 12px;border-radius:var(--r-pill);background:rgba(255,255,255,.72);border:1px solid var(--edge);font-size:11px;font-weight:700;backdrop-filter:blur(14px)}
+.thread{display:flex;flex-direction:column;gap:2px}
+.msg{display:flex;flex-direction:column;max-width:78%;width:max-content;border-radius:18px;padding:7px 11px 6px;font-size:14px;line-height:1.75;position:relative;box-shadow:0 1px 4px rgba(15,23,42,.06)}
+.msg.in{align-self:flex-start;background:var(--in);border:1px solid rgba(15,23,42,.05)}
+.msg.out{align-self:flex-end;background:var(--out)}
+.msg.first{margin-top:8px}
+.msg.only{margin-top:8px}
+.msg .meta{display:flex;align-items:center;gap:3px;font-size:10px;color:var(--text2);margin-inline-start:auto;margin-top:2px;line-height:1}
+.msg .ticks{color:var(--accent);font-size:10px}
+.msg .sender{font-size:11px;font-weight:800;margin-bottom:1px}
+.s1{color:var(--accent)}.s2{color:var(--purple)}.s3{color:#0d9488}
+.msg.in.tail{border-start-start-radius:16px;border-end-start-radius:4px}
+.msg.out.tail{border-end-end-radius:4px}
+.msg.first.in{border-start-start-radius:18px;border-end-start-radius:6px}
+.msg.first.out{border-start-end-radius:18px;border-end-end-radius:6px}
+.sep{align-self:center;margin:6px auto;padding:5px 12px;border-radius:var(--r-pill);background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:800;display:inline-flex;gap:5px;align-items:center}
+.composer{margin-top:10px;height:48px;border-radius:var(--r-pill);background:rgba(255,255,255,.72);border:1px solid var(--edge);display:flex;align-items:center;gap:8px;padding:0 6px 0 10px}
+.composer .mic{width:36px;height:36px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:15px}
+.composer .ph{flex:1;color:var(--text2);font-size:13px}
+.composer .send{width:36px;height:36px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:13px;opacity:.35}
+/* flow + checklist */
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.spec{background:rgba(255,255,255,.55);border:1px solid var(--edge);border-radius:var(--r-tile);padding:10px 12px;font-size:12px;line-height:1.8}
+.spec b{display:block;font-size:12px;margin-bottom:2px}
+.spec span{color:var(--text2)}
+.check li{font-size:12px;line-height:2.1;list-style:none;display:flex;gap:8px;align-items:flex-start}
+.check{padding:0;margin:0}
+.check li::before{content:"✓";color:#16a34a;font-weight:800}
+.check li.no::before{content:"–";color:#94a3b8}
+.foot{color:var(--text2);font-size:11px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>بازطراحی چت‌ها و صفحهٔ گفتگو <span class="badge">Stage 24 · Static design</span></h1>
+    <p>قرارداد طراحی قبل از پیاده‌سازی: لایهٔ Liquid Glass روی همان دیواره‌ی رنگی، گرید ۸ پیکسلی، شعاع‌های ۲۸/۱۲/۹۹۹، یک رنگ تأکید (آبی)، مقیاس تایپ ۱۱/۱۳/۱۷، آیکون‌های Lucide، حرکت فنری ۲۲۰–۳۲۰ms و RTL کامل. فقط بخش ۲ (لیست چت) و بخش ۳ (گفتگو) تغییر می‌کند؛ ساختار داده و WebSocket دست‌نخورده می‌ماند.</p>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>توکن‌ها و تایپوگرافی</h2>
+      <div class="row" style="margin-bottom:12px">
+        <div class="swatch" style="background:#0a84ff">accent</div>
+        <div class="swatch" style="background:rgba(255,255,255,.62);backdrop-filter:blur(8px)">glass</div>
+        <div class="swatch" style="background:#d8f7c9">out</div>
+        <div class="swatch" style="background:#ffffff">in</div>
+        <div class="swatch" style="background:#0f172a;color:#fff">text</div>
+      </div>
+      <div class="type-demo"><em>۱۱ / meta</em><span style="font-size:11px">دیروز · ۱۷:۱۸ · ۲ خوانده‌نشده</span></div>
+      <div class="type-demo"><em>۱۳ / preview</em><span style="font-size:13px">شما: فایل ارائه رو هم بیار 👌</span></div>
+      <div class="type-demo"><em>۱۷ / title</em><span style="font-size:17px;font-weight:700">سارا محمدی</span></div>
+      <small>شعاع‌ها: شیت ۲۸، کاشی ۱۲، دکمه/چیپ/حباب کوچک ۹۹۹. سایه‌ها فقط alpha مشکی یا توکن‌های شیشه. هدف لمسی ≥۴۴px. بدون CDN و بدون منبع جدید در CSP.</small>
+    </section>
+
+    <section class="card">
+      <h2>آناتومی ردیف چت (بخش ۲)</h2>
+      <div class="phone">
+        <div class="hdr">چت‌ها</div>
+        <div class="search">جستجوی چت‌ها…</div>
+        <div class="tabs">
+          <span class="tab on">همه <i>۲۳</i></span>
+          <span class="tab">خوانده‌نشده <i>۷</i></span>
+          <span class="tab">خصوصی <i>۵</i></span>
+          <span class="tab">گروه‌ها <i>۱۸</i></span>
+        </div>
+        <div class="install"><span>✕</span><span class="go">نصب</span><b>VortexGram را نصب کن</b></div>
+        <div class="chat">
+          <div class="av g1">ا<span class="dot"></span></div>
+          <div class="cbody">
+            <div class="crow"><span class="name">امیر حسینی</span><span class="pin"></span><span class="time">۱۷:۱۸</span></div>
+            <div class="crow"><span class="last typing">در حال نوشتن…</span><span class="badge2">۱</span></div>
+          </div>
+        </div>
+        <div class="chat">
+          <div class="av g2">ن</div>
+          <div class="cbody">
+            <div class="crow"><span class="name">نازنین فرهادی</span><span class="time">دیروز</span></div>
+            <div class="crow"><span class="last">شما: تولدت مبارک! 🎉</span><span class="badge2 muted">۱</span></div>
+          </div>
+        </div>
+        <div class="chat">
+          <div class="av g3">ت</div>
+          <div class="cbody">
+            <div class="crow"><span class="name">تیم طراحی محصول</span><span class="time">۱۷:۱۸</span></div>
+            <div class="crow"><span class="last">دستت درد نکنه 👌</span><span class="badge2">۵</span></div>
+          </div>
+        </div>
+      </div>
+      <small style="display:block;margin-top:10px">ترتیب RTL: آواتار راست، نام و پیش‌نمایش، زمان و نشان نخوانده چپ. پیش‌نمایش هرگز بریده نمی‌شود (ellipsis). دکمه‌های نصب فقط بعد از ۵ بازدید و داخل جریان لیست (نه شناور روی محتوا). نشان نخوانده در حالت بی‌صدا خاکستری.</small>
+    </section>
+
+    <section class="card">
+      <h2>آناتومی گفتگو (بخش ۳)</h2>
+      <div class="thread">
+        <div class="day">۱۴۰۵/۱۰/۹</div>
+        <div style="display:flex;justify-content:center"><span class="sep">پیام‌های نخوانده ↓</span></div>
+        <div class="msg in first"><span class="sender s1">سارا محمدی</span>سلام علی! جلسهٔ فردا صبح ساعت ۹ برگزار می‌شه؟<span class="meta">۱۶:۵۹</span></div>
+        <div class="msg in tail">لطفاً فایل ارائه رو هم بیار 👌<span class="meta">۱۶:۵۹</span></div>
+        <div class="msg out first">سلام سارا جان، بله حتماً. من ساعت ۸:۳۰ می‌رسم.<span class="meta"><span class="ticks">✓✓</span> ۱۶:۵۹</span></div>
+        <div class="msg out tail">فایل رو آخر شب برات می‌فرستم.<span class="meta"><span class="ticks">✓✓</span> ۱۷:۰۰</span></div>
+        <div class="msg in only" style="margin-top:8px"><span class="sender s2">رضا کریمی</span>عالی! بلا فاصله بررسی می‌کنم.<span class="meta">۱۷:۰۱</span></div>
+      </div>
+      <div class="composer"><span class="mic">🎙</span><span class="ph">پیام بنویس…</span><span style="font-size:15px;color:#64748b">🙂</span><span class="send">➤</span></div>
+      <small style="display:block;margin-top:10px">پیام‌های پیاپی یک فرستنده یک خوشه‌اند: فقط آخرین حباب دُم دارد؛ فاصلهٔ داخل خوشه ۲px، بین خوشه‌ها ۸px. نام فرستنده فقط در اولین حباب خوشه با رنگ ثابتِ همان فرستنده. جداکنندهٔ روز چسبان با شیشهٔ مات زیر هدر شناور؛ جداکنندهٔ نخوانده با دکمهٔ پرش. ارسال/میکروسфон با morph نرم؛ متن حباب تا ۸۴٪ عرض و سقف ۵۶۰px.</small>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>جریان حرکت و حالت‌ها</h2>
+      <div class="flow">
+        <div class="spec"><b>ورود پیام</b><span>فنر ۲۶۰ms · translateY(6px)+scale(.98) → 1 · با prefers-reduced-motion خاموش</span></div>
+        <div class="spec"><b>سوایپ ردیف</b><span>اکشن‌های رنگی: آرشیو، بی‌صدا، پین، حذف · آستانهٔ ۴۴px · snap فنری</span></div>
+        <div class="spec"><b>لمس طولانی</b><span>منوی شیشه‌ای با کارت پیش‌نمایش چت (آواتار، نام، آخرین پیام)</span></div>
+        <div class="spec"><b>کشیدن به پایین</b><span>جستجو بالای لیست ظاهر می‌شود؛ نوار فولدرها افقی با snap</span></div>
+        <div class="spec"><b>لیست ۲۰۰۰ چت</b><span>مجازی‌سازی بالای ۱۴۰ ردیف · ردیف ۷۴px · پنجرهٔ دید + ۳ ردیف بافر</span></div>
+        <div class="spec"><b>خالی/دعوت</b><span>تصویر SVG + دکمهٔ «شروع چت» | اسکلتون بارگذاری ۶ ردیف</span></div>
+        <div class="spec"><b>صوتی</b><span>موج نوارها + سرعت 1x + دکمهٔ متن + زمان، در یک کاشی</span></div>
+        <div class="spec"><b>لینک</b><span>کارت غنی: دامنه/عنوان/تصویر با بارگذاری تنبل؛ تصویر فقط پس از decode</span></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>چک‌لیست نقد (باید در اسکرین‌شات‌ها تأیید شود)</h2>
+      <ul class="check">
+        <li>هیچ تب/متنی بریده یا روی هم نیفتاده (۳۹۰ و ۷۶۸)</li>
+        <li>دکمه‌های کوچک تکراری حذف شده؛ هدف لمسی ≥۴۴px</li>
+        <li>شیشه به‌وضوح دیواره‌ی رنگی را نشان می‌دهد (روز و شب)</li>
+        <li>شب و روز هر دو صیقل‌خورده؛ کنتراست AA</li>
+        <li>حباب‌ها خوشه‌بندی، دُم و نام فرستندهٔ رنگی دارند</li>
+        <li>جداکنندهٔ روز چسبان زیر هدر می‌ماند و روی متن نمی‌افتد</li>
+        <li>حرکت نرم؛ reduced-motion محترم؛ بدون layout shift</li>
+        <li>بدون سرریز افقی (hOverflow = 0) در هر چهار حالت</li>
+        <li>لیست ۲۰۰۰ چت با DOM محدود و نرخ فریم قابل قبول</li>
+      </ul>
+    </section>
+  </div>
+
+  <p class="foot">VortexGram · Stage 24 design board · منبع حقیقت توکن‌ها: public/tg/tokens.css و public/tg/stage24.css</p>
+</div>
+</body>
+</html>
