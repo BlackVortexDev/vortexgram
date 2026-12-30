@@ -7557,7 +7557,8 @@ function attachUploadLimitBytes() {
 function closeAttachPop(opts) {
   opts = opts || {};
   if (attachPopOpen()) VXMenu.close('attach');
-  if (!opts.keepSelection) attachSelection = [];
+  if (!opts.keepSelection) { attachSelection = []; _attachCaption = ''; }
+  attachCamStop();
   if (isMobile()) { const ta = $('composer-input'); if (ta) ta.removeAttribute('readonly'); }
 }
 
@@ -7581,9 +7582,16 @@ function openAttachPop() {
          they need the full width of the phone (and tablet). */
       sheet: true,
       forceSheet: true,
-      onClose: function () { attachComposerLock(false); }
+      noSheetDrag: true,
+      onClose: function () { attachComposerLock(false); attachCamStop(); }
     });
     attachComposerLock(true);
+    const root = attachPopEl();
+    if (root) {
+      root.classList.add('attach-stop-half');
+      attachSheetEnhance(root);
+      attachCamAutoStart();
+    }
   } else {
     const items = [
       { id: 'gallery', icon: 'image', label: 'گالری', onSelect: () => handleAttachOption('gallery') },
@@ -7601,11 +7609,16 @@ function toggleAttachPop() {
   openAttachPop();
 }
 
-/* Mobile bottom sheet: camera row + multi-select recents grid + tabs. */
+/* Mobile bottom sheet: two-stop draggable glass tray, quick actions,
+   live-camera/device tiles, multi-select recents and a floating send bar. */
 let _attachRecent = [];
-let _attachSheetTab = 'gallery';
 let _attachRecentLoaded = false;
 let _attachRecentLoading = null;
+let _attachCaption = '';
+let _attachOpenCaption = '';
+let _attachOriginRect = null;
+let _attachCameraStream = null;
+let _attachCameraStarting = null;
 
 function attachIdb(mode, fn) {
   return new Promise((resolve) => {
@@ -7682,13 +7695,51 @@ function attachRecentClear() {
   if (attachPopOpen()) attachSheetRefresh();
 }
 
+function attachUpdateSelectionUi(pop) {
+  const n = attachSelection.length;
+  pop.querySelectorAll('.attach-recent-tile').forEach((tile) => {
+    const idx = attachSelection.indexOf(tile.dataset.recentId);
+    tile.classList.toggle('selected', idx >= 0);
+    tile.setAttribute('aria-pressed', idx >= 0 ? 'true' : 'false');
+    let badge = tile.querySelector('.attach-recent-badge');
+    if (idx >= 0) {
+      if (!badge) { badge = document.createElement('span'); badge.className = 'attach-recent-badge'; tile.appendChild(badge); }
+      badge.textContent = faNum(idx + 1);
+    } else if (badge) badge.remove();
+  });
+  const bar = pop.querySelector('#attach-sel-bar');
+  if (bar) {
+    bar.classList.toggle('hidden', !n);
+    const cnt = bar.querySelector('.attach-sel-count b');
+    if (cnt) cnt.textContent = faNum(n);
+    const send = bar.querySelector('#attach-sel-send');
+    if (send) {
+      send.disabled = !n;
+      send.setAttribute('aria-label', n ? ('ارسال ' + n + ' مورد') : 'ارسال');
+      send.innerHTML = ic('send') + (n ? '<b class="attach-sel-badge" aria-hidden="true">' + faNum(n) + '</b>' : '');
+      applyIcons(send);
+    }
+  }
+}
+
 function attachSheetRefresh() {
   const pop = attachPopEl();
   if (!pop) return;
   const old = pop.querySelector('.vx-attach-body');
   if (!old) return;
+  const ta = old.querySelector('#attach-sel-caption');
+  if (ta) _attachCaption = ta.value || '';
+  const sig = _attachRecent.map((r) => r.id).join(',');
+  if (old.dataset.recentSig === sig) { attachUpdateSelectionUi(pop); return; }
+  const grid = old.querySelector('#attach-recent-grid');
+  const scroll = grid ? grid.scrollTop : 0;
   const fresh = buildAttachSheetBody();
   old.replaceWith(fresh);
+  applyIcons(fresh);
+  const ng = fresh.querySelector('#attach-recent-grid');
+  if (ng) ng.scrollTop = scroll;
+  pop.classList.remove('attach-dragging');
+  attachCamBind();
 }
 
 function attachToggleRecent(id) {
@@ -7705,152 +7756,326 @@ function attachSendSelection() {
   const recs = attachSelection.map((id) => _attachRecent.find((r) => r.id === id)).filter(Boolean);
   if (!recs.length) return;
   const files = recs.map((r) => (r.blob instanceof File ? r.blob : new File([r.blob], r.name || 'media', { type: r.type || r.blob.type || 'application/octet-stream' })));
+  const ta = attachPopEl() && attachPopEl().querySelector('#attach-sel-caption');
+  _attachOpenCaption = String((ta && ta.value) || _attachCaption || '').trim();
+  const firstSel = attachPopEl() && attachPopEl().querySelector('.attach-recent-tile.selected');
+  if (firstSel) { try { const r = firstSel.getBoundingClientRect(); _attachOriginRect = { left: r.left, top: r.top, width: r.width, height: r.height }; } catch (e) { _attachOriginRect = null; } }
   closeAttachPop({ keepSelection: false, noFocusReturn: true });
   openAttachPreviewModal(files.slice(0, ATTACH_MAX_FILES), 'gallery');
 }
 
-function attachPaneAction(iconName, title, sub, type) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'attach-med-action';
-  b.dataset.type = type;
-  b.innerHTML = '<span class="attach-med-ic" aria-hidden="true">' + ic(iconName) + '</span>'
-    + '<span class="attach-med-tx"><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></span>';
-  b.onclick = () => handleAttachOption(type);
-  return b;
+/* ── live camera preview inside the first tile (only when already allowed) ── */
+function attachCamBind() {
+  const pop = attachPopEl();
+  const tile = pop && pop.querySelector('#attach-cam-tile');
+  if (!tile) return;
+  const v = tile.querySelector('video');
+  if (!v) return;
+  if (_attachCameraStream) {
+    if (v.srcObject !== _attachCameraStream) {
+      try { v.srcObject = _attachCameraStream; } catch (e) {}
+    }
+    v.muted = true; v.playsInline = true; v.setAttribute('playsinline', '');
+    tile.classList.add('is-live');
+    try { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); } catch (e) {}
+  } else {
+    tile.classList.remove('is-live');
+  }
+}
+function attachCamStop() {
+  if (_attachCameraStream) {
+    try { _attachCameraStream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    _attachCameraStream = null;
+    _attachCameraStarting = null;
+  }
+  const pop = attachPopEl();
+  const v = pop && pop.querySelector('#attach-cam-tile video');
+  if (v) { try { v.srcObject = null; } catch (e) {} }
+  const tile = pop && pop.querySelector('#attach-cam-tile');
+  if (tile) tile.classList.remove('is-live');
+}
+function attachCamStart() {
+  if (_attachCameraStream) { attachCamBind(); return Promise.resolve(true); }
+  if (_attachCameraStarting) return _attachCameraStarting;
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return Promise.resolve(false);
+  _attachCameraStarting = (async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      if (!attachPopOpen()) { try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {} _attachCameraStarting = null; return false; }
+      _attachCameraStream = stream;
+      _attachCameraStarting = null;
+      attachCamBind();
+      return true;
+    } catch (e) { _attachCameraStarting = null; return false; }
+  })();
+  return _attachCameraStarting;
+}
+function attachCamAutoStart() {
+  /* Never prompt merely for opening the tray: only light the preview when the
+     browser already reports camera permission as granted. */
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'camera' }).then((st) => {
+        if (st && st.state === 'granted' && attachPopOpen()) attachCamStart();
+      }).catch(() => {});
+    }
+  } catch (e) {}
+}
+async function attachCamShoot() {
+  if (!_attachCameraStream) {
+    /* First tap asks for the camera and lights the live tile; a second tap
+       captures. If the browser refuses, fall back to the native camera input. */
+    const ok = await attachCamStart();
+    if (ok) { attachCamBind(); toast('دوربین آماده است — دوباره بزنید تا عکس گرفته شود', 'info'); return; }
+    handleAttachOption('camera'); return;
+  }
+  const pop = attachPopEl();
+  const v = pop && pop.querySelector('#attach-cam-tile video');
+  if (!v || !v.videoWidth) { handleAttachOption('camera'); return; }
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = v.videoWidth; cv.height = v.videoHeight;
+    cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+    const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.9));
+    if (!blob) { handleAttachOption('camera'); return; }
+    const f = new File([blob], 'camera-' + Date.now() + '.jpg', { type: 'image/jpeg' });
+    const added = await attachRecentAdd([f]);
+    if (added[0] && attachSelection.length < ATTACH_MAX_FILES) attachSelection.push(added[0].id);
+    attachSheetRefresh();
+    toast('عکس دوربین گرفته شد');
+  } catch (e) { handleAttachOption('camera'); }
+}
+
+/* ── two height stops: drag the grabber (or tap it) between half and full ── */
+function attachSheetStops() {
+  const h = window.innerHeight || 800;
+  const half = Math.round(h * 0.64);
+  const full = Math.round(h * 0.94);
+  return { half, full };
+}
+function attachSheetSetStop(root, stop) {
+  if (!root) return;
+  root.classList.toggle('attach-stop-full', stop === 'full');
+  root.classList.toggle('attach-stop-half', stop !== 'full');
+  root.style.height = '';
+}
+function attachSheetEnhance(root) {
+  if (!root || root._attachDragReady) return;
+  root._attachDragReady = true;
+  let drag = null;
+  const stopDrag = () => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    root.classList.remove('attach-dragging');
+    root.style.transition = '';
+    try { if (d.pointerId != null && root.hasPointerCapture && root.hasPointerCapture(d.pointerId)) root.releasePointerCapture(d.pointerId); } catch (e) {}
+    const { half, full } = attachSheetStops();
+    const stop = d.moved ? (d.h > (half + full) / 2 ? 'full' : 'half') : (root.classList.contains('attach-stop-full') ? 'half' : 'full');
+    if (!d.moved && Math.abs(d.dy) > 6) {
+      attachSheetSetStop(root, root.classList.contains('attach-stop-full') ? 'half' : 'full');
+    } else {
+      attachSheetSetStop(root, stop);
+    }
+  };
+  root.addEventListener('pointerdown', (e) => {
+    const g = e.target.closest && e.target.closest('.attach-grab');
+    if (!g || e.button === 2) return;
+    e.preventDefault();
+    const { half, full } = attachSheetStops();
+    const rect = root.getBoundingClientRect();
+    drag = { pointerId: e.pointerId, startY: e.clientY, startH: rect.height || half, h: rect.height || half, dy: 0, moved: false };
+    root.classList.add('attach-dragging');
+    root.style.transition = 'none';
+    try { root.setPointerCapture(e.pointerId); } catch (er) {}
+  });
+  root.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const { half, full } = attachSheetStops();
+    const dy = e.clientY - drag.startY;
+    drag.dy = dy;
+    if (Math.abs(dy) > 5) drag.moved = true;
+    drag.h = Math.max(half, Math.min(full, drag.startH - dy));
+    root.style.height = Math.round(drag.h) + 'px';
+  });
+  root.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.pointerId) stopDrag(); });
+  root.addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.pointerId) stopDrag(); });
+  root.addEventListener('keydown', (e) => {
+    const g = e.target.closest && e.target.closest('.attach-grab');
+    if (!g) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); attachSheetSetStop(root, root.classList.contains('attach-stop-full') ? 'half' : 'full'); }
+  });
+  root.addEventListener('input', (e) => {
+    if (e.target && e.target.id === 'attach-sel-caption') _attachCaption = e.target.value || '';
+  });
 }
 
 function buildAttachSheetBody() {
-  const barItems = [
-    { label: 'گالری', type: 'gallery', icon: 'image' },
-    { label: 'فایل', type: 'file', icon: 'file' },
-    { label: 'موقعیت', type: 'location', icon: 'map-pin' },
-    { label: 'مخاطب', type: 'contact', icon: 'user' },
-    { label: 'نظرسنجی', type: 'poll', icon: 'bar-chart-2' }
+  const quickItems = [
+    { type: 'gallery', label: 'عکس و ویدیو', icon: 'image' },
+    { type: 'camera', label: 'دوربین', icon: 'camera' },
+    { type: 'file', label: 'فایل', icon: 'folder' },
+    { type: 'location', label: 'موقعیت', icon: 'map-pin' },
+    { type: 'contact', label: 'مخاطب', icon: 'user' },
+    { type: 'poll', label: 'نظرسنجی', icon: 'bar-chart-2' },
+    { type: 'document', label: 'سند', icon: 'file-text' }
   ];
   if (!_attachRecentLoaded) attachRecentLoad();
 
   const wrap = document.createElement('div');
   wrap.className = 'vx-menu-body vx-attach-body';
+  wrap.dataset.recentSig = _attachRecent.map((r) => r.id).join(',');
 
-  const tabs = document.createElement('div');
-  tabs.className = 'attach-sheet-tabs';
-  tabs.setAttribute('role', 'tablist');
-  tabs.setAttribute('aria-label', 'نوع پیوست');
-  tabs.innerHTML = barItems.map((t) => '<button type="button" role="tab" aria-selected="' + (t.type === _attachSheetTab ? 'true' : 'false') + '" class="attach-sheet-tab' + (t.type === _attachSheetTab ? ' active' : '') + '" data-tab="' + t.type + '">'
-    + '<span class="attach-sheet-tab-ic" aria-hidden="true">' + ic(t.icon) + '</span>'
-    + '<span>' + esc(t.label) + '</span></button>').join('');
-  tabs.querySelectorAll('[data-tab]').forEach((btn) => {
-    btn.onclick = () => { _attachSheetTab = btn.dataset.tab; attachSheetRefresh(); };
-  });
-  wrap.appendChild(tabs);
+  const grab = document.createElement('button');
+  grab.type = 'button';
+  grab.className = 'attach-grab';
+  grab.setAttribute('aria-label', 'کشیدن برای تغییر ارتفاع پیوست');
+  grab.title = 'برای بزرگ یا کوچک کردن بکشید';
+  grab.innerHTML = '<i aria-hidden="true"></i>';
+  wrap.appendChild(grab);
 
-  const pane = document.createElement('div');
-  pane.className = 'attach-pane-body';
-  pane.setAttribute('role', 'tabpanel');
+  const head = document.createElement('div');
+  head.className = 'attach-sheet-head';
+  head.innerHTML = '<b>پیوست</b>';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'attach-round-btn';
+  closeBtn.setAttribute('aria-label', 'بستن پیوست');
+  closeBtn.innerHTML = ic('x');
+  closeBtn.onclick = () => closeAttachPop();
+  head.appendChild(closeBtn);
+  wrap.appendChild(head);
 
-  if (_attachSheetTab === 'gallery') {
-    const cam = document.createElement('button');
-    cam.type = 'button';
-    cam.className = 'attach-cam-row';
-    cam.dataset.type = 'camera';
-    cam.innerHTML = '<span class="attach-med-ic" aria-hidden="true">' + ic('camera') + '</span>'
-      + '<span class="attach-med-tx"><b>دوربین</b><small>گرفتن عکس یا ویدیو</small></span>';
-    cam.onclick = () => handleAttachOption('camera');
-    pane.appendChild(cam);
-
-    const pick = document.createElement('button');
-    pick.type = 'button';
-    pick.className = 'attach-pick-btn';
-    pick.id = 'attach-pick-device';
-    pick.innerHTML = '<span class="attach-med-ic" aria-hidden="true">' + ic('image') + '</span>'
-      + '<span class="attach-med-tx"><b>انتخاب از دستگاه</b><small>عکس یا ویدیو — حداکثر ' + ATTACH_MAX_FILES + ' مورد در یک آلبوم</small></span>';
-    pick.onclick = () => {
-      const inp = $('gallery-input');
-      if (inp) { inp.value = ''; inp.click(); }
+  const quick = document.createElement('div');
+  quick.className = 'attach-quick';
+  quick.setAttribute('role', 'group');
+  quick.setAttribute('aria-label', 'انواع پیوست');
+  quickItems.forEach((q) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'attach-quick-btn';
+    b.dataset.type = q.type;
+    b.innerHTML = '<span class="attach-quick-ic" aria-hidden="true">' + ic(q.icon) + '</span><em>' + esc(q.label) + '</em>';
+    b.onclick = () => {
+      if (q.type === 'gallery' || q.type === 'document') { handleAttachOption(q.type); return; }
+      handleAttachOption(q.type);
     };
-    pane.appendChild(pick);
+    quick.appendChild(b);
+  });
+  wrap.appendChild(quick);
 
-    if (_attachRecent.length) {
-      const grid = document.createElement('div');
-      grid.className = 'attach-recent-grid';
-      grid.id = 'attach-recent-grid';
-      grid.setAttribute('role', 'group');
-      grid.setAttribute('aria-label', 'رسانه‌های اخیر برای انتخاب چندتایی');
-      _attachRecent.forEach((rec) => {
-        const idx = attachSelection.indexOf(rec.id);
-        const tile = document.createElement('button');
-        tile.type = 'button';
-        tile.className = 'attach-recent-tile' + (idx >= 0 ? ' selected' : '');
-        tile.dataset.recentId = rec.id;
-        tile.setAttribute('aria-pressed', idx >= 0 ? 'true' : 'false');
-        tile.setAttribute('aria-label', (idx >= 0 ? 'رفع انتخاب ' : 'انتخاب ') + (rec.name || 'رسانه'));
-        const isVideo = /^video\//.test(rec.type || '');
-        if (isVideo) {
-          const v = document.createElement('video');
-          v.src = attachRecentUrl(rec);
-          v.muted = true; v.playsInline = true; v.preload = 'metadata';
-          tile.appendChild(v);
-        } else {
-          const img = document.createElement('img');
-          img.src = attachRecentUrl(rec);
-          img.alt = '';
-          img.loading = 'lazy';
-          img.decoding = 'async';
-          tile.appendChild(img);
-        }
-        if (idx >= 0) {
-          const badge = document.createElement('span');
-          badge.className = 'attach-recent-badge';
-          badge.textContent = String(idx + 1);
-          tile.appendChild(badge);
-        }
-        tile.onclick = () => attachToggleRecent(rec.id);
-        grid.appendChild(tile);
-      });
-      pane.appendChild(grid);
+  const grid = document.createElement('div');
+  grid.className = 'attach-recent-grid';
+  grid.id = 'attach-recent-grid';
+  grid.setAttribute('role', 'group');
+  grid.setAttribute('aria-label', 'دوربین، انتخاب از دستگاه و رسانه‌های اخیر');
+
+  const cam = document.createElement('button');
+  cam.type = 'button';
+  cam.id = 'attach-cam-tile';
+  cam.className = 'attach-tile attach-tile-cam';
+  cam.dataset.type = 'camera';
+  cam.setAttribute('aria-label', 'دوربین — گرفتن عکس یا ویدیو');
+  cam.innerHTML = '<video class="attach-cam-video" muted playsinline autoplay preload="metadata"></video>'
+    + '<span class="attach-tile-ic" aria-hidden="true">' + ic('camera') + '</span>'
+    + '<span class="attach-tile-label">دوربین</span>';
+  cam.onclick = () => attachCamShoot();
+  grid.appendChild(cam);
+
+  const pick = document.createElement('button');
+  pick.type = 'button';
+  pick.className = 'attach-tile attach-tile-pick';
+  pick.id = 'attach-pick-device';
+  pick.setAttribute('aria-label', 'انتخاب از دستگاه');
+  pick.innerHTML = '<span class="attach-tile-ic" aria-hidden="true">' + ic('image') + '</span>'
+    + '<span class="attach-tile-label">انتخاب از<br>دستگاه</span>';
+  pick.onclick = () => {
+    const inp = $('gallery-input');
+    if (inp) { inp.value = ''; inp.click(); }
+  };
+  grid.appendChild(pick);
+
+  _attachRecent.forEach((rec) => {
+    const idx = attachSelection.indexOf(rec.id);
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'attach-recent-tile' + (idx >= 0 ? ' selected' : '');
+    tile.dataset.recentId = rec.id;
+    tile.setAttribute('aria-pressed', idx >= 0 ? 'true' : 'false');
+    tile.setAttribute('aria-label', (idx >= 0 ? 'رفع انتخاب ' : 'انتخاب ') + (rec.name || 'رسانه'));
+    const isVideo = /^video\//.test(rec.type || '');
+    if (isVideo) {
+      const v = document.createElement('video');
+      v.src = attachRecentUrl(rec);
+      v.muted = true; v.playsInline = true; v.preload = 'metadata';
+      v.setAttribute('playsinline', '');
+      tile.appendChild(v);
+      const dur = document.createElement('span');
+      dur.className = 'attach-recent-dur';
+      dur.textContent = '۰:۰۰';
+      const setDur = () => {
+        try { if (isFinite(v.duration) && v.duration > 0) dur.textContent = faNum(Math.floor(v.duration / 60)) + ':' + faNum(String(Math.floor(v.duration % 60)).padStart(2, '0')); } catch (e) {}
+      };
+      v.addEventListener('loadedmetadata', setDur, { once: true });
+      tile.appendChild(dur);
+      const play = document.createElement('span');
+      play.className = 'attach-recent-play';
+      play.setAttribute('aria-hidden', 'true');
+      play.innerHTML = ic('play');
+      tile.appendChild(play);
     } else {
-      const empty = document.createElement('div');
-      empty.className = 'attach-recent-empty';
-      empty.textContent = 'هنوز رسانه‌ای انتخاب نکرده‌اید. با «انتخاب از دستگاه» عکس یا ویدیو بردارید تا اینجا برای ارسال چندتایی بماند.';
-      pane.appendChild(empty);
+      const img = document.createElement('img');
+      img.src = attachRecentUrl(rec);
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      tile.appendChild(img);
     }
+    if (idx >= 0) {
+      const badge = document.createElement('span');
+      badge.className = 'attach-recent-badge';
+      badge.textContent = faNum(idx + 1);
+      tile.appendChild(badge);
+    }
+    tile.onclick = () => attachToggleRecent(rec.id);
+    grid.appendChild(tile);
+  });
+  wrap.appendChild(grid);
 
-    const bar = document.createElement('div');
-    bar.className = 'attach-sel-bar';
-    const info = document.createElement('span');
-    info.className = 'attach-sel-info';
-    info.id = 'attach-sel-info';
-    const n = attachSelection.length;
-    info.textContent = n ? (n + ' از ' + ATTACH_MAX_FILES + ' مورد انتخاب شده') : 'برای ارسال، رسانه‌ها را انتخاب کنید';
-    bar.appendChild(info);
-    if (n) {
-      const clear = document.createElement('button');
-      clear.type = 'button';
-      clear.className = 'attach-sel-clear';
-      clear.textContent = 'پاک کردن';
-      clear.onclick = () => { attachSelection = []; attachSheetRefresh(); };
-      bar.appendChild(clear);
-    }
-    const send = document.createElement('button');
-    send.type = 'button';
-    send.className = 'attach-sel-send';
-    send.id = 'attach-sel-send';
-    send.disabled = !n;
-    send.textContent = n ? ('ارسال (' + n + ')') : 'ارسال';
-    send.onclick = attachSendSelection;
-    bar.appendChild(send);
-    pane.appendChild(bar);
-  } else if (_attachSheetTab === 'file') {
-    pane.appendChild(attachPaneAction('file', 'انتخاب فایل', 'اسناد، PDF، ZIP، متن و دیگر فایل‌ها', 'file'));
-  } else if (_attachSheetTab === 'location') {
-    pane.appendChild(attachPaneAction('map-pin', 'ارسال موقعیت مکانی', 'نقشه یا مختصات زنده', 'location'));
-  } else if (_attachSheetTab === 'contact') {
-    pane.appendChild(attachPaneAction('user', 'ارسال مخاطب', 'کارت تماس یکی از مخاطبان', 'contact'));
-  } else if (_attachSheetTab === 'poll') {
-    pane.appendChild(attachPaneAction('bar-chart-2', 'ساخت نظرسنجی', 'پرسش و چند گزینه برای رأی‌گیری', 'poll'));
+  if (!_attachRecent.length) {
+    const empty = document.createElement('div');
+    empty.className = 'attach-recent-empty';
+    empty.textContent = 'هنوز رسانه‌ای اینجا نیست. با «انتخاب از دستگاه» عکس یا ویدیو بردارید تا برای ارسال چندتایی بماند.';
+    wrap.appendChild(empty);
   }
-  wrap.appendChild(pane);
+
+  const n = attachSelection.length;
+  const bar = document.createElement('div');
+  bar.className = 'attach-sel-bar' + (n ? '' : ' hidden');
+  bar.id = 'attach-sel-bar';
+  bar.innerHTML = '<span class="attach-sel-count" aria-hidden="true"><b>' + faNum(n) + '</b><small>از ' + faNum(ATTACH_MAX_FILES) + '</small></span>';
+  const cap = document.createElement('input');
+  cap.type = 'text';
+  cap.id = 'attach-sel-caption';
+  cap.className = 'attach-sel-caption';
+  cap.maxLength = 1024;
+  cap.placeholder = 'افزودن توضیح…';
+  cap.autocomplete = 'off';
+  cap.setAttribute('aria-label', 'توضیح برای رسانه‌های انتخاب‌شده');
+  cap.value = _attachCaption || '';
+  cap.addEventListener('input', () => { _attachCaption = cap.value || ''; });
+  cap.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); cap.blur(); } });
+  bar.appendChild(cap);
+  const send = document.createElement('button');
+  send.type = 'button';
+  send.className = 'attach-sel-send';
+  send.id = 'attach-sel-send';
+  send.disabled = !n;
+  send.setAttribute('aria-label', n ? ('ارسال ' + n + ' مورد') : 'ارسال');
+  send.innerHTML = ic('send') + (n ? '<b class="attach-sel-badge" aria-hidden="true">' + faNum(n) + '</b>' : '');
+  send.onclick = attachSendSelection;
+  bar.appendChild(send);
+  wrap.appendChild(bar);
+
   applyIcons(wrap);
   return wrap;
 }
@@ -7872,6 +8097,7 @@ function handleAttachOption(type) {
   if (type === 'location') { closeAttachPop({ keepSelection: false, noFocusReturn: false }); handleLocationShare(); return; }
   if (type === 'contact') { closeAttachPop({ keepSelection: false, noFocusReturn: false }); handleContactShare(); return; }
   if (type === 'gallery') { closeAttachPop({ keepSelection: false, noFocusReturn: true }); const inp = $('gallery-input'); if (inp) { inp.value = ''; inp.click(); } return; }
+  if (type === 'document') { closeAttachPop({ keepSelection: false, noFocusReturn: true }); const inp = $('file-input'); if (inp) { inp.value = ''; inp.click(); } return; }
   if (type === 'music') { closeAttachPop({ keepSelection: false, noFocusReturn: true }); const inp = $('music-input'); if (inp) { inp.value = ''; inp.click(); } return; }
   if (type === 'file') { closeAttachPop({ keepSelection: false, noFocusReturn: true }); const inp = $('file-input'); if (inp) { inp.value = ''; inp.click(); } return; }
 }
@@ -8150,46 +8376,74 @@ function openAttachPreviewModal(files, mode) {
   if (!files.length) return;
   const ATTACH_PREF_KEY = 'vx_attach_prefs';
   const prefs = (() => {
-    const def = { compress: true, original: false, album: true, captionAbove: false, silent: false, spoiler: false };
+    const def = { compress: true, original: false, album: true, captionAbove: false, silent: false, spoiler: false, timer: 0 };
     try { const raw = localStorage.getItem(ATTACH_PREF_KEY); if (raw) return Object.assign(def, JSON.parse(raw) || {}); } catch (e) {}
     return def;
   })();
   const savePrefs = () => { try { localStorage.setItem(ATTACH_PREF_KEY, JSON.stringify(prefs)); } catch (e) {} };
+  const initialCaption = String(_attachOpenCaption || '');
+  _attachOpenCaption = '';
+  const originRect = _attachOriginRect || null;
+  _attachOriginRect = null;
   const items = files.map((f, i) => ({ id: 'sel-' + Date.now() + '-' + i + '-' + Math.random().toString(36).slice(2, 6), file: f, url: URL.createObjectURL(f), spoiler: !!prefs.spoiler, edited: false }));
   const ov = document.createElement('div');
   ov.className = 'modal-ov open attach-preview-ov';
   ov.style.zIndex = 'var(--z-modal)';
-  ov.innerHTML = '<div class="modal attach-preview-modal" role="dialog" aria-modal="true" aria-label="پیش‌نمایش و ارسال">'
-    + '<div class="attach-pv-head">'
-    +   '<button type="button" class="icon-btn" data-act="close" aria-label="بستن">' + ic('x') + '</button>'
-    +   '<div class="attach-pv-title" id="attach-pv-title">پیش‌نمایش و ارسال</div>'
-    +   '<button type="button" id="attach-pv-more" class="icon-btn attach-pv-more" data-act="menu" aria-label="گزینه‌ها" aria-haspopup="menu" aria-expanded="false">' + ic('more-vertical') + '</button>'
-    + '</div>'
-    + '<div class="attach-pv-menu hidden" id="attach-pv-menu" role="menu" aria-label="Send options">'
-    +   '<button type="button" role="menuitemcheckbox" data-opt="compress" data-icon="minimize-2" aria-checked="true"><i data-lucide="minimize-2" class="icon"></i><span>فشرده‌سازی تصویر</span><span class="pv-switch" aria-hidden="true"></span></button>'
-    +   '<button type="button" role="menuitemcheckbox" data-opt="original" data-icon="file" aria-checked="false"><i data-lucide="file" class="icon"></i><span>ارسال به‌صورت فایل با کیفیت اصلی (بدون فشرده‌سازی)</span><span class="pv-switch" aria-hidden="true"></span></button>'
-    +   '<button type="button" role="menuitemcheckbox" data-opt="album" data-icon="table" aria-checked="true"><i data-lucide="table" class="icon"></i><span>گروه‌بندی به‌صورت آلبوم</span><span class="pv-switch" aria-hidden="true"></span></button>'
-    +   '<button type="button" role="menuitemcheckbox" data-opt="captionAbove" data-icon="chevrons-up" aria-checked="false"><i data-lucide="chevrons-up" class="icon"></i><span>کپشن بالای رسانه</span><span class="pv-switch" aria-hidden="true"></span></button>'
-    +   '<button type="button" role="menuitemcheckbox" data-opt="silent" data-icon="volume-x" aria-checked="false"><i data-lucide="volume-x" class="icon"></i><span>ارسال بی‌صدا</span><span class="pv-switch" aria-hidden="true"></span></button>'
-    +   '<button type="button" role="menuitemcheckbox" data-opt="spoiler" data-icon="eye-off" aria-checked="false"><i data-lucide="eye-off" class="icon"></i><span>اسپویلر برای همه</span><span class="pv-switch" aria-hidden="true"></span></button>'
-    + '</div>'
-    + '<div class="attach-pv-body">'
-    +   '<div class="attach-pv-stage" id="attach-pv-stage"></div>'
-    +   '<div class="attach-pv-thumbs" id="attach-pv-thumbs"></div>'
-    +   '<div class="attach-pv-caption">'
-    +     '<button type="button" class="icon-btn" id="attach-pv-emoji" aria-label="ایموجی">' + ic('smile') + '</button>'
-    +     '<textarea id="attach-caption" class="input attach-pv-caption-input" rows="1" maxlength="1024" placeholder="افزودن توضیح…"></textarea>'
-    +     '<span class="attach-pv-count" id="attach-pv-count">۰</span>'
+  ov.innerHTML = '<div class="attach-preview-modal" role="dialog" aria-modal="true" aria-label="پیش‌نمایش و ارسال">'
+    + '<div class="attach-pv-main">'
+    +   '<div class="attach-pv-top">'
+    +     '<button type="button" class="attach-pv-round" data-act="close" aria-label="بستن">' + ic('x') + '</button>'
+    +     '<div class="attach-pv-tools" role="toolbar" aria-label="ابزارهای ویرایش مورد فعلی">'
+    +       '<button type="button" class="attach-pv-tool" data-tool="crop" aria-label="برش" title="برش">' + ic('crop') + '</button>'
+    +       '<button type="button" class="attach-pv-tool" data-tool="pen" aria-label="قلم" title="قلم و سانسور">' + ic('pencil') + '</button>'
+    +       '<button type="button" class="attach-pv-tool" data-tool="text" aria-label="متن" title="افزودن متن">' + ic('type') + '</button>'
+    +       '<button type="button" class="attach-pv-tool" data-tool="emoji" aria-label="ایموجی روی عکس" title="ایموجی روی عکس">' + ic('smile') + '</button>'
+    +       '<button type="button" class="attach-pv-tool" data-tool="filter" aria-label="فیلتر" title="فیلتر">' + ic('sliders-horizontal') + '</button>'
+    +     '</div>'
+    +     '<button type="button" id="attach-pv-more" class="attach-pv-round attach-pv-more" data-act="menu" aria-label="گزینه‌ها" aria-haspopup="menu" aria-expanded="false">' + ic('more-vertical') + '</button>'
     +   '</div>'
-    +   '<div class="attach-send-progress hidden" id="attach-send-progress"><div class="attach-send-bar"><div class="attach-send-fill" id="attach-send-fill"></div></div><div class="attach-send-status" id="attach-send-status"></div></div>'
-    + '</div>'
-    + '<div class="attach-pv-foot">'
-    +   '<button type="button" class="btn ghost" data-act="cancel">انصراف</button>'
-    +   '<button type="button" class="btn primary attach-pv-send" data-act="send">' + ic('send') + ' ارسال</button>'
-    + '</div>'
-    + '<input type="file" id="attach-pv-add-input" class="hidden" multiple accept="image/*,video/*,audio/*,application/*">'
+    +   '<div class="attach-pv-count-chip" id="attach-pv-title" aria-live="polite"></div>'
+    +   '<div class="attach-pv-body">'
+    +     '<div class="attach-pv-stage single" id="attach-pv-stage"></div>'
+    +   '</div>'
+    +   '<div class="attach-pv-emojibar hidden" id="attach-pv-emojibar" role="group" aria-label="انتخاب ایموجی">'
+    +     '<button type="button" data-emoji="😂">😂</button><button type="button" data-emoji="❤️">❤️</button><button type="button" data-emoji="🔥">🔥</button><button type="button" data-emoji="👍">👍</button><button type="button" data-emoji="😍">😍</button><button type="button" data-emoji="🎉">🎉</button><button type="button" data-emoji="😊">😊</button><button type="button" data-emoji="✨">✨</button>'
+    +   '</div>'
+    +   '<div class="attach-pv-dock">'
+    +     '<div class="attach-pv-dockin">'
+    +       '<div class="attach-pv-thumbs" id="attach-pv-thumbs" aria-label="رسانه‌های انتخاب‌شده — برای جابه‌جایی نگه دارید و بکشید"></div>'
+    +       '<div class="attach-send-progress hidden" id="attach-send-progress"><div class="attach-send-bar"><div class="attach-send-fill" id="attach-send-fill"></div></div><div class="attach-send-status" id="attach-send-status"></div></div>'
+    +       '<div class="attach-pv-caprow">'
+    +         '<div class="attach-pv-capcol">'
+    +           '<div class="attach-pv-chips" role="group" aria-label="تنظیمات ارسال">'
+    +             '<button type="button" class="attach-pv-chip" data-chip="hd" aria-pressed="true" title="بهینه‌سازی هوشمند تصویر (HD)">HD</button>'
+    +             '<button type="button" class="attach-pv-chip" data-chip="spoiler" aria-pressed="false" title="پوشاندن رسانه با اسپویلر">اسپویلر</button>'
+    +             '<button type="button" class="attach-pv-chip" data-chip="timer" aria-pressed="false" title="حذف خودکار پس از ارسال">تایمر</button>'
+    +           '</div>'
+    +           '<div class="attach-pv-cap">'
+    +             '<button type="button" class="attach-pv-cap-emoji" id="attach-pv-emoji" aria-label="افزودن ایموجی به توضیح">' + ic('smile') + '</button>'
+    +             '<textarea id="attach-caption" class="attach-pv-cap-input" rows="1" maxlength="1024" placeholder="افزودن توضیح…" dir="auto"></textarea>'
+    +             '<span class="attach-pv-count" id="attach-pv-count" aria-hidden="true"></span>'
+    +           '</div>'
+    +         '</div>'
+    +         '<button type="button" class="attach-pv-send" data-act="send" aria-label="ارسال">' + ic('send') + '<b class="attach-pv-send-badge" id="attach-pv-send-badge" aria-hidden="true">۰</b></button>'
+    +       '</div>'
+    +     '</div>'
+    +   '</div>'
+    +   '<div class="attach-pv-menu hidden" id="attach-pv-menu" role="menu" aria-label="تنظیمات ارسال">'
+    +     '<button type="button" role="menuitemcheckbox" data-opt="compress" aria-checked="true"><i data-lucide="minimize-2" class="icon"></i><span>فشرده‌سازی تصویر</span><span class="pv-switch" aria-hidden="true"></span></button>'
+    +     '<button type="button" role="menuitemcheckbox" data-opt="original" aria-checked="false"><i data-lucide="file" class="icon"></i><span>ارسال به‌صورت فایل با کیفیت اصلی (بدون فشرده‌سازی)</span><span class="pv-switch" aria-hidden="true"></span></button>'
+    +     '<button type="button" role="menuitemcheckbox" data-opt="album" aria-checked="true"><i data-lucide="table" class="icon"></i><span>گروه‌بندی به‌صورت آلبوم</span><span class="pv-switch" aria-hidden="true"></span></button>'
+    +     '<button type="button" role="menuitemcheckbox" data-opt="captionAbove" aria-checked="false"><i data-lucide="chevrons-up" class="icon"></i><span>کپشن بالای رسانه</span><span class="pv-switch" aria-hidden="true"></span></button>'
+    +     '<button type="button" role="menuitemcheckbox" data-opt="silent" aria-checked="false"><i data-lucide="volume-x" class="icon"></i><span>ارسال بی‌صدا</span><span class="pv-switch" aria-hidden="true"></span></button>'
+    +     '<button type="button" role="menuitemcheckbox" data-opt="spoiler" aria-checked="false"><i data-lucide="eye-off" class="icon"></i><span>اسپویلر برای همه</span><span class="pv-switch" aria-hidden="true"></span></button>'
+    +     '<button type="button" role="menuitem" data-act="upscale" id="attach-pv-upscale"><i data-lucide="sparkles" class="icon"></i><span>افزایش کیفیت روی دستگاه</span></button>'
+    +     '<button type="button" role="menuitem" data-act="remove" class="is-danger"><i data-lucide="trash-2" class="icon"></i><span>حذف مورد فعلی</span></button>'
+    +   '</div>'
+    +   '<input type="file" id="attach-pv-add-input" class="hidden" multiple accept="image/*,video/*,audio/*,application/*">'
     + '</div>';
   document.body.appendChild(ov);
+  document.body.classList.add('attach-pv-open');
   applyIcons(ov);
   const stage = ov.querySelector('#attach-pv-stage');
   const thumbs = ov.querySelector('#attach-pv-thumbs');
@@ -8201,26 +8455,56 @@ function openAttachPreviewModal(files, mode) {
   const progFill = ov.querySelector('#attach-send-fill');
   const progStatus = ov.querySelector('#attach-send-status');
   const sendBtn = ov.querySelector('[data-act="send"]');
-  const cancelBtn = ov.querySelector('[data-act="cancel"]');
   const closeBtn = ov.querySelector('[data-act="close"]');
   const addInput = ov.querySelector('#attach-pv-add-input');
+  const moreBtn = ov.querySelector('[data-act="menu"]');
+  const emojiBar = ov.querySelector('#attach-pv-emojibar');
+  const emojiBtn = ov.querySelector('#attach-pv-emoji');
+  const sendBadge = ov.querySelector('#attach-pv-send-badge');
+  const rm = menu.querySelector('[data-act="remove"]');
+  const upscaleMenuBtn = menu.querySelector('[data-act="upscale"]');
+  const dock = ov.querySelector('.attach-pv-dock');
+  let active = 0;
   let uploading = false, currentXhr = null, closed = false;
+  let emojiMode = '';
+  let filterIdx = 0;
+  let activeTool = '';
+  let origSwitchSync = () => {};
   const isMediaFile = (f) => /^(image|video)\//.test(String((f && f.type) || '').toLowerCase());
-
+  const reduceMotion = () => { try { return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } };
   function faCount(n) { return String(n).replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]); }
+  function activeItem() { return items[Math.max(0, Math.min(items.length - 1, active))] || null; }
   function updateTitle() {
+    if (!items.length) return;
+    const cur = activeItem();
+    titleEl.textContent = faCount(Math.max(0, Math.min(items.length - 1, active)) + 1) + ' از ' + faCount(items.length);
     const n = items.length;
-    const imgs = items.filter((it) => /^image\//.test(String(it.file.type || '').toLowerCase())).length;
-    const label = imgs === n ? 'عکس' : 'فایل';
-    titleEl.textContent = 'ارسال ' + faCount(n) + ' ' + label;
+    sendBadge.textContent = faCount(n);
+    sendBtn.setAttribute('aria-label', 'ارسال ' + faCount(n) + ' مورد');
+    stage.classList.toggle('is-video', !!(cur && /^video\//.test(String(cur.file.type || '').toLowerCase())));
   }
   function syncMenu() {
     menu.querySelectorAll('[data-opt]').forEach((b) => {
       const on = !!prefs[b.dataset.opt];
       b.setAttribute('aria-checked', on ? 'true' : 'false');
       b.classList.toggle('on', on);
-      /* switch knob reflects state through .on */
     });
+    const cur = activeItem();
+    const imgOk = !!(cur && /^image\//.test(String(cur.file.type || '').toLowerCase()));
+    if (upscaleMenuBtn) upscaleMenuBtn.disabled = !imgOk || !window.VXUpscaler;
+  }
+  function syncChips() {
+    const hd = ov.querySelector('[data-chip="hd"]');
+    const sp = ov.querySelector('[data-chip="spoiler"]');
+    const tm = ov.querySelector('[data-chip="timer"]');
+    if (hd) { hd.classList.toggle('on', !!prefs.compress); hd.setAttribute('aria-pressed', prefs.compress ? 'true' : 'false'); }
+    if (sp) { sp.classList.toggle('on', !!prefs.spoiler); sp.setAttribute('aria-pressed', prefs.spoiler ? 'true' : 'false'); }
+    if (tm) {
+      const sec = Number(prefs.timer) || 0;
+      tm.classList.toggle('on', sec > 0);
+      tm.setAttribute('aria-pressed', sec > 0 ? 'true' : 'false');
+      tm.textContent = sec > 0 ? ('تایمر ' + faCount(sec) + ' ثانیه') : 'تایمر';
+    }
   }
   function renderMenu() {
     menu.querySelectorAll('[data-opt]').forEach((b) => {
@@ -8236,24 +8520,21 @@ function openAttachPreviewModal(files, mode) {
     if (k === 'compress' && prefs.compress) prefs.original = false;
     savePrefs();
     syncMenu();
-    syncOrigSwitch();
-    if (k === 'spoiler') { items.forEach((it) => { it.spoiler = prefs.spoiler; }); renderStage(); renderThumbs(); }
-    if (k === 'album' || k === 'compress') renderStage();
+    syncChips();
+    origSwitchSync();
+    if (k === 'spoiler') { items.forEach((it) => { it.spoiler = prefs.spoiler; it.revealed = false; }); renderStage(); renderThumbs(); }
+    if (k === 'compress' || k === 'original') syncChips();
   }
   function previewFor(it) {
     const mime = String(it.file.type || '').toLowerCase();
     if (mime.startsWith('video/')) {
       const box = document.createElement('div'); box.className = 'pv-video';
-      const v = document.createElement('video'); v.src = it.url; v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.setAttribute('playsinline', '');
+      const v = document.createElement('video'); v.src = it.url; v.playsInline = true; v.controls = true; v.preload = 'metadata'; v.setAttribute('playsinline', '');
       box.appendChild(v);
-      const play = document.createElement('span'); play.className = 'pv-video-play'; play.innerHTML = ic('play'); box.appendChild(play);
       const dur = document.createElement('span'); dur.className = 'pv-video-dur'; dur.textContent = '۰:۰۰'; box.appendChild(dur);
-      const setPoster = () => { try { if (v.videoWidth && !box.dataset.poster) { const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight; cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height); v.poster = cv.toDataURL('image/jpeg', .75); box.dataset.poster = '1'; } } catch (e) {} };
-      v.addEventListener('loadeddata', setPoster, { once: true });
       const setDur = () => { try { if (isFinite(v.duration) && v.duration > 0) dur.textContent = faNum(Math.floor(v.duration / 60)) + ':' + faNum(String(Math.floor(v.duration % 60)).padStart(2, '0')); } catch (e) {} };
       v.addEventListener('loadedmetadata', setDur, { once: true });
       v.addEventListener('loadeddata', setDur, { once: true });
-      setTimeout(() => { try { v.currentTime = 0.1; } catch (e) {} }, 120);
       return box;
     }
     if (mime.startsWith('image/')) { const im = document.createElement('img'); im.src = it.url; im.alt = it.file.name || ''; return im; }
@@ -8261,87 +8542,231 @@ function openAttachPreviewModal(files, mode) {
     f.innerHTML = '<i data-lucide="file" class="icon"></i><div class="nm">' + esc(it.file.name || 'فایل') + '</div><div class="sz">' + fmtBytes(it.file.size) + '</div>';
     return f;
   }
-  function itemActions(it, idx) {
-    const wrap = document.createElement('div'); wrap.className = 'attach-pv-acts';
-    const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'attach-pv-act'; edit.title = 'ویرایش (برش/چرخش)'; edit.setAttribute('aria-label', 'ویرایش'); edit.dataset.editId = it.id; edit.innerHTML = ic('crop');
-    edit.onclick = (e) => { e.stopPropagation(); editItem(it, it.id); };
-    const upAct = /^image\/(jpeg|png|webp)$/.test(String((it.file && it.file.type) || '').toLowerCase());
-    if (upAct) {
-      const up = document.createElement('button'); up.type = 'button'; up.className = 'attach-pv-act up' + (it.upscaled ? ' on' : ''); up.title = 'افزایش کیفیت روی دستگاه'; up.setAttribute('aria-label', 'افزایش کیفیت تصویر'); up.dataset.upscaleId = it.id; up.innerHTML = ic('sparkles');
-      if (it.upscaled) up.setAttribute('aria-label', 'افزایش کیفیت تصویر (' + it.upscaled.scale + '× اعمال‌شده)');
-      up.onclick = (e) => { e.stopPropagation(); openUpscalePanel(it); };
-      wrap.appendChild(up);
-    }
-    const spoil = document.createElement('button'); spoil.type = 'button'; spoil.className = 'attach-pv-act' + (it.spoiler ? ' on' : ''); spoil.title = 'اسپویلر'; spoil.setAttribute('aria-label', 'اسپویلر'); spoil.innerHTML = ic('eye-off');
-    spoil.onclick = (e) => { e.stopPropagation(); it.spoiler = !it.spoiler; renderStage(); renderThumbs(); };
-    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'attach-pv-act danger'; rm.title = 'حذف'; rm.setAttribute('aria-label', 'حذف'); rm.innerHTML = ic('trash-2');
-    rm.onclick = (e) => { e.stopPropagation(); if (uploading) return; const j = items.findIndex((x) => x.id === it.id); if (j >= 0) { if (upState.item && upState.item.id === it.id) closeUpscalePanel(); try { URL.revokeObjectURL(items[j].url); } catch (e2) {} if (items[j]._orig) { try { URL.revokeObjectURL(items[j]._orig.url); } catch (e3) {} } items.splice(j, 1); } if (!items.length) { cleanup(); return; } renderStage(); renderThumbs(); updateTitle(); };
-    wrap.appendChild(edit); wrap.appendChild(spoil); wrap.appendChild(rm);
-    return wrap;
-  }
   function withSpoiler(it, el) {
-    if (!it.spoiler) return el;
+    if (!it.spoiler || it.revealed) return el;
     const box = document.createElement('div'); box.className = 'attach-pv-spoiler';
     el.classList.add('is-spoiler');
     box.appendChild(el);
-    const veil = document.createElement('button'); veil.type = 'button'; veil.className = 'attach-pv-spoilerveil'; veil.innerHTML = ic('eye-off') + '<span>اسپویلر</span>';
-    veil.onclick = (e) => { e.stopPropagation(); el.classList.remove('is-spoiler'); veil.remove(); };
+    const veil = document.createElement('button'); veil.type = 'button'; veil.className = 'attach-pv-spoilerveil'; veil.innerHTML = ic('eye-off') + '<span>اسپویلر — برای نمایش لمس کنید</span>';
+    veil.onclick = (e) => { e.stopPropagation(); it.revealed = true; renderStage(); };
     box.appendChild(veil);
     return box;
   }
+  function stopStageMedia() {
+    stage.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch (e) {} });
+  }
   function renderStage() {
     stage.innerHTML = '';
-    const media = items.filter((it) => isMediaFile(it.file));
-    const albumMode = prefs.album && media.length > 1 && media.length === items.length;
-    stage.classList.toggle('album', albumMode);
-    stage.classList.toggle('single', !albumMode);
-    if (albumMode) {
-      const gridEl = document.createElement('div'); gridEl.className = 'attach-pv-album'; gridEl.dataset.n = String(items.length);
-      items.forEach((it, idx) => {
-        const cell = document.createElement('div'); cell.className = 'attach-pv-cell';
-        cell.appendChild(withSpoiler(it, previewFor(it)));
-        cell.appendChild(itemActions(it, idx));
-        gridEl.appendChild(cell);
-      });
-      stage.appendChild(gridEl);
-    } else if (items.length === 1) {
-      const cell = document.createElement('div'); cell.className = 'attach-pv-cell big';
-      cell.appendChild(withSpoiler(items[0], previewFor(items[0])));
-      cell.appendChild(itemActions(items[0], 0));
-      stage.appendChild(cell);
-    } else {
-      const gridEl = document.createElement('div'); gridEl.className = 'attach-pv-album'; gridEl.dataset.n = String(items.length);
-      items.forEach((it, idx) => {
-        const cell = document.createElement('div'); cell.className = 'attach-pv-cell';
-        cell.appendChild(withSpoiler(it, previewFor(it)));
-        cell.appendChild(itemActions(it, idx));
-        gridEl.appendChild(cell);
-      });
-      stage.appendChild(gridEl);
-    }
+    const it = activeItem();
+    if (!it) return;
+    stage.classList.toggle('single', true);
+    const cell = document.createElement('div'); cell.className = 'attach-pv-cell big';
+    cell.dataset.itemId = it.id;
+    cell.appendChild(withSpoiler(it, previewFor(it)));
+    stage.appendChild(cell);
+    renderEmojiState();
     applyIcons(stage);
   }
+  function renderEmojiState() {
+    const it = activeItem();
+    const imgOk = !!(it && /^image\//.test(String(it.file.type || '').toLowerCase()));
+    ov.querySelectorAll('.attach-pv-tool').forEach((b) => {
+      const t = b.dataset.tool;
+      b.classList.toggle('is-off', !imgOk);
+      b.setAttribute('aria-disabled', imgOk ? 'false' : 'true');
+      b.classList.toggle('on', activeTool === t);
+    });
+    if (emojiBar && emojiMode === 'image' && !imgOk) hideEmojiBar();
+  }
   function renderThumbs() {
-    thumbs.classList.toggle('single-mode', items.length === 1);
     thumbs.innerHTML = '';
     items.forEach((it, idx) => {
-      const t = document.createElement('button'); t.type = 'button'; t.className = 'attach-pv-thumb' + (it.spoiler ? ' spoiler' : '');
+      const t = document.createElement('button'); t.type = 'button';
+      t.className = 'attach-pv-thumb' + (idx === active ? ' active' : '') + (it.spoiler ? ' spoiler' : '');
+      t.dataset.thumbIdx = String(idx);
+      t.dataset.itemId = it.id;
+      t.setAttribute('aria-label', 'مورد ' + faCount(idx + 1) + (idx === active ? ' — مورد فعلی' : ''));
+      t.setAttribute('aria-current', idx === active ? 'true' : 'false');
+      t.title = 'برای جابه‌جایی نگه دارید و بکشید';
       const mime = String(it.file.type || '').toLowerCase();
       if (mime.startsWith('image/')) { const im = document.createElement('img'); im.src = it.url; im.alt = ''; t.appendChild(im); }
       else if (mime.startsWith('video/')) { t.innerHTML = ic('video'); t.classList.add('vid'); }
       else { t.innerHTML = ic('file'); t.classList.add('doc'); }
+      const num = document.createElement('span'); num.className = 'attach-pv-thumb-n'; num.textContent = faCount(idx + 1); t.appendChild(num);
       thumbs.appendChild(t);
     });
-    const add = document.createElement('button'); add.type = 'button'; add.className = 'attach-pv-add'; add.setAttribute('aria-label', 'افزودن فایل'); add.innerHTML = ic('plus') + '<span>افزودن</span>';
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'attach-pv-add'; add.setAttribute('aria-label', 'افزودن فایل'); add.title = 'افزودن فایل'; add.innerHTML = ic('plus');
     add.onclick = () => addInput.click();
     thumbs.appendChild(add);
     applyIcons(thumbs);
+    const cur = thumbs.querySelector('.attach-pv-thumb.active');
+    if (cur && typeof cur.scrollIntoView === 'function') { try { cur.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {} }
   }
-  function editItem(it, editId) {
+  function setActive(i) {
+    if (!items.length) return;
+    const next = Math.max(0, Math.min(items.length - 1, i));
+    if (next === active) return;
+    active = next;
+    hideEmojiBar();
+    stopStageMedia();
+    renderStage(); renderThumbs(); updateTitle(); syncMenu();
+  }
+  function moveItem(from, to) {
+    if (from === to || from < 0 || from >= items.length) return;
+    to = Math.max(0, Math.min(items.length - 1, to));
+    const cur = items[from];
+    items.splice(from, 1);
+    items.splice(to, 0, cur);
+    active = to;
+    hideEmojiBar();
+    renderStage(); renderThumbs(); updateTitle(); syncMenu();
+  }
+  /* Thumbnail strip: tap selects, press-and-hold then drag reorders, Alt+Arrow
+     moves the focused item for keyboard users. A quick swipe scrolls natively. */
+  (function initThumbStrip() {
+    let hold = null, reorder = null, pending = null, scrolled = false, downEl = null;
+    const clearPending = () => { if (pending) { clearTimeout(pending.timer); pending = null; } };
+    const dropIndexAt = (x) => {
+      const list = [...thumbs.querySelectorAll('.attach-pv-thumb')];
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i].getBoundingClientRect();
+        if (x < r.left + r.width / 2) return i;
+      }
+      return list.length - 1;
+    };
+    const clearDropMarks = () => thumbs.querySelectorAll('.attach-pv-thumb').forEach((n) => n.classList.remove('drop-before', 'drop-after', 'dragging'));
+    thumbs.addEventListener('pointerdown', (e) => {
+      if (uploading) return;
+      const t = e.target.closest && e.target.closest('.attach-pv-thumb');
+      if (!t || e.button === 2) return;
+      const idx = Number(t.dataset.thumbIdx);
+      downEl = t;
+      scrolled = false;
+      pending = { timer: null, idx, x: e.clientX, y: e.clientY, pointerId: e.pointerId, el: t };
+      try { thumbs.setPointerCapture(e.pointerId); } catch (er) {}
+      pending.timer = setTimeout(() => {
+        if (!pending) return;
+        reorder = { from: pending.idx, to: pending.idx, pointerId: pending.pointerId, el: pending.el };
+        pending = null;
+        t.classList.add('dragging');
+        ov.classList.add('reordering');
+        try { if (navigator.vibrate) navigator.vibrate(12); } catch (er) {}
+      }, 260);
+    });
+    thumbs.addEventListener('pointermove', (e) => {
+      if (pending) {
+        if (Math.abs(e.clientX - pending.x) > 8 || Math.abs(e.clientY - pending.y) > 8) { scrolled = true; clearPending(); }
+        return;
+      }
+      if (!reorder) return;
+      e.preventDefault();
+      const to = dropIndexAt(e.clientX);
+      reorder.to = to;
+      clearDropMarks();
+      reorder.el.classList.add('dragging');
+      const target = thumbs.querySelectorAll('.attach-pv-thumb')[to];
+      if (target && target !== reorder.el) target.classList.add(to < reorder.from ? 'drop-before' : 'drop-after');
+    }, { passive: false });
+    const end = (e) => {
+      clearPending();
+      try { if (e && e.pointerId != null) thumbs.releasePointerCapture(e.pointerId); } catch (er) {}
+      if (reorder) {
+        const r = reorder; reorder = null;
+        downEl = null;
+        ov.classList.remove('reordering');
+        clearDropMarks();
+        moveItem(r.from, r.to);
+        return;
+      }
+      if (!scrolled && e && e.type === 'pointerup') {
+        const t = (e.target && e.target.closest && e.target.closest('.attach-pv-thumb')) || downEl;
+        const idx = t ? Number(t.dataset.thumbIdx) : -1;
+        downEl = null;
+        if (idx >= 0) setActive(idx);
+        return;
+      }
+      downEl = null;
+    };
+    thumbs.addEventListener('pointerup', end);
+    thumbs.addEventListener('pointercancel', () => { clearPending(); reorder = null; ov.classList.remove('reordering'); clearDropMarks(); });
+    thumbs.addEventListener('keydown', (e) => {
+      const t = e.target.closest && e.target.closest('.attach-pv-thumb');
+      if (!t || !e.altKey) return;
+      const idx = Number(t.dataset.thumbIdx);
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const to = idx + (e.key === 'ArrowRight' ? 1 : -1);
+        if (to < 0 || to >= items.length) return;
+        moveItem(idx, to);
+        const moved = thumbs.querySelector('.attach-pv-thumb[data-thumb-idx="' + to + '"]');
+        if (moved) moved.focus();
+      }
+    });
+  })();
+
+  /* ── stage swipe: horizontal drag switches the active item ─────────────── */
+  (function initStageSwipe() {
+    let sw = null;
+    const canStart = (e) => !uploading && items.length > 1 && e.target.closest && !e.target.closest('video, button, input, textarea, .attach-pv-spoilerveil');
+    stage.addEventListener('pointerdown', (e) => {
+      if (!canStart(e) || e.button === 2) return;
+      sw = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, id: e.pointerId, locked: false, cell: stage.querySelector('.attach-pv-cell') };
+      try { stage.setPointerCapture(e.pointerId); } catch (er) {}
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!sw || e.pointerId !== sw.id) return;
+      const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+      if (!sw.locked) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (Math.abs(dy) > Math.abs(dx)) { sw = null; return; }
+        sw.locked = true;
+      }
+      sw.dx = dx;
+      if (sw.cell) sw.cell.style.transform = 'translateX(' + (dx * 0.55) + 'px)';
+    });
+    const finish = (e) => {
+      if (!sw || (e && e.pointerId !== sw.id)) return;
+      const s = sw; sw = null;
+      try { stage.releasePointerCapture(s.id); } catch (er) {}
+      const dt = Math.max(1, performance.now() - s.t);
+      const fast = Math.abs(s.dx) / dt > 0.55;
+      const go = s.locked && (Math.abs(s.dx) > 56 || (fast && Math.abs(s.dx) > 24));
+      if (!go) {
+        if (s.cell) {
+          s.cell.style.transition = 'transform 220ms cubic-bezier(.2,.9,.25,1.1)';
+          s.cell.style.transform = '';
+          setTimeout(() => { if (s.cell) { s.cell.style.transition = ''; } }, 240);
+        }
+        return;
+      }
+      const dir = s.dx < 0 ? 1 : -1;
+      const next = active + dir;
+      if (next < 0 || next >= items.length) {
+        if (s.cell) {
+          s.cell.style.transition = 'transform 220ms cubic-bezier(.2,.9,.25,1.1)';
+          s.cell.style.transform = '';
+          setTimeout(() => { if (s.cell) s.cell.style.transition = ''; }, 240);
+        }
+        return;
+      }
+      if (s.cell) { s.cell.style.transition = 'transform 180ms ease-out, opacity 180ms ease-out'; s.cell.style.transform = 'translateX(' + (dir > 0 ? '-28%' : '28%') + ')'; s.cell.style.opacity = '0.35'; }
+      setTimeout(() => setActive(next), reduceMotion() ? 0 : 130);
+    };
+    stage.addEventListener('pointerup', finish);
+    stage.addEventListener('pointercancel', finish);
+  })();
+
+  function setToolActive(tool) {
+    activeTool = tool || '';
+    ov.querySelectorAll('.attach-pv-tool').forEach((b) => b.classList.toggle('on', b.dataset.tool === activeTool));
+  }
+  function editItem(it, editId, extraOpts) {
     if (!isMediaFile(it.file)) { toast('ویرایش فقط برای عکس/ویدیو'); return; }
     const mime = String(it.file.type || '').toLowerCase();
-    if (!mime.startsWith('image/')) { toast('ویرایش تصویری فقط برای عکس‌ها'); return; }
-    const refocus = () => { const b = document.querySelector('[data-edit-id="' + editId + '"]'); if (b) b.focus(); };
+    if (!mime.startsWith('image/')) { toast('ویرایش تصویری فقط برای عکس‌ها'); setToolActive(''); return; }
+    const focusSel = '[data-tool="' + (editId === 'pen' ? 'pen' : 'crop') + '"]';
+    const refocus = () => { setToolActive(''); const b = ov.querySelector(focusSel); if (b) { try { b.focus({ preventScroll: true }); } catch (e) {} } };
+    const edOpts = Object.assign({ startInCrop: true, onCancel: refocus }, extraOpts || {});
     openPhotoEditor(it.file, (blob, nm) => {
       if (upState.item && upState.item.id === it.id) closeUpscalePanel();
       try { URL.revokeObjectURL(it.url); } catch (e) {}
@@ -8349,8 +8774,8 @@ function openAttachPreviewModal(files, mode) {
       delete it.upscaled;
       it.file = new File([blob], nm || it.file.name || 'image.jpg', { type: blob.type || 'image/jpeg' });
       it.url = URL.createObjectURL(it.file); it.edited = true;
-      renderStage(); renderThumbs(); toast('عکس ویرایش شد'); refocus();
-    }, { startInCrop: true, onCancel: refocus });
+      renderStage(); renderThumbs(); updateTitle(); syncMenu(); toast('عکس ویرایش شد'); refocus();
+    }, edOpts);
   }
   function cleanup() {
     if (closed) return; closed = true;
@@ -8365,14 +8790,20 @@ function openAttachPreviewModal(files, mode) {
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('paste', onPaste);
     try { document.removeEventListener('click', closeMenuOutside); } catch (e) {}
+    window.removeEventListener('resize', positionMenu);
+    document.body.classList.remove('attach-pv-open');
     ov.remove();
   }
   function addFiles(list) {
-    Array.from(list || []).forEach((f) => {
-      if (!f) return;
+    const incoming = Array.from(list || []).filter(Boolean);
+    if (!incoming.length) return;
+    let room = ATTACH_MAX_FILES - items.length;
+    if (incoming.length > room) toast('فقط ' + room + ' مورد اول اضافه شد (حداکثر ' + ATTACH_MAX_FILES + ' مورد).', 'info');
+    incoming.slice(0, Math.max(0, room)).forEach((f) => {
       items.push({ id: 'sel-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), file: f, url: URL.createObjectURL(f), spoiler: !!prefs.spoiler, edited: false });
     });
-    renderStage(); renderThumbs(); updateTitle();
+    if (items.length) active = items.length - 1;
+    renderStage(); renderThumbs(); updateTitle(); syncMenu();
   }
   addInput.onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
   // drag & drop + paste onto the dialog
@@ -8390,29 +8821,39 @@ function openAttachPreviewModal(files, mode) {
   const onKey = (e) => {
     if (closed) return;
     if (document.querySelector('.pe-ov')) return; // nested editor owns Escape
+    const inField = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable);
     if (e.key === 'Escape' && !upPanel.hidden) { e.preventDefault(); closeUpscalePanel(); return; }
-    if (e.key === 'Escape') { e.preventDefault(); if (!menu.classList.contains('hidden')) { menu.classList.add('hidden'); return; } cleanup(); }
-    else if (e.key === 'Enter' && !e.shiftKey && (e.target === captionEl)) { e.preventDefault(); sendBtn.click(); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!menu.classList.contains('hidden')) { hideMenu(); return; }
+      if (!emojiBar.classList.contains('hidden')) { hideEmojiBar(); return; }
+      cleanup(); return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && (e.target === captionEl)) { e.preventDefault(); sendBtn.click(); return; }
+    if (!inField && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      if (!menu.classList.contains('hidden') || !upPanel.hidden) return;
+      e.preventDefault();
+      setActive(active + (e.key === 'ArrowRight' ? 1 : -1));
+    }
   };
   document.addEventListener('keydown', onKey, true);
 
   closeBtn.onclick = () => { if (uploading && currentXhr) { try { currentXhr.abort(); } catch (e) {} } cleanup(); };
-  cancelBtn.onclick = () => { if (uploading && currentXhr) { try { currentXhr.abort(); } catch (e) {} toast('ارسال لغو شد'); } cleanup(); };
-  ov.addEventListener('mousedown', (e) => { if (e.target === ov && !uploading) cleanup(); });
-  const moreBtn = ov.querySelector('[data-act="menu"]');
   const positionMenu = () => {
     if (menu.classList.contains('hidden')) return;
     const r = moreBtn.getBoundingClientRect();
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
     let x = r.left + r.width / 2 - mw / 2;
     x = Math.max(8, Math.min(x, window.innerWidth - mw - 8));
-    let y = r.bottom + 6;
-    if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 6);
+    let y = r.bottom + 8;
+    if (y + mh > window.innerHeight - 12) y = Math.max(12, r.top - mh - 8);
     menu.style.left = x + 'px'; menu.style.top = y + 'px';
   };
-  moreBtn.onclick = (e) => { e.stopPropagation(); const opening = menu.classList.contains('hidden'); menu.classList.toggle('hidden'); moreBtn.setAttribute('aria-expanded', opening ? 'true' : 'false'); if (opening) positionMenu(); };
+  const showMenu = () => { menu.classList.remove('hidden'); moreBtn.setAttribute('aria-expanded', 'true'); positionMenu(); };
+  const hideMenu = () => { menu.classList.add('hidden'); moreBtn.setAttribute('aria-expanded', 'false'); };
+  moreBtn.onclick = (e) => { e.stopPropagation(); if (menu.classList.contains('hidden')) { syncMenu(); showMenu(); } else hideMenu(); };
   window.addEventListener('resize', positionMenu);
-  const closeMenuOutside = (e) => { if (!closed && !menu.contains(e.target) && !(e.target.closest && e.target.closest('[data-act="menu"]'))) { menu.classList.add('hidden'); moreBtn.setAttribute('aria-expanded', 'false'); } };
+  const closeMenuOutside = (e) => { if (!closed && !menu.contains(e.target) && !(e.target.closest && e.target.closest('[data-act="menu"]'))) hideMenu(); };
   document.addEventListener('click', closeMenuOutside);
 
   /* ── on-device image upscale panel (stage 2) ───────────────────────── */
@@ -8724,8 +9165,148 @@ function openAttachPreviewModal(files, mode) {
   upBoxEl.addEventListener('pointerup', upEndDrag);
   upBoxEl.addEventListener('pointercancel', upEndDrag);
 
-  captionEl.addEventListener('input', () => { const len = (captionEl.value || '').length; countEl.textContent = faNum(len); countEl.classList.toggle('show', len > 820); });
-  ov.querySelector('#attach-pv-emoji').onclick = () => { captionEl.value += '😊'; captionEl.dispatchEvent(new Event('input')); captionEl.focus(); };
+  /* ── tools act on the active item only ─────────────────────────────────── */
+  function loadImageUrl(url) {
+    return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('decode')); im.src = url; });
+  }
+  function replaceImageBlob(it, blob, nm) {
+    try { URL.revokeObjectURL(it.url); } catch (e) {}
+    if (it._orig) { try { URL.revokeObjectURL(it._orig.url); } catch (e) {} delete it._orig; }
+    delete it.upscaled;
+    it.file = new File([blob], nm || it.file.name || 'image.jpg', { type: blob.type || 'image/jpeg' });
+    it.url = URL.createObjectURL(it.file); it.edited = true;
+    renderStage(); renderThumbs(); updateTitle(); syncMenu();
+  }
+  async function bakeActiveImage(drawFn, mimeHint) {
+    const it = activeItem();
+    if (!it || uploading) return false;
+    if (!/^image\//.test(String(it.file.type || '').toLowerCase())) { toast('این ابزار فقط روی عکس کار می‌کند', 'info'); return false; }
+    try {
+      const im = await loadImageUrl(it.url);
+      const w = im.naturalWidth || im.width, h = im.naturalHeight || im.height;
+      if (!w || !h) throw new Error('empty');
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      const cx = cv.getContext('2d'); cx.drawImage(im, 0, 0, w, h);
+      drawFn(cx, w, h, im);
+      const type = mimeHint || (it.file.type === 'image/png' ? 'image/png' : 'image/jpeg');
+      const blob = await new Promise((res) => cv.toBlob(res, type, type === 'image/png' ? undefined : 0.92));
+      if (!blob) throw new Error('encode');
+      const nm = String(it.file.name || 'image').replace(/\.[^.]+$/, '') + (type === 'image/png' ? '.png' : '.jpg');
+      replaceImageBlob(it, blob, nm);
+      return true;
+    } catch (e) { toast('ویرایش تصویر ممکن نشد', 'error'); return false; }
+  }
+  const ATTACH_FILTERS = [
+    { label: 'اصلی', css: 'none' },
+    { label: 'گرم', css: 'sepia(.32) saturate(1.25) contrast(1.04)' },
+    { label: 'سیاه‌وسفید', css: 'grayscale(1) contrast(1.08)' },
+    { label: 'پرانرژی', css: 'saturate(1.35) contrast(1.06)' },
+    { label: 'سرد', css: 'hue-rotate(-12deg) saturate(.9) brightness(1.03)' }
+  ];
+  function hideEmojiBar() { emojiMode = ''; emojiBar.classList.add('hidden'); emojiBtn.classList.remove('on'); ov.querySelectorAll('.attach-pv-tool[data-tool="emoji"]').forEach((b) => b.classList.remove('sub-on')); }
+  function showEmojiBar(kind) {
+    const it = activeItem();
+    if (kind === 'image' && (!it || !/^image\//.test(String(it.file.type || '').toLowerCase()))) { toast('ایموجی روی عکس فقط برای تصاویر است', 'info'); return; }
+    if (emojiMode === kind && !emojiBar.classList.contains('hidden')) { hideEmojiBar(); return; }
+    emojiMode = kind;
+    emojiBar.classList.remove('hidden');
+    emojiBtn.classList.toggle('on', kind === 'caption');
+    ov.querySelectorAll('.attach-pv-tool[data-tool="emoji"]').forEach((b) => b.classList.toggle('sub-on', kind === 'image'));
+  }
+  emojiBar.addEventListener('click', async (e) => {
+    const b = e.target.closest && e.target.closest('[data-emoji]');
+    if (!b) return;
+    const em = b.dataset.emoji;
+    if (emojiMode === 'caption') {
+      captionEl.value = (captionEl.value || '') + em;
+      captionEl.dispatchEvent(new Event('input', { bubbles: true }));
+      try { captionEl.focus(); } catch (er) {}
+      return;
+    }
+    if (emojiMode === 'image') {
+      const ok = await bakeActiveImage((cx, w, h) => {
+        const s = Math.max(40, Math.round(Math.min(w, h) * 0.26));
+        cx.save();
+        cx.font = s + 'px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+        cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.shadowColor = 'rgba(0,0,0,.38)'; cx.shadowBlur = Math.round(s * 0.12); cx.shadowOffsetY = Math.round(s * 0.05);
+        cx.fillText(em, w * 0.8, h * 0.82);
+        cx.restore();
+      });
+      hideEmojiBar(); setToolActive('');
+      if (ok) toast('ایموجی به عکس اضافه شد');
+    }
+  });
+  ov.querySelectorAll('.attach-pv-tool').forEach((btn) => {
+    btn.onclick = async () => {
+      if (uploading) return;
+      const tool = btn.dataset.tool;
+      const it = activeItem();
+      if (!it) return;
+      const imgOk = /^image\//.test(String(it.file.type || '').toLowerCase());
+      if (!imgOk) { toast('ابزارهای ویرایش فقط روی عکس کار می‌کنند', 'info'); return; }
+      if (tool === 'crop' || tool === 'pen') {
+        hideEmojiBar(); setToolActive(tool);
+        editItem(it, tool, { startInCrop: tool === 'crop' });
+        return;
+      }
+      if (tool === 'emoji') { showEmojiBar('image'); return; }
+      hideEmojiBar();
+      if (tool === 'text') {
+        setToolActive('text');
+        const txt = await uPrompt('متن روی عکس:', '', 'متن موردنظر…');
+        if (txt && String(txt).trim()) {
+          const ok = await bakeActiveImage((cx, w, h) => {
+            const text = String(txt).trim().slice(0, 180);
+            const size = Math.max(18, Math.round(Math.min(w, h) * 0.07));
+            cx.save();
+            cx.font = '700 ' + size + 'px Vazirmatn, Tahoma, sans-serif';
+            cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.direction = 'rtl';
+            const maxW = w * 0.86;
+            const words = text.split(/\s+/); const lines = []; let line = '';
+            for (const word of words) { const test = line ? line + ' ' + word : word; if (cx.measureText(test).width > maxW && line) { lines.push(line); line = word; } else line = test; }
+            if (line) lines.push(line);
+            const lh = Math.round(size * 1.35);
+            const startY = h - Math.round(size * 1.1) - (lines.length - 1) * lh;
+            cx.lineWidth = Math.max(3, Math.round(size * 0.16)); cx.strokeStyle = 'rgba(0,0,0,.62)'; cx.lineJoin = 'round';
+            cx.fillStyle = '#ffffff';
+            lines.forEach((ln, i) => { const y = startY + i * lh; cx.strokeText(ln, w / 2, y, maxW); cx.fillText(ln, w / 2, y, maxW); });
+            cx.restore();
+          });
+          if (ok) toast('متن به عکس اضافه شد');
+        }
+        setToolActive('');
+        return;
+      }
+      if (tool === 'filter') {
+        setToolActive('filter');
+        filterIdx = (filterIdx + 1) % ATTACH_FILTERS.length;
+        const f = ATTACH_FILTERS[filterIdx];
+        const ok = await bakeActiveImage((cx, w, h, im) => {
+          cx.clearRect(0, 0, w, h);
+          try { cx.filter = f.css; } catch (e) {}
+          cx.drawImage(im, 0, 0, w, h);
+          try { cx.filter = 'none'; } catch (e) {}
+        });
+        if (ok) toast('فیلتر: ' + f.label);
+        setToolActive('');
+      }
+    };
+  });
+
+  captionEl.value = initialCaption;
+  captionEl.addEventListener('input', () => { const len = (captionEl.value || '').length; countEl.textContent = faCount(len); countEl.classList.toggle('show', len > 820); });
+  captionEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!uploading) sendBtn.click(); } });
+  emojiBtn.onclick = () => showEmojiBar('caption');
+  ov.querySelectorAll('[data-chip]').forEach((chip) => {
+    chip.onclick = () => {
+      if (uploading) return;
+      const k = chip.dataset.chip;
+      if (k === 'hd') togglePref('compress');
+      else if (k === 'spoiler') togglePref('spoiler');
+      else if (k === 'timer') { const seq = [0, 10, 30, 60]; const i = seq.indexOf(Number(prefs.timer) || 0); prefs.timer = seq[(i + 1) % seq.length]; savePrefs(); syncChips(); }
+    };
+  });
 
   async function compressImage(file) {
     if (!prefs.compress) return file;
@@ -8748,15 +9329,38 @@ function openAttachPreviewModal(files, mode) {
       if (currentXhr === task) currentXhr = null;
     }
   }
+  function armTimerDelete(roomId, known, secs) {
+    if (!(secs > 0) || !roomId) return;
+    let waited = 0;
+    const found = new Set();
+    const scan = () => {
+      const r = state.rooms && state.rooms[roomId];
+      const list = (r && r.messages) || [];
+      list.forEach((m) => { if (m && m.id && !known.has(m.id) && m.from === (state.me && state.me.username)) found.add(m.id); });
+    };
+    const iv = setInterval(() => {
+      scan(); waited += 250;
+      if (found.size) {
+        clearInterval(iv);
+        setTimeout(() => {
+          try { if (state.ws && state.ws.readyState === 1) found.forEach((id) => state.ws.send(JSON.stringify({ type: 'delete-message', roomId, id, forEveryone: true }))); } catch (e) {}
+        }, secs * 1000);
+      } else if (waited > 8000) clearInterval(iv);
+    }, 250);
+  }
 
   sendBtn.onclick = async () => {
     if (uploading || !items.length) return;
     if (!state.room) { toast('ابتدا یک گفتگو را باز کنید', 'error'); return; }
-    uploading = true; sendBtn.disabled = true; menu.classList.add('hidden');
+    uploading = true; sendBtn.disabled = true; sendBtn.classList.add('is-busy'); hideMenu(); hideEmojiBar();
+    ov.classList.add('is-sending');
     progWrap.classList.remove('hidden');
     const caption = String(captionEl.value || '').trim();
     const total = items.length;
     const silent = !!prefs.silent, captionAbove = !!prefs.captionAbove;
+    const timerSec = Number(prefs.timer) || 0;
+    const roomAtSend = state.room;
+    const knownIds = new Set((((state.rooms && state.rooms[roomAtSend]) || {}).messages || []).map((m) => m && m.id).filter(Boolean));
     try {
       const mediaAll = items.every((it) => isMediaFile(it.file));
       const albumMode = prefs.album && total > 1 && mediaAll;
@@ -8791,18 +9395,61 @@ function openAttachPreviewModal(files, mode) {
           doSend({ kind, src: up.url, name: up.name, size: up.size, mime: up.mime, content: i === 0 ? caption : '', spoiler: !!it.spoiler, captionAbove, silent, asFile: keepOrig && kind === 'file' });
         }
       }
+      if (timerSec > 0) armTimerDelete(roomAtSend, knownIds, timerSec);
       progStatus.textContent = 'ارسال شد';
       cleanup();
     } catch (e) {
-      uploading = false; sendBtn.disabled = false;
+      uploading = false; sendBtn.disabled = false; sendBtn.classList.remove('is-busy');
+      ov.classList.remove('is-sending');
       progStatus.textContent = (e && e.message) || 'خطا در ارسال';
       toast((e && e.message) || 'خطا در ارسال', 'error');
     }
   };
 
-  renderMenu(); syncMenu(); syncOrigSwitch(); renderStage(); renderThumbs(); updateTitle();
+  rm.onclick = function () {
+    if (uploading) return;
+    hideMenu();
+    const it = activeItem();
+    const j = items.findIndex((x) => it && x.id === it.id);
+    if (j >= 0) {
+      if (upState.item && upState.item.id === items[j].id) closeUpscalePanel();
+      try { URL.revokeObjectURL(items[j].url); } catch (e2) {}
+      if (items[j]._orig) { try { URL.revokeObjectURL(items[j]._orig.url); } catch (e3) {} }
+      items.splice(j, 1);
+    }
+    if (!items.length) { cleanup(); return; }
+    active = Math.min(j, items.length - 1);
+    hideEmojiBar(); stopStageMedia();
+    renderStage(); renderThumbs(); updateTitle(); syncMenu();
+  };
+  if (upscaleMenuBtn) upscaleMenuBtn.onclick = () => { hideMenu(); const it = activeItem(); if (it) openUpscalePanel(it); };
+
+  renderMenu(); syncMenu(); syncChips(); syncOrigSwitch();
+  active = 0;
+  renderStage(); renderThumbs(); updateTitle();
   countEl.textContent = ''; countEl.classList.remove('show');
-  setTimeout(() => { try { captionEl.focus(); } catch (e) {} }, 40);
+  if (initialCaption) captionEl.dispatchEvent(new Event('input', { bubbles: true }));
+  /* Spring entrance: from the tapped tile when we know it, otherwise a subtle
+     scale-in of the active media. The overlay itself fades quickly. */
+  if (!reduceMotion()) {
+    try {
+      ov.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+      const cell = stage.querySelector('.attach-pv-cell');
+      if (cell) {
+        let kf = [{ opacity: 0.4, transform: 'translateY(26px) scale(.9)' }, { opacity: 1, transform: 'none' }];
+        if (originRect && originRect.width > 0) {
+          const r = cell.getBoundingClientRect();
+          const dx = (originRect.left + originRect.width / 2) - (r.left + r.width / 2);
+          const dy = (originRect.top + originRect.height / 2) - (r.top + r.height / 2);
+          const sx = Math.max(0.12, Math.min(1, originRect.width / Math.max(1, r.width)));
+          const sy = Math.max(0.12, Math.min(1, originRect.height / Math.max(1, r.height)));
+          kf = [{ transform: 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px) scale(' + sx.toFixed(3) + ',' + sy.toFixed(3) + ')', opacity: 0.55, borderRadius: '20px' }, { transform: 'none', opacity: 1, borderRadius: '0px' }];
+        }
+        cell.animate(kf, { duration: 320, easing: 'cubic-bezier(.2,.9,.25,1.12)' });
+      }
+    } catch (e) {}
+  }
+  setTimeout(() => { try { if (document.activeElement && document.activeElement.tagName === 'BODY') captionEl.focus({ preventScroll: true }); } catch (e) {} }, 60);
 }
 
 /* -------- music / audio as player message -------- */
