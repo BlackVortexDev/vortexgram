@@ -6991,8 +6991,10 @@ function attachImageTransfer(holder, im, src, opts) {
   const reveal = (burl, blob, alreadyLoaded) => {
     const show = () => {
       im.style.visibility = '';
-      holder.classList.remove('dl-loading');
+      holder.classList.remove('dl-loading', 'dl-error');
       holder.classList.add('dl-ready');
+      holder.removeAttribute('data-media-error');
+      const lab0 = holder.querySelector('.dl-err-label'); if (lab0) lab0.remove();
       const ov0 = holder.querySelector('.dl-overlay'); if (ov0) ov0.remove();
       im.classList.add('loaded');
       requestAnimationFrame(() => im.classList.remove('vx-blur-up'));
@@ -7045,6 +7047,7 @@ function attachImageTransfer(holder, im, src, opts) {
     if (started && ctl && !ctl.signal.aborted && !ring.classList.contains('err')) return;
     started = true;
     holder.classList.remove('dl-error');
+    const lab1 = holder.querySelector('.dl-err-label'); if (lab1) lab1.remove();
     dlOk(ring);
     ctl = fetchMediaStream(src, (p) => dlSet(ring, p), (blb) => {
       const typed = mediaBlobWithType(blb, src);
@@ -7059,6 +7062,14 @@ function attachImageTransfer(holder, im, src, opts) {
       holder.classList.add('dl-error');
       holder.dataset.mediaError = '1';
       if (ph) ph.classList.add('is-error');
+      /* Stage 25: a failed photo must stay a readable placeholder tile, never
+         collapse into an empty bubble that only shows the clock. */
+      if (!holder.querySelector('.dl-err-label')) {
+        const lab = document.createElement('div');
+        lab.className = 'dl-err-label';
+        lab.textContent = 'بارگیری ناموفق — برای تلاش دوباره بزنید';
+        holder.appendChild(lab);
+      }
     });
     if (ring._refill) ring._refill.onclick = (e) => { e.stopPropagation(); begin(); };
     if (ring._x) ring._x.onclick = (e) => { e.stopPropagation(); try { if (ctl) ctl.abort(); } catch (e2) {} };

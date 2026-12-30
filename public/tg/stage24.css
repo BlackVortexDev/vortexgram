@@ -1225,6 +1225,43 @@ html[data-theme] #messages .msg-body video {
 }
 html[data-theme] #messages .msg-body .media-cap,
 html[data-theme] #messages .media-cap { font-size: var(--s24-fs-13) !important; line-height: 1.6; margin-top: 4px; }
+/* Failed image download: keep a real placeholder tile with a retry icon and
+   label so the bubble can never collapse to just a timestamp. */
+html[data-theme] #messages .media.dl-error {
+  width: min(240px, 68vw) !important;
+  min-width: 180px;
+  height: 150px;
+  min-height: 150px;
+  border-radius: 16px;
+  background: var(--s24-bubble-in);
+  border: 1px solid var(--s24-glass-edge);
+  overflow: hidden;
+}
+html[data-theme] #messages .media.dl-error .dl-ph {
+  filter: none !important;
+  transform: none !important;
+  opacity: 1 !important;
+  background: transparent !important;
+}
+html[data-theme] #messages .media.dl-error .dl-ph .icon {
+  width: 42px;
+  height: 42px;
+  color: var(--s24-text2);
+  opacity: .75;
+}
+html[data-theme] #messages .media.dl-error .dl-err-label {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+  text-align: center;
+  font-size: var(--s24-fs-11);
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--s24-text2);
+  pointer-events: none;
+}
 
 /* Reactions keep pill shape and accent tint. */
 html[data-theme] #messages .reactions,
