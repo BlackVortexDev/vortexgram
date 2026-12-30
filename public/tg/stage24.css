@@ -20,22 +20,20 @@
   --s24-glass-edge: color-mix(in srgb, var(--tg-glass-border) 92%, transparent);
   --s24-row: color-mix(in srgb, var(--tg-surface) 66%, transparent);
   --s24-row-hover: color-mix(in srgb, var(--tg-hover) 72%, transparent);
-  --s24-bubble-in: color-mix(in srgb, var(--tg-bubble-in) 84%, transparent);
-  --s24-bubble-out: color-mix(in srgb, var(--tg-bubble-out-from) 78%, var(--tg-bubble-out-to));
+  --s24-bubble-in: var(--tg-conv-bubble-in);
+  --s24-bubble-out: var(--tg-conv-bubble-out);
+  --s24-bubble-text-in: var(--tg-conv-text-in);
+  --s24-bubble-text-out: var(--tg-conv-text-out);
+  --s24-time-in: var(--tg-conv-time-in);
+  --s24-time-out: var(--tg-conv-time-out);
+  --s24-accent-out: var(--tg-conv-accent-out);
   --s24-hair: color-mix(in srgb, var(--tg-separator) 42%, transparent);
   --s24-blur: blur(22px) saturate(180%);
   --s24-ease: cubic-bezier(.2, .8, .2, 1);
 }
-html[data-theme="day"] #app,
-html[data-theme="light"] #app {
-  --s24-bubble-in: color-mix(in srgb, var(--tg-bubble-in) 82%, transparent);
-  --s24-bubble-out: color-mix(in srgb, var(--tg-bubble-out-from) 86%, transparent);
-}
 html[data-theme="night"] #app,
 html[data-theme="amoled"] #app {
   --s24-row: color-mix(in srgb, var(--tg-surface) 58%, transparent);
-  --s24-bubble-in: color-mix(in srgb, var(--tg-surface-2) 72%, transparent);
-  --s24-bubble-out: color-mix(in srgb, var(--tg-accent) 30%, var(--tg-surface-2));
 }
 
 /* ───────────────────────────── 1. shared glass helpers ─────────────────── */
@@ -1010,7 +1008,7 @@ html[data-theme="night"] #messages .msg .bubble {
   border: 1px solid var(--s24-glass-edge) !important;
   border-radius: 20px !important;
   background: var(--s24-bubble-in) !important;
-  color: var(--tg-bubble-text-in) !important;
+  color: var(--s24-bubble-text-in) !important;
   box-shadow: 0 2px 10px var(--vx-p-000000-a10), inset 0 1px 0 color-mix(in srgb, var(--tg-glass-border) 45%, transparent) !important;
   -webkit-backdrop-filter: blur(18px) saturate(170%);
   backdrop-filter: blur(18px) saturate(170%);
@@ -1025,14 +1023,32 @@ html body #messages .msg.mine .bubble,
 html[data-theme] #messages .msg.mine .bubble,
 html[data-theme="night"] #messages .msg.mine .bubble {
   background: var(--s24-bubble-out) !important;
-  color: var(--tg-bubble-text-out) !important;
-  border-color: color-mix(in srgb, var(--s24-accent) 28%, var(--s24-glass-edge)) !important;
+  color: var(--s24-bubble-text-out) !important;
+  border-color: color-mix(in srgb, var(--s24-bubble-out) 72%, var(--tg-glass-border)) !important;
 }
 html[data-theme="day"] #messages .msg.mine .bubble,
 html[data-theme="light"] #messages .msg.mine .bubble {
-  color: var(--tg-text) !important;
+  color: var(--s24-bubble-text-out) !important;
 }
 /* Combined rounded corners inside one sender run; tail only on the last. */
+/* Stage 25: beat telegram-parity's night `:not(:has(.media))` bubble rules
+   (same #messages id, more classes) so text bubbles use the same semantic
+   conversation surfaces as media bubbles. */
+html[data-theme="night"] #messages .msg:not(.mine):not(:has(.media)) > .bubble,
+html[data-theme] #messages .msg:not(.mine):not(:has(.media)) > .bubble {
+  background: var(--s24-bubble-in) !important;
+  background-image: none !important;
+  color: var(--s24-bubble-text-in) !important;
+  border: 1px solid var(--s24-glass-edge) !important;
+  box-shadow: 0 2px 10px var(--vx-p-000000-a10), inset 0 1px 0 color-mix(in srgb, var(--tg-glass-border) 45%, transparent) !important;
+}
+html[data-theme="night"] #messages .msg.mine:not(:has(.media)) > .bubble,
+html[data-theme] #messages .msg.mine:not(:has(.media)) > .bubble {
+  background: var(--s24-bubble-out) !important;
+  background-image: none !important;
+  color: var(--s24-bubble-text-out) !important;
+  border: 1px solid color-mix(in srgb, var(--s24-bubble-out) 72%, var(--tg-glass-border)) !important;
+}
 html[data-theme] #messages .msg:not(.mine).grp-first:not(.grp-last) .bubble { border-end-end-radius: 8px !important; }
 html[data-theme] #messages .msg:not(.mine).grp-mid .bubble { border-start-end-radius: 8px !important; border-end-end-radius: 8px !important; }
 html[data-theme] #messages .msg:not(.mine).grp-last:not(.grp-first) .bubble { border-start-end-radius: 8px !important; border-end-end-radius: 20px !important; }
@@ -1110,13 +1126,14 @@ html[data-theme] #messages .msg-meta {
   padding: 0 !important;
   font-size: var(--s24-fs-11) !important;
   line-height: 1.3 !important;
-  color: var(--tg-time-in) !important;
+  color: var(--s24-time-in) !important;
   white-space: nowrap;
 }
-html[data-theme] #messages .msg.mine .msg-meta { color: var(--tg-time-out) !important; }
+html[data-theme] #messages .msg.mine .msg-meta { color: var(--s24-time-out) !important; }
 html[data-theme="day"] #messages .msg.mine .msg-meta,
-html[data-theme="light"] #messages .msg.mine .msg-meta { color: color-mix(in srgb, var(--tg-text) 55%, var(--tg-text-2)) !important; }
-html[data-theme] #messages .msg-time {
+html[data-theme="light"] #messages .msg.mine .msg-meta { color: var(--s24-time-out) !important; }
+html[data-theme] #messages .msg-time,
+html[data-theme] #messages .bubble .msg-time {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -1128,6 +1145,8 @@ html[data-theme] #messages .msg-time {
 html[data-theme] #messages .msg-time .icon { width: 14px; height: 14px; }
 html[data-theme] #messages .msg-time.is-read,
 html[data-theme] #messages .msg-time.is-read .icon { color: var(--s24-accent) !important; }
+html[data-theme] #messages .msg.mine .msg-time.is-read,
+html[data-theme] #messages .msg.mine .msg-time.is-read .icon { color: var(--s24-accent-out) !important; }
 html[data-theme] #messages .msg-ed {
   display: inline-flex;
   align-items: center;

@@ -33,22 +33,22 @@
   --chat-gradient: none;
 }
 
-/* Night default: the base mesh is too dim over pure black, so the default
-   night wallpaper gets a clearly readable blue/violet glow.  Sheets, editors
-   and the attachment tray blur this layer through their glass. */
+/* Night default (Stage 25): calm deep-navy canvas with two soft glows and
+   low-grain noise so the bubble surfaces read clearly instead of fighting a
+   busy multicolour mesh. Sheets, editors and the attachment tray blur this
+   layer through their glass. */
 :root[data-theme="night"][data-wallpaper="none"],
 :root[data-theme="dark"][data-wallpaper="none"],
 :root[data-theme="amoled"][data-wallpaper="none"],
 :root[data-theme="midnight"][data-wallpaper="none"] {
+  --wall-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.06'/%3E%3C/svg%3E");
   --wall-image:
-    radial-gradient(60% 54% at 10% 6%, color-mix(in srgb, var(--tg-accent) 66%, transparent) 0%, transparent 70%),
-    radial-gradient(54% 50% at 92% 16%, color-mix(in srgb, var(--tertiary) 54%, transparent) 0%, transparent 70%),
-    radial-gradient(62% 58% at 80% 94%, color-mix(in srgb, var(--secondary) 50%, transparent) 0%, transparent 72%),
-    radial-gradient(48% 46% at 22% 88%, color-mix(in srgb, var(--success) 34%, transparent) 0%, transparent 72%),
-    linear-gradient(150deg,
-      color-mix(in srgb, var(--tg-accent) 22%, var(--vx-p-040814)) 0%,
-      var(--vx-p-040814) 48%,
-      color-mix(in srgb, var(--tertiary) 20%, var(--vx-p-040814)) 100%);
+    radial-gradient(58% 50% at 12% 6%, color-mix(in srgb, var(--tg-accent) 24%, transparent) 0%, transparent 72%),
+    radial-gradient(52% 48% at 90% 16%, color-mix(in srgb, var(--tg-tone-purple) 16%, transparent) 0%, transparent 72%),
+    linear-gradient(160deg,
+      var(--vx-p-040814) 0%,
+      color-mix(in srgb, var(--tg-accent) 7%, var(--vx-p-040814)) 56%,
+      color-mix(in srgb, var(--tg-tone-purple) 6%, var(--vx-p-040814)) 100%);
 }
 
 /* ---------- Presets ---------- */

@@ -935,6 +935,15 @@
   --tg-time-in: rgba(255, 255, 255, .5);     /* :562 */
   --tg-time-out: rgba(255, 255, 255, .5);    /* :170 */
   --tg-bubble-link: #61bcf9;                 /* outgoing link :169-170 */
+  /* Stage 25 conversation bubbles: opaque, clearly separated surfaces with
+     AA text/time/ticks on the dark wallpaper. */
+  --tg-conv-bubble-in: #252b3a;
+  --tg-conv-bubble-out: #2b5278;
+  --tg-conv-text-in: #f3f6fb;
+  --tg-conv-text-out: #ffffff;
+  --tg-conv-time-in: #b6c1d1;
+  --tg-conv-time-out: #cfe0f2;
+  --tg-conv-accent-out: #9bd4ff;
   --tg-switch-on: #67ce67;                   /* :411 */
   --tg-switch-off: #39393d;                  /* :409 */
   --tg-switch-knob: #ffffff;                 /* iOS knob; theme handle is #121212 (:410) */
@@ -997,6 +1006,15 @@
   --tg-time-in: #77828c;                     /* :624 */
   --tg-time-out: rgba(0, 140, 9, .8);        /* :679 */
   --tg-bubble-link: #004bad;                 /* :625,:680 */
+  /* Stage 25 conversation bubbles: Telegram-like blue outgoing bubble with
+     AA white text/time/ticks, crisp white incoming bubble. */
+  --tg-conv-bubble-in: rgba(255, 255, 255, .88);
+  --tg-conv-bubble-out: #1e6ac4;
+  --tg-conv-text-in: #0b1220;
+  --tg-conv-text-out: #ffffff;
+  --tg-conv-time-in: #5b6573;
+  --tg-conv-time-out: #e8f1ff;
+  --tg-conv-accent-out: #ffffff;
   --tg-switch-on: #35c759;                   /* :467 */
   --tg-switch-off: #e9e9ea;                  /* :465 */
   --tg-switch-knob: #ffffff;                 /* :466 */
@@ -1059,6 +1077,15 @@
   --tg-time-in: #77828c;                     /* :624 */
   --tg-time-out: rgba(0, 140, 9, .8);        /* :679 */
   --tg-bubble-link: #004bad;                 /* :625,:680 */
+  /* Stage 25 conversation bubbles: Telegram-like blue outgoing bubble with
+     AA white text/time/ticks, crisp white incoming bubble. */
+  --tg-conv-bubble-in: rgba(255, 255, 255, .88);
+  --tg-conv-bubble-out: #1e6ac4;
+  --tg-conv-text-in: #0b1220;
+  --tg-conv-text-out: #ffffff;
+  --tg-conv-time-in: #5b6573;
+  --tg-conv-time-out: #e8f1ff;
+  --tg-conv-accent-out: #ffffff;
   --tg-switch-on: #35c759;                   /* :467 */
   --tg-switch-off: #e9e9ea;                  /* :465 */
   --tg-switch-knob: #ffffff;                 /* :466 */
@@ -1120,6 +1147,15 @@
   --tg-time-in: rgba(255, 255, 255, .5);     /* :562 */
   --tg-time-out: rgba(255, 255, 255, .5);    /* :170 */
   --tg-bubble-link: #61bcf9;                 /* outgoing link :169-170 */
+  /* Stage 25 conversation bubbles: opaque, clearly separated surfaces with
+     AA text/time/ticks on the dark wallpaper. */
+  --tg-conv-bubble-in: #252b3a;
+  --tg-conv-bubble-out: #2b5278;
+  --tg-conv-text-in: #f3f6fb;
+  --tg-conv-text-out: #ffffff;
+  --tg-conv-time-in: #b6c1d1;
+  --tg-conv-time-out: #cfe0f2;
+  --tg-conv-accent-out: #9bd4ff;
   --tg-switch-on: #67ce67;                   /* :411 */
   --tg-switch-off: #39393d;                  /* :409 */
   --tg-switch-knob: #ffffff;                 /* iOS knob; theme handle is #121212 (:410) */
