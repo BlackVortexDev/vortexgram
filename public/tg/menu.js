@@ -407,7 +407,7 @@
       place();
     });
 
-    if (sheet) enableSheetDrag();
+    if (sheet && !o.noSheetDrag) enableSheetDrag();
 
     /* Outside press closes; the trigger is excluded so its own handler can
        toggle cleanly. */
@@ -430,6 +430,10 @@
         close('escape');
         return;
       }
+      /* Text fields inside a custom sheet body (the attach caption) keep their
+         own arrow/Home/End behaviour; only the menu rows use roving arrows. */
+      var tgt = e.target;
+      if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable)) return;
       if (e.key !== 'Tab' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
       var list = focusables();
       if (!list.length) return;

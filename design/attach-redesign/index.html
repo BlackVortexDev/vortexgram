@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phase 1 redesign — static design boards</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="stage">
+  <!-- ── 1. Attachment tray, half stop, day ─────────────────────────── -->
+  <section class="board" data-t="day">
+    <div class="wallpaper"></div>
+    <div class="scrim"></div>
+    <div class="sheet half">
+      <div class="grab"><i></i></div>
+      <div class="s-head"><b>پیوست</b><button class="round-btn" aria-label="بستن">×</button></div>
+      <div class="quick" aria-label="انواع پیوست">
+        <button><span class="qi">▧</span><em>عکس و ویدیو</em></button>
+        <button><span class="qi">◉</span><em>دوربین</em></button>
+        <button><span class="qi">▤</span><em>فایل</em></button>
+        <button><span class="qi">⌖</span><em>موقعیت</em></button>
+        <button><span class="qi">☺</span><em>مخاطب</em></button>
+        <button><span class="qi">▥</span><em>نظرسنجی</em></button>
+        <button><span class="qi">▦</span><em>سند</em></button>
+      </div>
+      <div class="grid">
+        <div class="tile cam"><span class="cam-ic">◉</span><em>دوربین</em></div>
+        <div class="tile pick"><span class="pick-ic">▧</span><em>انتخاب از<br>دستگاه</em></div>
+        <div class="tile m1"></div><div class="tile m2"></div>
+        <div class="tile m3"></div><div class="tile m4"></div>
+        <div class="tile m5"><b class="sel">۳</b></div><div class="tile m6"></div>
+        <div class="tile m7"></div><div class="tile m8"></div>
+        <div class="tile m9"></div><div class="tile m10"><b class="sel">۴</b></div>
+      </div>
+      <div class="floatbar">
+        <span class="cnt"><b>۲</b><small>از ۱۰</small></span>
+        <div class="cap">افزودن توضیح…</div>
+        <button class="send" aria-label="ارسال ۲ مورد">➤<b>۲</b></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── 2. Attachment tray, full stop, night ───────────────────────── -->
+  <section class="board" data-t="night">
+    <div class="wallpaper"></div>
+    <div class="scrim"></div>
+    <div class="sheet full">
+      <div class="grab"><i></i></div>
+      <div class="s-head"><b>پیوست</b><button class="round-btn" aria-label="بستن">×</button></div>
+      <div class="quick">
+        <button><span class="qi">▧</span><em>عکس و ویدیو</em></button>
+        <button><span class="qi">◉</span><em>دوربین</em></button>
+        <button><span class="qi">▤</span><em>فایل</em></button>
+        <button><span class="qi">⌖</span><em>موقعیت</em></button>
+        <button><span class="qi">☺</span><em>مخاطب</em></button>
+        <button><span class="qi">▥</span><em>نظرسنجی</em></button>
+        <button><span class="qi">▦</span><em>سند</em></button>
+      </div>
+      <div class="grid">
+        <div class="tile cam"><span class="cam-ic">◉</span><em>دوربین</em></div>
+        <div class="tile pick"><span class="pick-ic">▧</span><em>انتخاب از<br>دستگاه</em></div>
+        <div class="tile m1"></div><div class="tile m2"></div>
+        <div class="tile m3"></div><div class="tile m4"></div>
+        <div class="tile m5"><b class="sel">۱</b></div><div class="tile m6"><b class="sel">۲</b></div>
+        <div class="tile m7"></div><div class="tile m8"></div>
+        <div class="tile m9"></div><div class="tile m10"></div>
+        <div class="tile m1"></div><div class="tile m2"></div>
+        <div class="tile m3"></div><div class="tile m4"></div>
+      </div>
+      <div class="floatbar">
+        <span class="cnt"><b>۲</b><small>از ۱۰</small></span>
+        <div class="cap">افزودن توضیح…</div>
+        <button class="send" aria-label="ارسال ۲ مورد">➤<b>۲</b></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── 3. Full-screen preview, day & night ────────────────────────── -->
+  <section class="board preview" data-t="day">
+    <div class="pv-top">
+      <button class="round-btn glass">×</button>
+      <div class="tools glass">
+        <button class="on">✂</button><button>✎</button><button>T</button><button>☺</button><button>☷</button>
+      </div>
+      <button class="round-btn glass">⋮</button>
+    </div>
+    <div class="pv-count">۲ از ۵</div>
+    <div class="pv-media"><div class="photo"></div></div>
+    <div class="pv-dock">
+      <div class="thumbs">
+        <div class="th on m1"></div><div class="th m2"></div><div class="th m3"></div><div class="th m4"></div><div class="th m5"></div>
+        <div class="th add">＋</div>
+      </div>
+      <div class="pv-caprow">
+        <div class="pv-capcol">
+          <div class="chips"><button class="on">HD</button><button>اسپویلر</button><button class="off">تایمر</button></div>
+          <div class="pv-cap"><button>☺</button><span>افزودن توضیح…</span></div>
+        </div>
+        <button class="pv-send">➤<b>۵</b></button>
+      </div>
+    </div>
+  </section>
+  <section class="board preview" data-t="night">
+    <div class="pv-top">
+      <button class="round-btn glass">×</button>
+      <div class="tools glass">
+        <button class="on">✂</button><button>✎</button><button>T</button><button>☺</button><button>☷</button>
+      </div>
+      <button class="round-btn glass">⋮</button>
+    </div>
+    <div class="pv-count">۲ از ۵</div>
+    <div class="pv-media"><div class="photo"></div></div>
+    <div class="pv-dock">
+      <div class="thumbs">
+        <div class="th m1"></div><div class="th on m2"></div><div class="th m3"></div><div class="th m4"></div><div class="th m5"></div>
+        <div class="th add">＋</div>
+      </div>
+      <div class="pv-caprow">
+        <div class="pv-capcol">
+          <div class="chips"><button class="on">HD</button><button>اسپویلر</button><button class="off">تایمر</button></div>
+          <div class="pv-cap"><button>☺</button><span>افزودن توضیح…</span></div>
+        </div>
+        <button class="pv-send">➤<b>۵</b></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── 4. Drop overlay, day & night ───────────────────────────────── -->
+  <section class="board drop" data-t="day">
+    <div class="wallpaper blurred"></div>
+    <div class="drop-scrim"></div>
+    <div class="drop-frame">
+      <div class="drop-ic">⇧</div>
+      <h2>برای ارسال رها کنید</h2>
+      <p>عکس، ویدیو یا فایل — حداکثر ۱۰ رسانه در یک آلبوم</p>
+    </div>
+  </section>
+  <section class="board drop" data-t="night">
+    <div class="wallpaper blurred"></div>
+    <div class="drop-scrim"></div>
+    <div class="drop-frame">
+      <div class="drop-ic">⇧</div>
+      <h2>برای ارسال رها کنید</h2>
+      <p>عکس، ویدیو یا فایل — حداکثر ۱۰ رسانه در یک آلبوم</p>
+    </div>
+  </section>
+</div>
+</body>
+</html>
