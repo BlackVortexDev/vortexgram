@@ -38,8 +38,9 @@ test('phase 0: send sheet preview object URLs are created and revoked on every e
   const fn = APP.slice(start, end);
   assert.match(fn, /url:\s*URL\.createObjectURL\(f\)/, 'picked files get a blob URL');
   assert.match(fn, /function previewFor\(it\)[\s\S]*?im\.src\s*=\s*it\.url/, 'image preview uses the blob URL');
-  assert.match(fn, /function cleanup\(\)[\s\S]*?URL\.revokeObjectURL\(it\.url\)/, 'cleanup revokes every item URL');
-  assert.match(fn, /rm\.onclick[\s\S]*?URL\.revokeObjectURL\(items\[j\]\.url\)/, 'removing an item revokes its URL');
+  assert.match(fn, /function cleanup\(opts\)[\s\S]*?URL\.revokeObjectURL\(it\.url\)/, 'cleanup revokes every item URL');
+  assert.match(fn, /rm\.onclick[\s\S]*?removeItemAt\(j\)/, 'remove menu item routes through removeItemAt');
+  assert.match(fn, /function discardUndo\(\)[\s\S]*?URL\.revokeObjectURL\(u\.item\.url\)/, 'removing/undo timeout revokes the removed item URL');
   assert.match(fn, /openPhotoEditor\(it\.file[\s\S]*?URL\.revokeObjectURL\(it\.url\)[\s\S]*?it\.url\s*=\s*URL\.createObjectURL\(it\.file\)/, 'edited image replaces and revokes the URL');
   // preview image must not be hidden by the modal styles
   const CSS = read('public/style.css');

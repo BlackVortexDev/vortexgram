@@ -33,6 +33,24 @@
   --chat-gradient: none;
 }
 
+/* Night default: the base mesh is too dim over pure black, so the default
+   night wallpaper gets a clearly readable blue/violet glow.  Sheets, editors
+   and the attachment tray blur this layer through their glass. */
+:root[data-theme="night"][data-wallpaper="none"],
+:root[data-theme="dark"][data-wallpaper="none"],
+:root[data-theme="amoled"][data-wallpaper="none"],
+:root[data-theme="midnight"][data-wallpaper="none"] {
+  --wall-image:
+    radial-gradient(60% 54% at 10% 6%, color-mix(in srgb, var(--tg-accent) 66%, transparent) 0%, transparent 70%),
+    radial-gradient(54% 50% at 92% 16%, color-mix(in srgb, var(--tertiary) 54%, transparent) 0%, transparent 70%),
+    radial-gradient(62% 58% at 80% 94%, color-mix(in srgb, var(--secondary) 50%, transparent) 0%, transparent 72%),
+    radial-gradient(48% 46% at 22% 88%, color-mix(in srgb, var(--success) 34%, transparent) 0%, transparent 72%),
+    linear-gradient(150deg,
+      color-mix(in srgb, var(--tg-accent) 22%, var(--vx-p-040814)) 0%,
+      var(--vx-p-040814) 48%,
+      color-mix(in srgb, var(--tertiary) 20%, var(--vx-p-040814)) 100%);
+}
+
 /* ---------- Presets ---------- */
 [data-wallpaper="grad-ocean"] {
   --wall-solid: transparent;
@@ -144,8 +162,11 @@ html[data-wallpaper] #conversation::after,
   pointer-events: none;
   background-color: var(--wall-solid, transparent);
   background-image: var(--wall-noise, none), var(--wall-image, none);
-  background-repeat: repeat, no-repeat;
-  background-size: 180px 180px, cover;
+  /* --wall-image holds up to six gradient layers (mesh presets); every layer
+     after the tiled noise must be no-repeat/cover or the extra radials tile
+     at 180px and the wallpaper collapses into a dim repeating patch. */
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+  background-size: 180px 180px, cover, cover, cover, cover, cover, cover;
   background-position: center;
   filter: blur(var(--wall-blur, 0px)) brightness(var(--wall-bright, 1));
   transform: translateZ(0);
@@ -166,7 +187,8 @@ html[data-wallpaper="solid"] #conversation::after,
 .wp-swatch::before {
   inset: 0;
   filter: none;
-  background-size: 180px 180px, cover;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+  background-size: 180px 180px, cover, cover, cover, cover, cover, cover;
 }
 
 /* The chat column must stay transparent so the painted wallpaper layer
@@ -174,6 +196,13 @@ html[data-wallpaper="solid"] #conversation::after,
    list.  tg/unify.css paints #conv-main with --tg-chat-bg !important; without
    this higher-specificity override that opaque fill hides every wallpaper. */
 html[data-wallpaper][data-wallpaper] body #conversation #conv-main {
+  background: transparent !important;
+  background-image: none !important;
+}
+/* The scroll body and the empty state also default to opaque --tg-chat-bg;
+   left alone they hide the painted wallpaper (and the night mesh) completely. */
+html[data-wallpaper][data-wallpaper] body #conversation #conv-main #messages,
+html[data-wallpaper][data-wallpaper] body #conversation #conv-main #conv-empty {
   background: transparent !important;
   background-image: none !important;
 }
@@ -230,6 +259,8 @@ html[data-wallpaper] .vx-tg-dialog {
 /* Low-FPS adaptation: drop the noise layer and soften every heavy blur. */
 html[data-wall-perf="low"] #conversation::after {
   background-image: var(--wall-image, none);
+  background-repeat: no-repeat;
+  background-size: cover;
 }
 html[data-wall-perf="low"] .vx-ikb-btn {
   -webkit-backdrop-filter: blur(8px) saturate(140%) !important;

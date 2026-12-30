@@ -72,7 +72,7 @@ test('phase 1: attach-kit stylesheet is token-only, RTL aware, 44px targets and 
   assert.match(CSS, /\.attach-round-btn\s*\{[\s\S]*?inline-size:\s*44px[\s\S]*?block-size:\s*44px/);
   assert.match(CSS, /\.attach-sel-send\s*\{[\s\S]*?inline-size:\s*48px[\s\S]*?block-size:\s*48px/);
   assert.match(CSS, /\.attach-pv-tool\s*\{[\s\S]*?inline-size:\s*44px[\s\S]*?block-size:\s*44px/);
-  assert.match(CSS, /\.attach-pv-thumb\s*\{[\s\S]*?inline-size:\s*56px[\s\S]*?block-size:\s*56px/);
+  assert.match(CSS, /\.attach-pv-thumb\s*\{[\s\S]*?inline-size:\s*60px[\s\S]*?block-size:\s*60px/);
   assert.match(CSS, /\.attach-pv-send\s*\{[\s\S]*?inline-size:\s*56px[\s\S]*?block-size:\s*56px/);
   assert.match(CSS, /\.vx-menu\.vx-menu-sheet\.vx-menu-attach\s*\{[\s\S]*?border-radius:\s*var\(--vx-r-sheet-top\)/);
   assert.match(CSS, /inset-inline-end:/);
@@ -80,7 +80,70 @@ test('phase 1: attach-kit stylesheet is token-only, RTL aware, 44px targets and 
   assert.doesNotMatch(CSS, /#[0-9a-fA-F]{3,8}\b/);
   assert.doesNotMatch(CSS, /dashed/);
   assert.ok(INDEX.indexOf('tg/attach-kit.css') > INDEX.indexOf('tg/glass.css'), 'attach-kit.css loads after glass.css');
-  assert.ok(SW.includes('/tg/attach-kit.css?v=3'), 'service worker precaches attach-kit.css');
+  assert.ok(SW.includes('/tg/attach-kit.css?v=4'), 'service worker precaches attach-kit.css');
+});
+
+test('phase 1 fixes: fixture library has 8 varied images plus 2 videos for deterministic screenshots', () => {
+  const dir = path.join(ROOT, 'tests', 'fixtures', 'stage23');
+  const names = [
+    '01-landscape-day.jpg', '02-portrait-person.jpg', '03-night-city.jpg', '04-vertical-tall.jpg',
+    '05-horizontal-wide.jpg', '06-abstract-square.jpg', '07-transparent-badge.png', '08-panorama.jpg',
+    '09-video-landscape.mp4', '10-video-portrait.mp4'
+  ];
+  for (const n of names) {
+    const p = path.join(dir, n);
+    assert.ok(fs.existsSync(p), 'fixture exists: ' + n);
+    assert.ok(fs.statSync(p).size > 3000, 'fixture is not empty: ' + n);
+  }
+  const png = fs.readFileSync(path.join(dir, '07-transparent-badge.png'));
+  assert.ok(png.slice(1, 4).toString() === 'PNG', 'transparent fixture is a PNG');
+  for (const v of ['09-video-landscape.mp4', '10-video-portrait.mp4']) {
+    const head = fs.readFileSync(path.join(dir, v)).slice(4, 8).toString('latin1');
+    assert.strictEqual(head, 'ftyp', v + ' is an MP4');
+  }
+});
+
+test('phase 1 fixes: preview has glass counter chip, page dots, 60px thumbs with active ring, active-only delete, drag delete hint and Undo toast', () => {
+  assert.match(APP, /attach-pv-pager/);
+  assert.match(APP, /attach-pv-thumb-del/);
+  assert.match(APP, /attach-pv-drag-hint/);
+  assert.match(APP, /attach-pv-thumb-vic/);
+  assert.match(APP, /function removeItemAt\(idx\)/);
+  assert.match(APP, /undoRemoved/);
+  assert.match(APP, /function discardUndo\(\)/);
+  assert.match(APP, /بازگردانی/);
+  assert.match(APP, /actionLabel:\s*'بازگردانی'/);
+  assert.match(APP, /will-delete/);
+  assert.match(APP, /delete-ready/);
+  assert.match(APP, /function moveItem\(from, to\)/);
+  assert.match(APP, /getComputedStyle\(thumbs\)\.direction === 'rtl'/);
+  assert.match(APP, /function closeAttachPop\(opts\)[\s\S]*?opts\.clearSelection \|\| opts\.keepSelection === false/);
+  assert.match(APP, /function _armToastTimer\([\s\S]*?opts\.actionLabel/);
+  assert.match(APP, /class = 'toast-act'|toast-act/);
+  assert.match(CSS, /\.attach-pv-pager\s*\{[\s\S]*?inset-block-start:\s*calc\(env\(safe-area-inset-top, 0px\) \+ 100px\)/);
+  assert.match(CSS, /\.attach-pv-pager i\.on\s*\{[\s\S]*?inline-size:\s*18px/);
+  assert.match(CSS, /\.attach-pv-thumb\.active\s*\{[\s\S]*?outline:\s*3px solid var\(--tg-accent\)/);
+  assert.match(CSS, /\.attach-pv-thumb\.active\s*\{[\s\S]*?transform:\s*scale\(1\.08\)/);
+  assert.match(CSS, /\.attach-pv-thumb-del\s*\{[\s\S]*?inline-size:\s*26px[\s\S]*?block-size:\s*26px/);
+  assert.match(CSS, /\.attach-pv-thumb-del::after\s*\{[\s\S]*?inset:\s*-9px/);
+  assert.match(CSS, /\.attach-pv-thumb\.will-delete\s*\{[\s\S]*?outline:\s*3px solid var\(--tg-destructive\)/);
+  assert.match(CSS, /\.attach-pv-drag-hint\.show\s*\{/);
+  assert.match(CSS, /\.attach-pv-thumb\s*\{[\s\S]*?touch-action:\s*pan-x/);
+  const STYLE = read('public/style.css');
+  assert.match(STYLE, /\.toast-act\{[^}]*min-block-size:44px/);
+});
+
+test('phase 1 fixes: preview and tray glass show the chat wallpaper (and a stronger default night mesh) instead of an opaque slab', () => {
+  const WALL = read('public/tg/wallpaper.css');
+  assert.match(CSS, /\.attach-preview-ov\.modal-ov::before\s*\{[\s\S]*?background-image:\s*var\(--wall-noise, none\), var\(--wall-image, var\(--attach-pv-wall-fallback\)\)/);
+  assert.match(CSS, /\.attach-preview-ov\.modal-ov::before\s*\{[\s\S]*?filter:\s*blur\(18px\) saturate\(1\.35\)/);
+  assert.match(CSS, /\.attach-preview-ov\.modal-ov \.attach-preview-modal\s*\{[\s\S]*?--attach-pv-bg:\s*linear-gradient\(/);
+  assert.match(CSS, /body\.attach-pv-open #toast\s*\{[\s\S]*?inset-block-end:\s*calc\(env\(safe-area-inset-bottom, 0px\) \+ 208px\)/);
+  assert.match(WALL, /:root\[data-theme="night"\]\[data-wallpaper="none"\][\s\S]*?--wall-image:[\s\S]*?var\(--tg-accent\) 66%/);
+  assert.match(WALL, /html\[data-wallpaper\]\[data-wallpaper\] body #conversation #conv-main #messages,\s*html\[data-wallpaper\]\[data-wallpaper\] body #conversation #conv-main #conv-empty\s*\{[\s\S]*?background:\s*transparent\s*!important/);
+  assert.match(WALL, /background-repeat:\s*repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat/);
+  assert.match(WALL, /background-size:\s*180px 180px, cover, cover, cover, cover, cover, cover/);
+  assert.match(WALL, /html\[data-wall-perf="low"\] #conversation::after\s*\{[\s\S]*?background-repeat:\s*no-repeat;[\s\S]*?background-size:\s*cover;/);
 });
 
 test('phase 1: menu supports opt-in forceSheet for the tablet attachment sheet', () => {
