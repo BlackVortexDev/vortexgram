@@ -745,15 +745,41 @@ html[data-theme] #cl-items .chat-item .ci-badge-spacer { display: none !importan
   box-shadow: var(--tg-glass-shadow) !important;
   overflow: hidden;
 }
+/* Stage 25: beat the liquid-glass header skin with matching-or-higher
+   specificity so the avatar is a true square circle with breathing room
+   inside the capsule instead of stretching to 32x38 against the edge. */
+html[data-theme][data-theme] body #conversation .conv-head.glass-header .conv-title-pill {
+  height: 44px !important;
+  min-height: 44px !important;
+  padding: 0 !important;
+  padding-inline-start: 7px !important;
+  padding-inline-end: 12px !important;
+  gap: 8px !important;
+  overflow: hidden !important;
+}
 #conversation .conv-title-pill .av,
-#conversation .conv-title-pill #conv-av {
-  flex: 0 0 38px;
-  width: 38px !important;
-  height: 38px !important;
-  min-width: 38px;
+#conversation .conv-title-pill #conv-av,
+html[data-theme] body #conversation .conv-head.glass-header .conv-title-pill .av {
+  flex: 0 0 34px !important;
+  width: 34px !important;
+  height: 34px !important;
+  min-width: 34px !important;
+  min-height: 34px !important;
   border-radius: 50% !important;
+  overflow: hidden !important;
+  display: grid !important;
+  place-items: center;
   font-size: var(--s24-fs-13) !important;
   font-weight: 800;
+  box-sizing: border-box;
+}
+html[data-theme] body #conversation .conv-head.glass-header .conv-title-pill .av img,
+#conversation .conv-title-pill .av img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  border-radius: 50% !important;
+  display: block;
 }
 #conversation .conv-title-pill .ti {
   flex: 1 1 auto;
