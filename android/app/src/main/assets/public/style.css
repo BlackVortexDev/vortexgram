@@ -1001,6 +1001,9 @@ body.keyboard-open #toast,body.has-bottom-nav.keyboard-open #toast{bottom:calc(v
 .toast-ic{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex:0 0 auto;}
 .toast-ic svg{width:18px;height:18px;display:block;}
 .toast-msg{line-height:1.5;}
+.toast.toast-has-action{pointer-events:auto;padding-inline-end:8px;gap:12px;}
+.toast-act{flex:none;min-block-size:44px;padding:0 14px;margin-block:-10px;border:0;border-radius:var(--tg-r-pill);background:color-mix(in srgb, var(--tg-accent) 18%, transparent);color:var(--tg-accent);font:inherit;font-size:var(--tg-fs-13);font-weight:var(--tg-fw-bold);cursor:pointer;}
+.toast-act:active{transform:scale(.96);}
 .toast.toast-success{border-color:var(--vx-p-34a853-a55);background:color-mix(in srgb, var(--vx-p-34a853-a16) 60%, var(--surface-solid, var(--surface-container-highest)));}
 .toast.toast-success .toast-ic{color:var(--vx-p-34a853);}
 .toast.toast-error{border-color:var(--vx-p-ff6b6b-a55);background:color-mix(in srgb, var(--vx-p-ff6b6b-a16) 60%, var(--surface-solid, var(--surface-container-highest)));}

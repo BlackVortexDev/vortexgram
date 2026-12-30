@@ -872,7 +872,7 @@ const TOAST_ICONS = {
 function _armToastTimer(entry) {
   if (_toastTimer) { try { clearTimeout(_toastTimer); } catch (e) {} _toastTimer = null; }
   if (!entry || !entry.opts || entry.opts.persistent) return;
-  const dur = Number.isFinite(entry.opts.duration) ? Math.max(0, entry.opts.duration) : 2600;
+  const dur = Number.isFinite(entry.opts.duration) ? Math.max(0, entry.opts.duration) : (entry.opts.actionLabel ? 6000 : 2600);
   _toastTimer = setTimeout(() => {
     _toastTimer = null;
     try { if (_toastActive === entry && entry.el && entry.el.isConnected) entry.el.remove(); } catch (e) {}
@@ -894,6 +894,22 @@ function _renderToast(entry) {
     el.querySelector('.toast-msg').textContent = entry.msg;
   } else {
     el.textContent = entry.msg;
+  }
+  if (entry.opts && entry.opts.actionLabel) {
+    el.classList.add('toast-has-action');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-act';
+    btn.textContent = entry.opts.actionLabel;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (_toastTimer) { try { clearTimeout(_toastTimer); } catch (er) {} _toastTimer = null; }
+      if (_toastActive === entry) _toastActive = null;
+      try { el.remove(); } catch (er) {}
+      try { if (typeof entry.opts.onAction === 'function') entry.opts.onAction(); } catch (er) {}
+      _dequeueToast();
+    });
+    el.appendChild(btn);
   }
   root.appendChild(el);
   entry.el = el;
@@ -7557,7 +7573,9 @@ function attachUploadLimitBytes() {
 function closeAttachPop(opts) {
   opts = opts || {};
   if (attachPopOpen()) VXMenu.close('attach');
-  if (!opts.keepSelection) { attachSelection = []; _attachCaption = ''; }
+  /* Selection and caption survive closing/reopening the tray; only an explicit
+     clear (after sending or switching to another picker flow) resets them. */
+  if (opts.clearSelection || opts.keepSelection === false) { attachSelection = []; _attachCaption = ''; }
   attachCamStop();
   if (isMobile()) { const ta = $('composer-input'); if (ta) ta.removeAttribute('readonly'); }
 }
@@ -8403,6 +8421,7 @@ function openAttachPreviewModal(files, mode) {
     +     '<button type="button" id="attach-pv-more" class="attach-pv-round attach-pv-more" data-act="menu" aria-label="گزینه‌ها" aria-haspopup="menu" aria-expanded="false">' + ic('more-vertical') + '</button>'
     +   '</div>'
     +   '<div class="attach-pv-count-chip" id="attach-pv-title" aria-live="polite"></div>'
+    +   '<div class="attach-pv-pager" id="attach-pv-pager" aria-hidden="true"></div>'
     +   '<div class="attach-pv-body">'
     +     '<div class="attach-pv-stage single" id="attach-pv-stage"></div>'
     +   '</div>'
@@ -8410,6 +8429,7 @@ function openAttachPreviewModal(files, mode) {
     +     '<button type="button" data-emoji="😂">😂</button><button type="button" data-emoji="❤️">❤️</button><button type="button" data-emoji="🔥">🔥</button><button type="button" data-emoji="👍">👍</button><button type="button" data-emoji="😍">😍</button><button type="button" data-emoji="🎉">🎉</button><button type="button" data-emoji="😊">😊</button><button type="button" data-emoji="✨">✨</button>'
     +   '</div>'
     +   '<div class="attach-pv-dock">'
+    +     '<div class="attach-pv-drag-hint" id="attach-pv-drag-hint" aria-hidden="true">' + ic('trash-2') + '<span>برای حذف رها کنید</span></div>'
     +     '<div class="attach-pv-dockin">'
     +       '<div class="attach-pv-thumbs" id="attach-pv-thumbs" aria-label="رسانه‌های انتخاب‌شده — برای جابه‌جایی نگه دارید و بکشید"></div>'
     +       '<div class="attach-send-progress hidden" id="attach-send-progress"><div class="attach-send-bar"><div class="attach-send-fill" id="attach-send-fill"></div></div><div class="attach-send-status" id="attach-send-status"></div></div>'
@@ -8448,6 +8468,7 @@ function openAttachPreviewModal(files, mode) {
   const stage = ov.querySelector('#attach-pv-stage');
   const thumbs = ov.querySelector('#attach-pv-thumbs');
   const titleEl = ov.querySelector('#attach-pv-title');
+  const pagerEl = ov.querySelector('#attach-pv-pager');
   const menu = ov.querySelector('#attach-pv-menu');
   const captionEl = ov.querySelector('#attach-caption');
   const countEl = ov.querySelector('#attach-pv-count');
@@ -8477,7 +8498,14 @@ function openAttachPreviewModal(files, mode) {
   function updateTitle() {
     if (!items.length) return;
     const cur = activeItem();
-    titleEl.textContent = faCount(Math.max(0, Math.min(items.length - 1, active)) + 1) + ' از ' + faCount(items.length);
+    const idx = Math.max(0, Math.min(items.length - 1, active));
+    titleEl.textContent = faCount(idx + 1) + ' از ' + faCount(items.length);
+    if (pagerEl) {
+      pagerEl.innerHTML = items.length > 1
+        ? items.map((_, i) => '<i class="' + (i === idx ? 'on' : '') + '"></i>').join('')
+        : '';
+      pagerEl.classList.toggle('hidden', items.length < 2);
+    }
     const n = items.length;
     sendBadge.textContent = faCount(n);
     sendBtn.setAttribute('aria-label', 'ارسال ' + faCount(n) + ' مورد');
@@ -8562,6 +8590,11 @@ function openAttachPreviewModal(files, mode) {
     stage.classList.toggle('single', true);
     const cell = document.createElement('div'); cell.className = 'attach-pv-cell big';
     cell.dataset.itemId = it.id;
+    const mime0 = String(it.file.type || '').toLowerCase();
+    if (mime0.startsWith('image/') && (!it.spoiler || it.revealed)) {
+      cell.classList.add('has-blur');
+      cell.style.setProperty('--attach-pv-blur', 'url("' + String(it.url).replace(/"/g, '%22') + '")');
+    }
     cell.appendChild(withSpoiler(it, previewFor(it)));
     stage.appendChild(cell);
     renderEmojiState();
@@ -8581,18 +8614,38 @@ function openAttachPreviewModal(files, mode) {
   function renderThumbs() {
     thumbs.innerHTML = '';
     items.forEach((it, idx) => {
-      const t = document.createElement('button'); t.type = 'button';
+      /* A div with role=button lets the active item host a real delete button
+         without nesting <button> inside <button>. */
+      const t = document.createElement('div');
       t.className = 'attach-pv-thumb' + (idx === active ? ' active' : '') + (it.spoiler ? ' spoiler' : '');
+      t.setAttribute('role', 'button');
+      t.setAttribute('tabindex', '0');
       t.dataset.thumbIdx = String(idx);
       t.dataset.itemId = it.id;
       t.setAttribute('aria-label', 'مورد ' + faCount(idx + 1) + (idx === active ? ' — مورد فعلی' : ''));
       t.setAttribute('aria-current', idx === active ? 'true' : 'false');
-      t.title = 'برای جابه‌جایی نگه دارید و بکشید';
+      t.title = 'برای جابه‌جایی نگه دارید و بکشید؛ برای حذف به بالا بکشید';
       const mime = String(it.file.type || '').toLowerCase();
       if (mime.startsWith('image/')) { const im = document.createElement('img'); im.src = it.url; im.alt = ''; t.appendChild(im); }
-      else if (mime.startsWith('video/')) { t.innerHTML = ic('video'); t.classList.add('vid'); }
+      else if (mime.startsWith('video/')) {
+        const v = document.createElement('video');
+        v.src = it.url; v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.setAttribute('playsinline', '');
+        v.addEventListener('loadedmetadata', () => { try { if (v.duration > 0.1) v.currentTime = Math.min(0.2, v.duration / 3); } catch (e) {} }, { once: true });
+        t.appendChild(v);
+        const icv = document.createElement('span'); icv.className = 'attach-pv-thumb-vic'; icv.innerHTML = ic('video'); t.appendChild(icv);
+      }
       else { t.innerHTML = ic('file'); t.classList.add('doc'); }
       const num = document.createElement('span'); num.className = 'attach-pv-thumb-n'; num.textContent = faCount(idx + 1); t.appendChild(num);
+      if (idx === active) {
+        const del = document.createElement('button');
+        del.type = 'button'; del.className = 'attach-pv-thumb-del';
+        del.setAttribute('aria-label', 'حذف مورد فعلی');
+        del.title = 'حذف مورد فعلی';
+        del.innerHTML = ic('trash-2');
+        del.addEventListener('pointerdown', (e) => e.stopPropagation());
+        del.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); removeItemAt(idx); });
+        t.appendChild(del);
+      }
       thumbs.appendChild(t);
     });
     const add = document.createElement('button'); add.type = 'button'; add.className = 'attach-pv-add'; add.setAttribute('aria-label', 'افزودن فایل'); add.title = 'افزودن فایل'; add.innerHTML = ic('plus');
@@ -8601,6 +8654,46 @@ function openAttachPreviewModal(files, mode) {
     applyIcons(thumbs);
     const cur = thumbs.querySelector('.attach-pv-thumb.active');
     if (cur && typeof cur.scrollIntoView === 'function') { try { cur.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {} }
+  }
+  /* Deleting keeps the removed item alive for a few seconds so the Undo
+     toast can put it back with its original position and object URL. */
+  let undoRemoved = null;
+  function discardUndo() {
+    if (!undoRemoved) return;
+    const u = undoRemoved; undoRemoved = null;
+    try { clearTimeout(u.timer); } catch (e) {}
+    try { URL.revokeObjectURL(u.item.url); } catch (e) {}
+    if (u.item._orig) { try { URL.revokeObjectURL(u.item._orig.url); } catch (e) {} }
+  }
+  function removeItemAt(idx) {
+    if (uploading || idx < 0 || idx >= items.length) return;
+    if (undoRemoved) discardUndo();
+    const it = items[idx];
+    if (upState.item && upState.item.id === it.id) closeUpscalePanel();
+    if (it._orig) { try { URL.revokeObjectURL(it._orig.url); } catch (e) {} delete it._orig; }
+    items.splice(idx, 1);
+    active = Math.max(0, Math.min(idx, items.length - 1));
+    hideEmojiBar(); stopStageMedia(); hideMenu();
+    const timer = setTimeout(() => {
+      if (undoRemoved && undoRemoved.item === it) discardUndo();
+    }, 6800);
+    undoRemoved = { item: it, idx, timer };
+    const restore = () => {
+      const u = undoRemoved;
+      if (!u || u.item !== it) return;
+      undoRemoved = null;
+      try { clearTimeout(u.timer); } catch (e) {}
+      if (closed) { openAttachPreviewModal([it.file], mode); return; }
+      items.splice(Math.min(u.idx, items.length), 0, it);
+      active = Math.min(u.idx, items.length - 1);
+      renderStage(); renderThumbs(); updateTitle(); syncMenu();
+    };
+    if (!items.length) {
+      cleanup({ keepUndo: true });
+    } else {
+      renderStage(); renderThumbs(); updateTitle(); syncMenu();
+    }
+    toast(items.length ? 'مورد حذف شد' : 'همه موارد حذف شد', { actionLabel: 'بازگردانی', onAction: restore, duration: 6500 });
   }
   function setActive(i) {
     if (!items.length) return;
@@ -8628,15 +8721,29 @@ function openAttachPreviewModal(files, mode) {
     const clearPending = () => { if (pending) { clearTimeout(pending.timer); pending = null; } };
     const dropIndexAt = (x) => {
       const list = [...thumbs.querySelectorAll('.attach-pv-thumb')];
+      const rtl = (() => { try { return getComputedStyle(thumbs).direction === 'rtl'; } catch (e) { return false; } })();
+      if (rtl) {
+        for (let i = 0; i < list.length; i++) {
+          const r = list[i].getBoundingClientRect();
+          if (x > r.left + r.width / 2) return i;
+        }
+        return list.length - 1;
+      }
       for (let i = 0; i < list.length; i++) {
         const r = list[i].getBoundingClientRect();
         if (x < r.left + r.width / 2) return i;
       }
       return list.length - 1;
     };
-    const clearDropMarks = () => thumbs.querySelectorAll('.attach-pv-thumb').forEach((n) => n.classList.remove('drop-before', 'drop-after', 'dragging'));
+    const hintEl = ov.querySelector('#attach-pv-drag-hint');
+    const clearDropMarks = () => {
+      thumbs.querySelectorAll('.attach-pv-thumb').forEach((n) => n.classList.remove('drop-before', 'drop-after', 'dragging', 'will-delete'));
+      thumbs.classList.remove('delete-ready');
+      if (hintEl) hintEl.classList.remove('show');
+    };
     thumbs.addEventListener('pointerdown', (e) => {
       if (uploading) return;
+      if (e.target.closest && e.target.closest('.attach-pv-thumb-del')) return;
       const t = e.target.closest && e.target.closest('.attach-pv-thumb');
       if (!t || e.button === 2) return;
       const idx = Number(t.dataset.thumbIdx);
@@ -8646,7 +8753,7 @@ function openAttachPreviewModal(files, mode) {
       try { thumbs.setPointerCapture(e.pointerId); } catch (er) {}
       pending.timer = setTimeout(() => {
         if (!pending) return;
-        reorder = { from: pending.idx, to: pending.idx, pointerId: pending.pointerId, el: pending.el };
+        reorder = { from: pending.idx, to: pending.idx, y0: pending.y, pointerId: pending.pointerId, el: pending.el, willDelete: false };
         pending = null;
         t.classList.add('dragging');
         ov.classList.add('reordering');
@@ -8661,6 +8768,19 @@ function openAttachPreviewModal(files, mode) {
       if (!reorder) return;
       e.preventDefault();
       const to = dropIndexAt(e.clientX);
+      const lift = reorder.y0 - e.clientY;
+      /* Drag upward on the active item to delete it; horizontal drag reorders. */
+      const del = reorder.from === active && lift > 56;
+      if (del) {
+        if (!reorder.willDelete) { reorder.willDelete = true; try { if (navigator.vibrate) navigator.vibrate(8); } catch (er) {} }
+        clearDropMarks();
+        reorder.el.classList.add('dragging', 'will-delete');
+        thumbs.classList.add('delete-ready');
+        if (hintEl) hintEl.classList.add('show');
+        return;
+      }
+      if (reorder.willDelete) clearDropMarks();
+      reorder.willDelete = false;
       reorder.to = to;
       clearDropMarks();
       reorder.el.classList.add('dragging');
@@ -8675,6 +8795,7 @@ function openAttachPreviewModal(files, mode) {
         downEl = null;
         ov.classList.remove('reordering');
         clearDropMarks();
+        if (r.willDelete) { removeItemAt(r.from); return; }
         moveItem(r.from, r.to);
         return;
       }
@@ -8777,8 +8898,9 @@ function openAttachPreviewModal(files, mode) {
       renderStage(); renderThumbs(); updateTitle(); syncMenu(); toast('عکس ویرایش شد'); refocus();
     }, edOpts);
   }
-  function cleanup() {
+  function cleanup(opts) {
     if (closed) return; closed = true;
+    if (!(opts && opts.keepUndo)) discardUndo();
     const upJob = upState.job;
     upState.job = null;
     if (upJob) { try { upJob.cancel(); } catch (e) {} }
@@ -9411,16 +9533,7 @@ function openAttachPreviewModal(files, mode) {
     hideMenu();
     const it = activeItem();
     const j = items.findIndex((x) => it && x.id === it.id);
-    if (j >= 0) {
-      if (upState.item && upState.item.id === items[j].id) closeUpscalePanel();
-      try { URL.revokeObjectURL(items[j].url); } catch (e2) {}
-      if (items[j]._orig) { try { URL.revokeObjectURL(items[j]._orig.url); } catch (e3) {} }
-      items.splice(j, 1);
-    }
-    if (!items.length) { cleanup(); return; }
-    active = Math.min(j, items.length - 1);
-    hideEmojiBar(); stopStageMedia();
-    renderStage(); renderThumbs(); updateTitle(); syncMenu();
+    if (j >= 0) removeItemAt(j);
   };
   if (upscaleMenuBtn) upscaleMenuBtn.onclick = () => { hideMenu(); const it = activeItem(); if (it) openUpscalePanel(it); };
 
