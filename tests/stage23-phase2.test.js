@@ -128,7 +128,7 @@ test('phase 2: stylesheet and worker are precached, versions bumped and design b
   assert.ok(SW.includes('/tg/photo-editor.css?v=1'));
   assert.ok(SW.includes('/photo-editor-worker.js?v=1'));
   assert.ok(SW.includes('/photo-editor.js?v=12'));
-  assert.ok(SW.includes("var CACHE = 'vortex-v527'"));
+  assert.ok(SW.includes("var CACHE = 'vortex-v528'"));
   assert.ok(fs.existsSync(path.join(ROOT, 'design', 'photo-editor', 'index.html')));
   assert.ok(fs.existsSync(path.join(ROOT, 'design', 'photo-editor', 'style.css')));
   const SW_JS = read('public/sw.js');

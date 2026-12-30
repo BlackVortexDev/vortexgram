@@ -8412,6 +8412,7 @@ function openAttachPreviewModal(files, mode) {
     +   '<div class="attach-pv-top">'
     +     '<button type="button" class="attach-pv-round" data-act="close" aria-label="بستن">' + ic('x') + '</button>'
     +     '<div class="attach-pv-tools" role="toolbar" aria-label="ابزارهای ویرایش مورد فعلی">'
+    +       '<button type="button" class="attach-pv-tool attach-pv-video-edit" data-tool="videoedit" id="attach-pv-video-edit" aria-label="ویرایش ویدیو" title="ویرایش ویدیو" hidden>' + ic('film') + '<span>ویرایش ویدیو</span></button>'
     +       '<button type="button" class="attach-pv-tool" data-tool="crop" aria-label="برش" title="برش">' + ic('crop') + '</button>'
     +       '<button type="button" class="attach-pv-tool" data-tool="pen" aria-label="قلم" title="قلم و سانسور">' + ic('pencil') + '</button>'
     +       '<button type="button" class="attach-pv-tool" data-tool="text" aria-label="متن" title="افزودن متن">' + ic('type') + '</button>'
@@ -8457,6 +8458,7 @@ function openAttachPreviewModal(files, mode) {
     +     '<button type="button" role="menuitemcheckbox" data-opt="captionAbove" aria-checked="false"><i data-lucide="chevrons-up" class="icon"></i><span>کپشن بالای رسانه</span><span class="pv-switch" aria-hidden="true"></span></button>'
     +     '<button type="button" role="menuitemcheckbox" data-opt="silent" aria-checked="false"><i data-lucide="volume-x" class="icon"></i><span>ارسال بی‌صدا</span><span class="pv-switch" aria-hidden="true"></span></button>'
     +     '<button type="button" role="menuitemcheckbox" data-opt="spoiler" aria-checked="false"><i data-lucide="eye-off" class="icon"></i><span>اسپویلر برای همه</span><span class="pv-switch" aria-hidden="true"></span></button>'
+    +     '<button type="button" role="menuitem" data-act="videoedit" id="attach-pv-videoedit-menu"><i data-lucide="film" class="icon"></i><span>ویرایش ویدیو (برش، صدا، کاور، کیفیت)</span></button>'
     +     '<button type="button" role="menuitem" data-act="upscale" id="attach-pv-upscale"><i data-lucide="sparkles" class="icon"></i><span>افزایش کیفیت روی دستگاه</span></button>'
     +     '<button type="button" role="menuitem" data-act="remove" class="is-danger"><i data-lucide="trash-2" class="icon"></i><span>حذف مورد فعلی</span></button>'
     +   '</div>'
@@ -8484,6 +8486,8 @@ function openAttachPreviewModal(files, mode) {
   const sendBadge = ov.querySelector('#attach-pv-send-badge');
   const rm = menu.querySelector('[data-act="remove"]');
   const upscaleMenuBtn = menu.querySelector('[data-act="upscale"]');
+  const videoEditBtn = ov.querySelector('#attach-pv-video-edit');
+  const videoEditMenuBtn = menu.querySelector('[data-act="videoedit"]');
   const dock = ov.querySelector('.attach-pv-dock');
   let active = 0;
   let uploading = false, currentXhr = null, closed = false;
@@ -8519,7 +8523,9 @@ function openAttachPreviewModal(files, mode) {
     });
     const cur = activeItem();
     const imgOk = !!(cur && /^image\//.test(String(cur.file.type || '').toLowerCase()));
+    const vidOk = !!(cur && /^video\//.test(String(cur.file.type || '').toLowerCase()));
     if (upscaleMenuBtn) upscaleMenuBtn.disabled = !imgOk || !window.VXUpscaler;
+    if (videoEditMenuBtn) videoEditMenuBtn.style.display = vidOk ? '' : 'none';
   }
   function syncChips() {
     const hd = ov.querySelector('[data-chip="hd"]');
@@ -8558,6 +8564,7 @@ function openAttachPreviewModal(files, mode) {
     if (mime.startsWith('video/')) {
       const box = document.createElement('div'); box.className = 'pv-video';
       const v = document.createElement('video'); v.src = it.url; v.playsInline = true; v.controls = true; v.preload = 'metadata'; v.setAttribute('playsinline', '');
+      if (it.coverPoster) { try { v.poster = it.coverPoster; } catch (e) {} }
       box.appendChild(v);
       const dur = document.createElement('span'); dur.className = 'pv-video-dur'; dur.textContent = '۰:۰۰'; box.appendChild(dur);
       const setDur = () => { try { if (isFinite(v.duration) && v.duration > 0) dur.textContent = faNum(Math.floor(v.duration / 60)) + ':' + faNum(String(Math.floor(v.duration % 60)).padStart(2, '0')); } catch (e) {} };
@@ -8603,8 +8610,16 @@ function openAttachPreviewModal(files, mode) {
   function renderEmojiState() {
     const it = activeItem();
     const imgOk = !!(it && /^image\//.test(String(it.file.type || '').toLowerCase()));
+    const vidOk = !!(it && /^video\//.test(String(it.file.type || '').toLowerCase()));
     ov.querySelectorAll('.attach-pv-tool').forEach((b) => {
       const t = b.dataset.tool;
+      if (t === 'videoedit') {
+        b.hidden = !vidOk;
+        b.classList.remove('is-off');
+        b.setAttribute('aria-disabled', vidOk ? 'false' : 'true');
+        return;
+      }
+      b.hidden = vidOk;
       b.classList.toggle('is-off', !imgOk);
       b.setAttribute('aria-disabled', imgOk ? 'false' : 'true');
       b.classList.toggle('on', activeTool === t);
@@ -8630,6 +8645,7 @@ function openAttachPreviewModal(files, mode) {
       else if (mime.startsWith('video/')) {
         const v = document.createElement('video');
         v.src = it.url; v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.setAttribute('playsinline', '');
+        if (it.coverPoster) { try { v.poster = it.coverPoster; } catch (e) {} }
         v.addEventListener('loadedmetadata', () => { try { if (v.duration > 0.1) v.currentTime = Math.min(0.2, v.duration / 3); } catch (e) {} }, { once: true });
         t.appendChild(v);
         const icv = document.createElement('span'); icv.className = 'attach-pv-thumb-vic'; icv.innerHTML = ic('video'); t.appendChild(icv);
@@ -8900,6 +8916,36 @@ function openAttachPreviewModal(files, mode) {
       it.file = new File([blob], nm || it.file.name || 'image.jpg', { type: blob.type || 'image/jpeg' });
       it.url = URL.createObjectURL(it.file); it.edited = true;
       renderStage(); renderThumbs(); updateTitle(); syncMenu(); toast(meta && meta.asFile ? 'عکس آماده ارسال به‌صورت فایل است' : 'عکس ویرایش شد'); refocus();
+    }, edOpts);
+  }
+  function editVideoItem(it, startTool) {
+    if (!it || !/^video\//.test(String(it.file.type || '').toLowerCase())) { toast('فقط ویدیو قابل ویرایش است', 'info'); return; }
+    if (!window.VXVideoEditor || typeof window.VXVideoEditor.open !== 'function') { toast('ویرایشگر ویدیو در دسترس نیست', 'error'); return; }
+    stopStageMedia(); hideEmojiBar(); setToolActive('videoedit');
+    const refocus = () => { setToolActive(''); const b = ov.querySelector('#attach-pv-video-edit'); if (b) { try { b.focus({ preventScroll: true }); } catch (e) {} } };
+    const edOpts = { startTool: startTool || 'trim', onCancel: refocus };
+    window.VXVideoEditor.open(it.file, (blob, nm, meta) => {
+      if (uploading) return;
+      try { URL.revokeObjectURL(it.url); } catch (e) {}
+      if (it._orig) { try { URL.revokeObjectURL(it._orig.url); } catch (e) {} delete it._orig; }
+      it.videoEncoded = true;
+      it.videoMeta = meta || null;
+      it.coverTime = meta && meta.coverTime != null ? meta.coverTime : null;
+      it.coverPoster = meta && meta.coverPoster ? meta.coverPoster : null;
+      it.sendAsFile = !!(meta && meta.asFile);
+      const ext = String(blob.type || '').includes('webm') ? 'webm' : ((String(meta && meta.mime || '').match(/\/([a-z0-9]+)/i) || ['', 'mp4'])[1]);
+      const base = String(it.file.name || 'video').replace(/\.[^.]+$/, '');
+      const fallbackName = base + '-edited.' + ext;
+      it.file = new File([blob], nm || fallbackName, { type: blob.type || it.file.type || 'video/webm' });
+      it.url = URL.createObjectURL(it.file);
+      it.edited = true;
+      renderStage(); renderThumbs(); updateTitle(); syncMenu();
+      const eng = meta && meta.engine;
+      const msg = eng === 'webcodecs' ? 'ویدیو روی دستگاه فشرده شد'
+        : eng === 'mediarecorder' ? 'ویدیو با ضبط مرورگر (جایگزین) ساخته شد'
+        : eng === 'passthrough' ? 'ویدیو بدون تغییر آماده شد' : 'ویدیو آماده شد';
+      toast(msg);
+      refocus();
     }, edOpts);
   }
   function cleanup(opts) {
@@ -9370,6 +9416,7 @@ function openAttachPreviewModal(files, mode) {
       const it = activeItem();
       if (!it) return;
       const imgOk = /^image\//.test(String(it.file.type || '').toLowerCase());
+      if (tool === 'videoedit') { hideEmojiBar(); editVideoItem(it, 'trim'); return; }
       if (!imgOk) { toast('ابزارهای ویرایش فقط روی عکس کار می‌کنند', 'info'); return; }
       if (tool === 'crop' || tool === 'pen' || tool === 'filter' || tool === 'text' || tool === 'emoji') {
         hideEmojiBar(); setToolActive(tool);
@@ -9540,6 +9587,7 @@ function openAttachPreviewModal(files, mode) {
     if (j >= 0) removeItemAt(j);
   };
   if (upscaleMenuBtn) upscaleMenuBtn.onclick = () => { hideMenu(); const it = activeItem(); if (it) openUpscalePanel(it); };
+  if (videoEditMenuBtn) videoEditMenuBtn.onclick = () => { hideMenu(); const it = activeItem(); if (it) editVideoItem(it, 'trim'); };
 
   renderMenu(); syncMenu(); syncChips(); syncOrigSwitch();
   active = 0;
