@@ -2404,7 +2404,7 @@ function handleWS(d) {
       try { if (window.VXDocCollab && window.VXDocCollab.onSocketOpen) window.VXDocCollab.onSocketOpen(); } catch (e) {}
       try { if (window.VXSpaces && window.VXSpaces.onSocketOpen) window.VXSpaces.onSocketOpen(); } catch (e) {}
       break;
-    case 'users': state.users = d.users || []; scheduleChatListRefresh(); break;
+    case 'users': state.users = d.users || []; if (state.room) { try { renderRoomHeader(); } catch (e) {} } scheduleChatListRefresh(); break;
     case 'pong': wsPongAt = Date.now(); break;
     case 'profile-updated': applyProfileUpdate(d); break;
     case 'groups': state.groups = d.groups || []; scheduleChatListRefresh(); break;
@@ -3724,10 +3724,14 @@ function renderRoomHeader() {
   }
   let avSrc = null;
   if (state.room && state.room.startsWith('group:')) { const g = state.groups.find((x) => 'group:' + x.id === state.room); if (g && g.avatar) avSrc = g.avatar; }
-  else if (state.room && state.room.startsWith('dm:') && window.VXBotReply && window.VXBotReply.cachedUser) {
+  else if (state.room && state.room.startsWith('dm:')) {
     const o = state.room.slice(3).split('|').find((p) => p !== state.me.username);
-    const bu = o ? window.VXBotReply.cachedUser(o) : null;
-    if (bu && bu.isBot && bu.avatar) avSrc = bu.avatar;
+    const su = o ? (state.users || []).find((x) => x.username === o) : null;
+    if (su && su.avatar) avSrc = su.avatar;
+    else if (o && window.VXBotReply && window.VXBotReply.cachedUser) {
+      const bu = window.VXBotReply.cachedUser(o);
+      if (bu && bu.avatar) avSrc = bu.avatar;
+    }
   }
   const av = avatarEl(avSrc ? { avatar: avSrc, displayName: roomTitle(state.room) } : { displayName: roomTitle(state.room) }, 'sm');
   av.id = 'conv-av'; const old = $('conv-av'); if (old) old.replaceWith(av);
