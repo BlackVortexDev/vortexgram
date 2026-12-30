@@ -49,9 +49,9 @@ test('section 1: install chip is visits-gated, in-flow and dismissible for 30 da
 });
 
 test('section 2: chat list enhancements are wired', () => {
-  assert.ok(INDEX.includes('tg/stage24.css?v=1') && INDEX.includes('stage24.js?v=1'));
+  assert.ok(INDEX.includes('tg/stage24.css?v=2') && INDEX.includes('stage24.js?v=2'));
   assert.ok(INDEX.indexOf('tg/stage24.css') > INDEX.indexOf('style.css'));
-  assert.ok(INDEX.includes('app.js?v=355'));
+  assert.ok(INDEX.includes('app.js?v=356'));
   assert.ok(INDEX.includes('pwa.js?v=11'));
   assert.ok(INDEX.indexOf('stage24.js') > INDEX.indexOf('pwa.js'), 'stage24.js runs after pwa.js');
   // smart time: today clock / yesterday word / compact date
@@ -136,8 +136,8 @@ test('section 4: design system, a11y, RTL and reduced motion', () => {
 });
 
 test('shipping: service worker precache, cache bump and design board', () => {
-  assert.ok(SW.includes("var CACHE = 'vortex-v529'"));
-  for (const asset of ['/brand.js?v=1', '/tg/stage24.css?v=1', '/stage24.js?v=1', '/pwa.js?v=11', '/app.js?v=355']) {
+  assert.ok(SW.includes("var CACHE = 'vortex-v530'"));
+  for (const asset of ['/brand.js?v=1', '/tg/stage24.css?v=2', '/stage24.js?v=2', '/pwa.js?v=11', '/app.js?v=356']) {
     assert.ok(SW.includes(asset), 'SW precaches ' + asset);
   }
   assert.ok(!/\.tgs\?/.test(SW), 'never version .tgs requests');

@@ -153,11 +153,11 @@ test('phase 3: asset versions, service worker precache and static design board',
   assert.ok(INDEX.indexOf('tg/video-editor.css') > INDEX.indexOf('style.css'), 'video-editor.css loads after style.css');
   assert.ok(INDEX.includes('video-editor.js?v=1'));
   assert.ok(INDEX.includes('tg/video-editor.css?v=1'));
-  assert.ok(INDEX.includes('app.js?v=355'));
+  assert.ok(INDEX.includes('app.js?v=356'));
   assert.ok(SW.includes('/tg/video-editor.css?v=1'));
   assert.ok(SW.includes('/video-editor.js?v=1'));
-  assert.ok(SW.includes('/app.js?v=355'));
-  assert.ok(SW.includes("var CACHE = 'vortex-v529'"));
+  assert.ok(SW.includes('/app.js?v=356'));
+  assert.ok(SW.includes("var CACHE = 'vortex-v530'"));
   assert.ok(!/\.tgs\?/.test(SW), 'never version .tgs requests');
   assert.ok(fs.existsSync(path.join(ROOT, 'design', 'video-editor', 'index.html')));
   assert.ok(fs.existsSync(path.join(ROOT, 'design', 'video-editor', 'style.css')));

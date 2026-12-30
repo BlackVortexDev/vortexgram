@@ -139,7 +139,8 @@ test('phase 1 fixes: preview and tray glass show the chat wallpaper (and a stron
   assert.match(CSS, /\.attach-preview-ov\.modal-ov::before\s*\{[\s\S]*?filter:\s*blur\(18px\) saturate\(1\.35\)/);
   assert.match(CSS, /\.attach-preview-ov\.modal-ov \.attach-preview-modal\s*\{[\s\S]*?--attach-pv-bg:\s*linear-gradient\(/);
   assert.match(CSS, /body\.attach-pv-open #toast\s*\{[\s\S]*?inset-block-end:\s*calc\(env\(safe-area-inset-bottom, 0px\) \+ 208px\)/);
-  assert.match(WALL, /:root\[data-theme="night"\]\[data-wallpaper="none"\][\s\S]*?--wall-image:[\s\S]*?var\(--tg-accent\) 66%/);
+  assert.match(WALL, /:root\[data-theme="night"\]\[data-wallpaper="none"\][\s\S]*?--wall-image:[\s\S]*?var\(--tg-accent\) 24%/);
+  assert.match(WALL, /:root\[data-theme="night"\]\[data-wallpaper="none"\][\s\S]*?--wall-image:[\s\S]*?var\(--tg-tone-purple\) 16%/);
   assert.match(WALL, /html\[data-wallpaper\]\[data-wallpaper\] body #conversation #conv-main #messages,\s*html\[data-wallpaper\]\[data-wallpaper\] body #conversation #conv-main #conv-empty\s*\{[\s\S]*?background:\s*transparent\s*!important/);
   assert.match(WALL, /background-repeat:\s*repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat/);
   assert.match(WALL, /background-size:\s*180px 180px, cover, cover, cover, cover, cover, cover/);
