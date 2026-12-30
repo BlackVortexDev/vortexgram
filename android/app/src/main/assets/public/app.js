@@ -8887,15 +8887,19 @@ function openAttachPreviewModal(files, mode) {
     if (!mime.startsWith('image/')) { toast('ویرایش تصویری فقط برای عکس‌ها'); setToolActive(''); return; }
     const focusSel = '[data-tool="' + (editId === 'pen' ? 'pen' : 'crop') + '"]';
     const refocus = () => { setToolActive(''); const b = ov.querySelector(focusSel); if (b) { try { b.focus({ preventScroll: true }); } catch (e) {} } };
-    const edOpts = Object.assign({ startInCrop: true, onCancel: refocus }, extraOpts || {});
-    openPhotoEditor(it.file, (blob, nm) => {
+    const startTool = editId === 'crop' ? 'crop' : editId === 'pen' ? 'pen' : editId === 'text' ? 'text' : editId === 'emoji' ? 'sticker' : 'filter';
+    const edOpts = Object.assign({ startInCrop: editId === 'crop', startTool: startTool, onCancel: refocus }, extraOpts || {});
+    openPhotoEditor(it.file, (blob, nm, meta) => {
       if (upState.item && upState.item.id === it.id) closeUpscalePanel();
       try { URL.revokeObjectURL(it.url); } catch (e) {}
       if (it._orig) { try { URL.revokeObjectURL(it._orig.url); } catch (e) {} delete it._orig; }
       delete it.upscaled;
+      if (meta && meta.upscaled > 1) it.upscaled = { scale: meta.upscaled, w: meta.width || 0, h: meta.height || 0, backend: 'editor' };
+      it.editorEncoded = !!(meta && meta.quality);
+      it.sendAsFile = !!(meta && meta.asFile);
       it.file = new File([blob], nm || it.file.name || 'image.jpg', { type: blob.type || 'image/jpeg' });
       it.url = URL.createObjectURL(it.file); it.edited = true;
-      renderStage(); renderThumbs(); updateTitle(); syncMenu(); toast('عکس ویرایش شد'); refocus();
+      renderStage(); renderThumbs(); updateTitle(); syncMenu(); toast(meta && meta.asFile ? 'عکس آماده ارسال به‌صورت فایل است' : 'عکس ویرایش شد'); refocus();
     }, edOpts);
   }
   function cleanup(opts) {
@@ -9367,7 +9371,7 @@ function openAttachPreviewModal(files, mode) {
       if (!it) return;
       const imgOk = /^image\//.test(String(it.file.type || '').toLowerCase());
       if (!imgOk) { toast('ابزارهای ویرایش فقط روی عکس کار می‌کنند', 'info'); return; }
-      if (tool === 'crop' || tool === 'pen') {
+      if (tool === 'crop' || tool === 'pen' || tool === 'filter' || tool === 'text' || tool === 'emoji') {
         hideEmojiBar(); setToolActive(tool);
         editItem(it, tool, { startInCrop: tool === 'crop' });
         return;
@@ -9484,7 +9488,7 @@ function openAttachPreviewModal(files, mode) {
     const roomAtSend = state.room;
     const knownIds = new Set((((state.rooms && state.rooms[roomAtSend]) || {}).messages || []).map((m) => m && m.id).filter(Boolean));
     try {
-      const mediaAll = items.every((it) => isMediaFile(it.file));
+      const mediaAll = items.every((it) => isMediaFile(it.file) && !it.sendAsFile);
       const albumMode = prefs.album && total > 1 && mediaAll;
       const urls = [];
       for (let i = 0; i < items.length; i++) {
@@ -9492,10 +9496,10 @@ function openAttachPreviewModal(files, mode) {
         progStatus.textContent = 'در حال آپلود ' + faCount(i + 1) + ' از ' + faCount(total) + '…';
         let file = it.file;
         const mime = String(file.type || '').toLowerCase();
-        const keepOriginal = !!(prefs.original || !prefs.compress);
+        const keepOriginal = !!(prefs.original || !prefs.compress || it.sendAsFile);
         // "as file" (original quality / compress off) keeps original bytes; otherwise compress images.
-        // An upscaled item is already the enhanced result — never downscale it back through prepImage.
-        if (it.upscaled) { /* keep enhanced bytes */ }
+        // An upscaled or editor-encoded item is already the chosen result — never recompress it.
+        if (it.upscaled || it.editorEncoded) { /* keep chosen bytes */ }
         else if (!keepOriginal && mime.startsWith('image/') && mime !== 'image/gif') file = await compressImage(file);
         const r = await uploadOneWithProgress(file, file.name || it.file.name, (p) => {
           progFill.style.width = Math.min(100, (((i + p) / total) * 100)) + '%';
@@ -9512,7 +9516,7 @@ function openAttachPreviewModal(files, mode) {
         for (let i = 0; i < items.length; i++) {
           const it = items[i]; const up = it._up;
           // "send as file" => document (original quality) when original/compress-off is on
-          const keepOrig = !!(prefs.original || !prefs.compress);
+          const keepOrig = !!(prefs.original || !prefs.compress || it.sendAsFile);
           const kind = (keepOrig && (up.kind === 'image' || up.kind === 'video' || up.kind === 'gif')) ? 'file' : up.kind;
           doSend({ kind, src: up.url, name: up.name, size: up.size, mime: up.mime, content: i === 0 ? caption : '', spoiler: !!it.spoiler, captionAbove, silent, asFile: keepOrig && kind === 'file' });
         }
