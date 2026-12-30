@@ -373,6 +373,32 @@
     return 's24-c' + (h % 6);
   }
 
+  /* Stage 25: a standalone emoji at the end of a message must not fall onto
+     its own line. Bind it to the previous word with a no-break space by
+     editing the last text node in place (never touches markup/links). */
+  var EMOJI_TAIL_RE = /^(.*?)([\S]+)([ \t\u00A0]+)((?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]+))$/su;
+  function keepTrailingEmoji(bubble) {
+    if (!bubble || bubble.dataset.s24em) return;
+    var body = bubble.querySelector('.msg-body'); if (!body) return;
+    if (body.querySelector('img, video, audio, canvas, .sys-msg, .vx-bcard')) return;
+    var nodes = body.childNodes, last = null;
+    for (var i = nodes.length - 1; i >= 0; i--) {
+      if (nodes[i].nodeType === 3 && /\S/.test(nodes[i].nodeValue || '')) { last = nodes[i]; break; }
+    }
+    bubble.dataset.s24em = '1';
+    if (!last) return;
+    var txt = last.nodeValue || '';
+    var m = EMOJI_TAIL_RE.exec(txt);
+    if (!m || !m[2] || !/[A-Za-z\u0600-\u06FF]/.test(m[2])) return;
+    var word = m[2], emo = m[4], pre = m[1];
+    if (word.length > 40) return;
+    var keep = document.createElement('span');
+    keep.className = 's24-emoji-tail';
+    keep.textContent = word + '\u00A0' + emo;
+    last.nodeValue = pre;
+    last.parentNode.insertBefore(keep, last.nextSibling);
+  }
+
   function decorateMessages() {
     var box = $('messages'); if (!box) return;
     var rid = state && state.room; if (!rid) return;
@@ -403,6 +429,7 @@
       }
       if (n.dataset.s24done) continue;
       n.dataset.s24done = '1';
+      keepTrailingEmoji(bubble);
       // Composer draft/edit bar does not affect this; nothing else eagerly needed.
     }
     decorateLinkPreviews(box);
